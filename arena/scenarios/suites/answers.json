@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "answers",
+  "description": "Live answer-quality suite: real questions through production routing (live_agent driver) with the profile's real model. Stochastic and network-bound - NOT for CI. Use for before/after A/B with `arena judge`.",
+  "scenarios": [
+    "answers.fact_de.v1",
+    "answers.fact_en.v1",
+    "answers.math.v1",
+    "answers.trap_nobel.v1",
+    "answers.trap_fake.v1",
+    "answers.web_current.v1",
+    "answers.wiki.v1",
+    "answers.multihop.v1",
+    "answers.compare.v1",
+    "answers.code.v1",
+    "answers.op_site.v1",
+    "answers.osint_ip.v1"
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "answers.code.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "code",
+  "input": {
+    "query": "Schreibe eine Python-Funktion is_prime(n), die effizient prüft, ob n eine Primzahl ist.",
+    "keywords": [
+      [
+        "def is_prime"
+      ],
+      [
+        "return false"
+      ]
+    ],
+    "reference": "Korrekt für n<2 (False), 2 und 3 (True), Prüfung nur bis sqrt(n), idealerweise gerade Zahlen überspringen.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      },
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}

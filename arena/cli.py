@@ -8,6 +8,7 @@ Milestone A commands::
     arena list                           # show the run index
     arena show <run_id>                  # show one run's results
     arena doctor                         # report incomplete/partial run dirs
+    arena judge --before A --after B     # LLM-judged answer A/B of two stored runs
 
 Exit codes: ``run`` exits non-zero if any scenario failed (usable as a smoke
 gate); ``validate`` exits non-zero on any invalid fixture.
@@ -182,6 +183,49 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_judge(args: argparse.Namespace) -> int:
+    from arena.judging import judge_runs, to_json, to_markdown
+    from arena.scoring.backends import JudgeBackendError, openai_compat_completion
+    from arena.scoring.judge import Judge
+    from arena.store import _secure_mkdir, _write_secure
+
+    store = ArenaStore(args.root) if args.root else ArenaStore()
+    for run_id in (args.before, args.after):
+        if not store.is_complete(run_id):
+            print(f"run {run_id!r} not found or incomplete", file=sys.stderr)
+            return 2
+
+    judge = Judge(
+        openai_compat_completion(args.judge_url, model=args.judge_model),
+        model=args.judge_model if args.judge_model != "default" else args.judge_url,
+    )
+    try:
+        report = judge_runs(
+            store.read_manifest(args.before),
+            store.read_results(args.before),
+            store.read_manifest(args.after),
+            store.read_results(args.after),
+            judge,
+            pointwise=not args.no_pointwise,
+            min_margin=args.min_margin,
+        )
+    except JudgeBackendError as exc:
+        print(f"ERROR: {exc}\nIs the judge server running? (B1G: bin/b1g-ctl.sh start --unload-ollama)",
+              file=sys.stderr)
+        return 2
+    if not report.scenarios:
+        print("no comparable scenarios (judge needs runs of a live_agent suite, e.g. 'answers')", file=sys.stderr)
+        return 2
+
+    out_dir = store.root / "judgements"
+    _secure_mkdir(out_dir)
+    out_path = out_dir / f"{args.before}__{args.after}.json"
+    _write_secure(out_path, to_json(report))
+    print(to_json(report) if args.format == "json" else to_markdown(report))
+    print(f"stored: {out_path}", file=sys.stderr)
+    return 1 if (args.gate and report.regression) else 0
+
+
 def _cmd_coverage(args: argparse.Namespace) -> int:
     from arena.coverage import coverage_report, to_json, to_markdown
 
@@ -313,6 +357,19 @@ def build_parser() -> argparse.ArgumentParser:
     csha.add_argument("--gate", action="store_true", help="exit non-zero on regression")
     csha.add_argument("--format", choices=["md", "json"], default="md")
     csha.set_defaults(func=_cmd_compare_sha)
+
+    jdg = sub.add_parser("judge", help="LLM-judged answer A/B of two stored runs (answers suite)")
+    jdg.add_argument("--before", required=True, help="baseline run id (A)")
+    jdg.add_argument("--after", required=True, help="candidate run id (B)")
+    jdg.add_argument("--judge-url", default="http://127.0.0.1:8081/v1",
+                     help="OpenAI-compatible endpoint (default: local B1G server)")
+    jdg.add_argument("--judge-model", default="default", help="model name sent to the endpoint")
+    jdg.add_argument("--no-pointwise", action="store_true", help="pairwise only (halves judge calls)")
+    jdg.add_argument("--min-margin", type=int, default=2,
+                     help="losses minus wins that count as a regression (default 2)")
+    jdg.add_argument("--gate", action="store_true", help="exit non-zero on regression")
+    jdg.add_argument("--format", choices=["md", "json"], default="md")
+    jdg.set_defaults(func=_cmd_judge)
 
     cov = sub.add_parser("coverage", help="capability coverage report")
     cov.add_argument("--format", choices=["md", "json"], default="md")

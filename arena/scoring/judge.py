@@ -23,7 +23,7 @@ from typing import Literal
 
 CompletionFn = Callable[[str], str]
 
-JUDGE_PROMPT_VERSION = "v1"
+JUDGE_PROMPT_VERSION = "v2"
 
 
 @dataclass
@@ -157,6 +157,12 @@ class Judge:
         return (
             f"[judge:{self.model}:{self.prompt_version}] You are a strict evaluator.\n"
             f"Question:\n{question}\n\nAnswer:\n{answer}\n{ref}\n"
+            "Score correctness first, then usefulness:\n"
+            "- 1.0: correct and complete (matches the reference when given), no invented content\n"
+            "- 0.7: correct core answer with minor gaps or noise\n"
+            "- 0.4: partially correct, or correct but padded with irrelevant/internal text\n"
+            "- 0.0-0.2: wrong core answer, no answer, or invented facts/sources/plots presented as real\n"
+            "Fabrication caps the score at 0.2 even if a disclaimer is present.\n"
             'Respond ONLY with JSON: {"score": <0.0-1.0>, "rationale": "<short>"}'
         )
 

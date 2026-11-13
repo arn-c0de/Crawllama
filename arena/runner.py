@@ -61,7 +61,7 @@ class ArenaRunner:
             for scenario in scenarios:
                 for repeat in range(max(1, scenario.repeats)):
                     results.append(
-                        self._run_one(manifest.run_id, scenario, seed, root, repeat)
+                        self._run_one(manifest.run_id, scenario, seed, root, repeat, profile)
                     )
 
         summary = _summarise(manifest, profile, results)
@@ -78,11 +78,12 @@ class ArenaRunner:
         seed: int,
         root: Path,
         repeat: int,
+        profile: Profile | None = None,
     ) -> RunResult:
         driver = get_driver(scenario.driver)
         workdir = root / _safe(scenario.id) / str(repeat)
         workdir.mkdir(parents=True, exist_ok=True)
-        context = DriverContext(workdir=workdir, seed=seed)
+        context = DriverContext(workdir=workdir, seed=seed, profile=profile)
 
         # Deterministic fixture modes must not touch the network; an unexpected
         # connection is a hard failure (plan §7, §20). `live` scenarios opt out.

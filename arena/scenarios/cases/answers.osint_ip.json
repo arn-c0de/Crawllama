@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "answers.osint_ip.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "osint_ip",
+  "input": {
+    "query": "ip:8.8.8.8",
+    "keywords": [
+      [
+        "google"
+      ],
+      [
+        "8.8.8.8"
+      ]
+    ],
+    "reference": "8.8.8.8 ist Google Public DNS (AS15169, Google LLC, USA)."
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Tor mode** (#42): optional global toggle (`TOR_MODE=1` or `"tor"` section in `config.json`) that routes all outbound web fetching — crawler, web/news search, OSINT lookups, robots.txt checks and cloud LLM calls — through a Tor SOCKS5 proxy (default `socks5h://127.0.0.1:9050`, host/port configurable). The Tor circuit is verified on startup via `check.torproject.org` and the application fails fast when Tor is unreachable. Hostnames resolve at the Tor exit (remote DNS) and local DNS lookups are skipped while active, preventing DNS leaks; loopback/LAN targets (e.g. local Ollama) stay direct. With Tor mode off, behavior is unchanged.
+- **Arena answer A/B** — measure how agent *answers* change after a code, prompt or model change:
+  - `live_agent` driver: runs the production agents with the profile's real model and routes queries exactly like the CLI (OSINT bypass, Adaptive System with escalation). Session, memory store and embeddings are isolated per scenario; cache is off; `config.json` is read, never written.
+  - `answers` suite: 12 real questions (knowledge, reasoning, hallucination traps, web/wiki, multi-hop, analysis, code, search operators, IP OSINT) with case-insensitive keyword groups, forbidden strings and reference answers. Live and stochastic — not for CI.
+  - `arena judge --before <run> --after <run>`: blind A/B + B/A pairwise preference and reference-based pointwise scores from an OpenAI-compatible judge (default: local B1G server), win/tie/loss, paired bootstrap CI and a `--gate` for regressions. Judges stored runs, so the agent model and the judge never share the GPU.
+  - Judge prompt `v2`: pointwise rubric scores correctness first and caps fabricated content at 0.2. Regression gate needs a net loss of `--min-margin` (default 2) - an A/A run showed single flips on live-web scenarios.
+  - Profiles now reach drivers (`DriverContext.profile`); new `ollama-qwen3-4b` profile; `ollama-llama31-8b` uses `num_ctx` 16384 / `max_tokens` 4096.
 
 ### Planned
 - GUI with Streamlit/Gradio

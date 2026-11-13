@@ -5,7 +5,8 @@
   "params": {
     "temperature": 0.0,
     "seed": 0,
-    "num_ctx": 16000
+    "num_ctx": 16384,
+    "max_tokens": 4096
   },
   "code_state": "WORKTREE",
   "config_overrides": {}

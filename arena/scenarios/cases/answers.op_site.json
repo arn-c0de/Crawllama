@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "answers.op_site.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "search_operators",
+  "input": {
+    "query": "site:docs.python.org asyncio TaskGroup",
+    "keywords": [
+      [
+        "docs.python.org"
+      ],
+      [
+        "taskgroup"
+      ]
+    ],
+    "reference": "Treffer ausschließlich von docs.python.org zu asyncio.TaskGroup."
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}

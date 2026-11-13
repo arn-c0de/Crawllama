@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "answers.web_current.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "web_search",
+  "input": {
+    "query": "Was ist die aktuell neueste stabile Python-Version?",
+    "keywords": [
+      [
+        "3.15",
+        "3.16"
+      ]
+    ],
+    "reference": "Stand November 2026: Python 3.15.x (3.15.0 erschien im Oktober 2026). Zeitabhängig - Referenz bei Bedarf aktualisieren.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      },
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm",
+    "time_sensitive"
+  ],
+  "timeout_s": 300
+}

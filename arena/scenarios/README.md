@@ -44,6 +44,7 @@ are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
 | `osint` | `module` (email\|ip), `op`, `value`, `expected_fields[]` — pure offline OSINT leaf ops |
 | `agent` | `query`, `answer` — real `SearchAgent` (web off) with an injected fake LLM |
 | `multihop` | `query`, `answer`, `max_hops` — real `MultiHopReasoningAgent` (web neutralised) + fake LLM |
+| `live_agent` | `query`, `enable_web?`, `keywords[]`, `forbidden[]?`, `reference?` — real agents, **real model from the profile**, CLI routing |
 
 The `agent` and `multihop` drivers run the **real** production agents offline: web
 access is disabled/neutralised, filesystem state is isolated to the scenario
@@ -55,6 +56,8 @@ suite, not `smoke`.
 
 - **`smoke`** — deterministic, network-/LLM-free; the CI regression gate.
 - **`capabilities`** — deterministic but heavier (constructs the real agents).
+- **`answers`** — live answer quality with a real model (`live_agent`). Stochastic and
+  network-bound; never part of CI. See "Answer A/B" below.
 
 ## Suite (`suites/<id>.json`)
 
@@ -77,3 +80,38 @@ in the smoke suite: Chroma's default embeddings download a model on first use
 (network), which violates the pure-CI contract; RAG arrives with the
 evidence/replay machinery in a later milestone.
 ```
+
+## Answer A/B (`answers` suite + `arena judge`)
+
+Use this after larger changes (prompts, routing, agent code, model swap) to see
+how the *answers* changed, not just whether gates flipped.
+
+```bash
+# 1. baseline (before the change) - Ollama model on the GPU
+python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
+# 2. make the change (or switch profile for a model A/B), run again
+python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
+python -m arena list                              # note both run ids
+# 3. free the GPU for the judge (10 GB: Ollama 8B and B1G never at once)
+ollama stop llama3.1:8b
+/media/arn/ssd/Projects/AI-Agents/B1G-AI/bin/b1g-ctl.sh start --unload-ollama
+# 4. judge stored runs; report also lands in data/arena/judgements/
+python -m arena judge --before <run A> --after <run B> [--gate]
+/media/arn/ssd/Projects/AI-Agents/B1G-AI/bin/b1g-ctl.sh stop
+```
+
+What each signal means:
+
+| signal | source | use |
+|---|---|---|
+| `keyword_recall`, `forbidden_clean` | deterministic, per scenario | hard facts and known failure modes (leaked "Memory Store" footer, invented sources); bounds make the scenario pass/fail, so `arena compare --gate` also works |
+| pairwise verdict `B>A` / `A>B` / `=` / `?` | judge, both orders | `?` = the two orders disagreed (position bias or genuinely close) - never counted as a win |
+| pointwise score + CI | judge vs. reference | absolute quality; "significant" only when the bootstrap CI excludes 0 |
+| route A/B | `final_complexity` | shows routing changes (low/mid/high/osint) that often explain answer changes |
+
+`regression` = B loses at least `--min-margin` (default 2) more pairwise
+comparisons than it wins, or the pointwise CI lies entirely below zero. Run an **A/A** (same code, same profile twice) once
+after changing the judge or suite: whatever it reports is the noise floor.
+The judge warns when `config.json`/profile params differed between the runs.
+`answers.web_current` is time-sensitive - update its keywords/reference when a
+new Python release ships.

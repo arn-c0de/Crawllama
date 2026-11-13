@@ -15,7 +15,10 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from arena.schema import Profile
 
 
 @dataclass
@@ -25,6 +28,8 @@ class DriverContext:
     workdir: Path
     seed: int = 0
     params: dict[str, Any] = field(default_factory=dict)
+    #: the run's profile; only drivers that call a real model (``live_agent``) read it
+    profile: Profile | None = None
 
     @property
     def cache_dir(self) -> Path:

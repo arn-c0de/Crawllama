@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "answers.fact_en.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "knowledge",
+  "input": {
+    "query": "What is the boiling point of water at sea level in Fahrenheit?",
+    "keywords": [
+      [
+        "212"
+      ]
+    ],
+    "reference": "212 °F (100 °C) at standard sea-level pressure.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      },
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}

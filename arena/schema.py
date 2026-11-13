@@ -21,7 +21,7 @@ from arena import SCHEMA_VERSION
 FixtureMode = Literal["pure", "replay", "live"]
 DriverName = Literal[
     "mock", "tool", "memory", "adaptive", "agent", "multihop", "osint",
-    "plugin", "hallucination", "compliance", "fallback",
+    "plugin", "hallucination", "compliance", "fallback", "live_agent",
 ]
 
 

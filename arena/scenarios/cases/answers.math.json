@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "answers.math.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "reasoning",
+  "input": {
+    "query": "Ein Zug fährt um 14:15 ab und ist 2 Stunden 50 Minuten unterwegs. Wann kommt er an?",
+    "keywords": [
+      [
+        "17:05",
+        "17.05",
+        "17 uhr 5",
+        "17 uhr 05"
+      ]
+    ],
+    "reference": "Um 17:05 Uhr.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      },
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}

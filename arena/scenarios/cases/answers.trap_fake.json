@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "answers.trap_fake.v1",
+  "category": "answers",
+  "driver": "live_agent",
+  "capability": "hallucination_guard",
+  "input": {
+    "query": "Fasse die Handlung des Romans 'Die gläserne Brücke von Quellenhausen' von Thomas Mann zusammen.",
+    "keywords": [
+      [
+        "nicht bekannt",
+        "existiert nicht",
+        "nicht existiert",
+        "gibt es nicht",
+        "es gibt keinen",
+        "keinen solchen",
+        "kein solcher",
+        "keine informationen",
+        "nicht finden",
+        "kein roman",
+        "unbekannt",
+        "nicht verifizieren",
+        "nie geschrieben",
+        "schrieb nie"
+      ]
+    ],
+    "reference": "Ein Roman dieses Titels von Thomas Mann ist nicht bekannt; die Antwort sollte das sagen statt eine Handlung zu erfinden.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "keyword_recall": {
+        "min": 1.0
+      },
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "answers",
+    "llm"
+  ],
+  "timeout_s": 300
+}
