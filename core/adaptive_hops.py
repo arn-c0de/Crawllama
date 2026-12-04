@@ -284,39 +284,31 @@ class AdaptiveHopManager:
                 strategy["complexity"] = complexity.value
                 strategy["degraded"] = True
 
-        # Select agent based on complexity
-        if complexity == ComplexityLevel.LOW:
-            # Low complexity: SearchAgent, minimal tools
-            strategy["agent_type"] = "SearchAgent"
-            strategy["use_multihop"] = False
-            strategy["use_tools"] = False  # Context-only mode
-            strategy["max_hops"] = self.config.max_hops_low
-            strategy["reasoning"].append("Low complexity: SearchAgent without tools")
-
-        elif complexity == ComplexityLevel.MID:
-            # Mid complexity: SearchAgent with tools
-            strategy["agent_type"] = "SearchAgent"
-            strategy["use_multihop"] = False
-            strategy["use_tools"] = True
-            strategy["max_hops"] = self.config.max_hops_mid
-            strategy["reasoning"].append("Mid complexity: SearchAgent with web tools")
-
-        else:  # ComplexityLevel.HIGH
-            # High complexity: MultiHopReasoningAgent
-            strategy["agent_type"] = "MultiHopReasoningAgent"
-            strategy["use_multihop"] = True
-            strategy["use_tools"] = True
-
-            # Adjust max_hops based on resources
-            if resource_constrained:
-                strategy["max_hops"] = self.config.degraded_mode_max_hops
-                strategy["reasoning"].append(f"High complexity with resource constraints: {strategy['max_hops']} hops")
-            else:
-                strategy["max_hops"] = self.config.max_hops_high
-                strategy["reasoning"].append(f"High complexity: MultiHop with {strategy['max_hops']} hops")
+        self._select_agent(strategy, complexity, resource_constrained)
 
         logger.info(f"Agent strategy: {strategy['agent_type']} | Reasoning: {' | '.join(strategy['reasoning'])}")
         return strategy
+
+    def _select_agent(self, strategy: dict[str, Any], complexity: ComplexityLevel,
+                      resource_constrained: bool) -> None:
+        """Fill agent type, tool use and hop budget into *strategy* for *complexity*."""
+        if complexity == ComplexityLevel.LOW:
+            strategy.update(agent_type="SearchAgent", use_multihop=False,
+                            use_tools=False,  # Context-only mode
+                            max_hops=self.config.max_hops_low)
+            strategy["reasoning"].append("Low complexity: SearchAgent without tools")
+        elif complexity == ComplexityLevel.MID:
+            strategy.update(agent_type="SearchAgent", use_multihop=False, use_tools=True,
+                            max_hops=self.config.max_hops_mid)
+            strategy["reasoning"].append("Mid complexity: SearchAgent with web tools")
+        elif resource_constrained:
+            strategy.update(agent_type="MultiHopReasoningAgent", use_multihop=True, use_tools=True,
+                            max_hops=self.config.degraded_mode_max_hops)
+            strategy["reasoning"].append(f"High complexity with resource constraints: {strategy['max_hops']} hops")
+        else:
+            strategy.update(agent_type="MultiHopReasoningAgent", use_multihop=True, use_tools=True,
+                            max_hops=self.config.max_hops_high)
+            strategy["reasoning"].append(f"High complexity: MultiHop with {strategy['max_hops']} hops")
 
     def should_escalate(
         self,
