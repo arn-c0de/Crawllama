@@ -628,34 +628,14 @@ class SocialIntelligence:
 ├─ Platforms Found: {found_count}/{total_count}
 ├─ Confidence Score: {confidence:.1f}%
 ├─ Detection Methods: Multiple URL checking, HTML parsing, metadata extraction
-└─ Risk Level: {'🔴 HIGH' if len(analysis_results['summary']['risk_indicators']) > 2 else '🟡 MEDIUM' if len(analysis_results['summary']['risk_indicators']) > 0 else '🟢 LOW'}
+└─ Risk Level: {_risk_level_label(len(analysis_results['summary']['risk_indicators']))}
 
 🌐 PLATFORMS WITH PRESENCE:
 """
         
         for platform_data in analysis_results['platforms_found']:
-            platform_name = platform_data['platform'].upper()
-            url = platform_data['url']
-            profile = platform_data.get('profile_data', {})
-            
-            report += f"├─ {platform_name}: {url}\n"
-            
-            if profile.get('verified'):
-                report += "│  ├─ ✅ VERIFIED ACCOUNT\n"
-            if profile.get('display_name'):
-                report += f"│  ├─ 👤 Name: {profile['display_name']}\n"
-            if profile.get('bio'):
-                bio = profile['bio'][:80] + "..." if len(profile['bio']) > 80 else profile['bio']
-                report += f"│  ├─ 📝 Bio: {bio}\n"
-            if profile.get('follower_count'):
-                report += f"│  ├─ 👥 Followers: {profile['follower_count']:,}\n"
-            if profile.get('location'):
-                report += f"│  ├─ 📍 Location: {profile['location']}\n"
-            if platform_data.get('success_method'):
-                report += f"│  └─ 🔧 Detection Method: {platform_data['success_method']}\n"
-            else:
-                report += f"│  └─ 🔧 Methods Tried: {len(platform_data.get('methods_tried', []))}\n"
-        
+            report += _format_platform_entry(platform_data)
+
         if analysis_results.get('variations'):
             report += "\n🔄 USERNAME VARIATIONS FOUND:\n"
             for variation in analysis_results['variations']:
@@ -688,3 +668,35 @@ class SocialIntelligence:
         report += "└─ Use OSINT tools for deeper investigation\n"
         
         return report
+
+
+def _risk_level_label(indicator_count: int) -> str:
+    """Traffic-light risk level from the number of risk indicators."""
+    if indicator_count > 2:
+        return '🔴 HIGH'
+    if indicator_count > 0:
+        return '🟡 MEDIUM'
+    return '🟢 LOW'
+
+
+def _format_platform_entry(platform_data: dict) -> str:
+    """Report lines for one platform with presence (URL plus profile details)."""
+    profile = platform_data.get('profile_data', {})
+    lines = f"├─ {platform_data['platform'].upper()}: {platform_data['url']}\n"
+
+    if profile.get('verified'):
+        lines += "│  ├─ ✅ VERIFIED ACCOUNT\n"
+    if profile.get('display_name'):
+        lines += f"│  ├─ 👤 Name: {profile['display_name']}\n"
+    if profile.get('bio'):
+        bio = profile['bio'][:80] + "..." if len(profile['bio']) > 80 else profile['bio']
+        lines += f"│  ├─ 📝 Bio: {bio}\n"
+    if profile.get('follower_count'):
+        lines += f"│  ├─ 👥 Followers: {profile['follower_count']:,}\n"
+    if profile.get('location'):
+        lines += f"│  ├─ 📍 Location: {profile['location']}\n"
+    if platform_data.get('success_method'):
+        lines += f"│  └─ 🔧 Detection Method: {platform_data['success_method']}\n"
+    else:
+        lines += f"│  └─ 🔧 Methods Tried: {len(platform_data.get('methods_tried', []))}\n"
+    return lines
