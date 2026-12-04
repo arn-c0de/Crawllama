@@ -246,4 +246,4 @@ Every page under `docs/` carries a standardized `Status | Version | Last Updated
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 - **Bugs & Features:** [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues)
 - **Security Disclosures:** [SECURITY.md](SECURITY.md) / [GitHub Security Advisories](https://github.com/arn-c0de/Crawllama/security/advisories)
-- **Contact:** [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
+- **Contact:** [arn-c0de@protonmail.com](mailto:arn-c0de@protonmail.com)
