@@ -78,3 +78,38 @@ def test_no_tool_answers_directly_instead_of_empty_context_prompt():
     flow.generate_final_answer = lambda *a: pytest.fail("empty-context prompt used")
     assert flow.query_with_tools("Hallo! Was kannst du alles?") == "direct answer"
     assert calls["direct"] == "Hallo! Was kannst du alles?"
+
+
+def test_local_document_questions_are_never_multihop():
+    from core.adaptive_hops import AdaptiveHopManager, ComplexityLevel
+
+    class LLM:
+        def generate(self, *a, **k):
+            return "HIGH"
+
+    level, meta = AdaptiveHopManager(LLM()).analyze_query_complexity(
+        "Laut meinen lokalen Dokumenten: Wie viele Tage vorher muss man Urlaub beantragen, und in welchem Portal?"
+    )
+    assert level == ComplexityLevel.MID and meta["local_documents_cap"] == "high->mid"
+
+
+def test_empty_multihop_answer_falls_back_to_search_agent():
+    from core.adaptive_integration import AdaptiveQueryProcessor
+
+    integ = AdaptiveQueryProcessor.__new__(AdaptiveQueryProcessor)
+    integ.multihop_agent = SimpleNamespace(query=lambda q, max_hops=None: {"answer": "", "confidence": 0.2})
+    integ.agent = SimpleNamespace(query=lambda q, use_tools=True: "14 Tage, Portal Lumen")
+    out = integ._execute_strategy("q", {"use_multihop": True, "max_hops": 3})
+    assert out["answer"] == "14 Tage, Portal Lumen" and out["fallback"] == "multihop_empty"
+
+
+def test_local_document_questions_are_not_escalated():
+    from core.adaptive_hops import AdaptiveHopManager
+
+    mgr = AdaptiveHopManager(llm=None)
+    strategy = {"agent_type": "SearchAgent", "complexity": "mid",
+                "complexity_metadata": {"local_documents": True}}
+    assert mgr.should_escalate(strategy, confidence=0.1) == (False, None)
+    strategy["complexity_metadata"] = {}
+    escalate, _ = mgr.should_escalate(strategy, confidence=0.1)
+    assert escalate

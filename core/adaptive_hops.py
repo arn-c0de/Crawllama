@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from core.agent.constants import LOCAL_DOCUMENT_KEYWORDS
+
 logger = logging.getLogger(__name__)
 
 
@@ -183,6 +185,15 @@ class AdaptiveHopManager:
         if has_search_intent and complexity == ComplexityLevel.LOW:
             complexity = ComplexityLevel.MID
             metadata["search_intent_floor"] = "low->mid"
+
+        # Questions about the user's own documents are answered by rag_search in
+        # the SearchAgent; the multi-hop agent would search the web instead
+        # (also never escalated to it, see should_escalate).
+        if any(k in query.lower() for k in LOCAL_DOCUMENT_KEYWORDS):
+            metadata["local_documents"] = True
+            if complexity == ComplexityLevel.HIGH:
+                complexity = ComplexityLevel.MID
+                metadata["local_documents_cap"] = "high->mid"
 
         logger.info(f"Query complexity: {complexity.value} | Factors: {metadata['factors']}")
         return complexity, metadata
@@ -361,6 +372,11 @@ class AdaptiveHopManager:
         current_complexity = ComplexityLevel(current_strategy["complexity"])
         if current_complexity == ComplexityLevel.LOW:
             new_complexity = ComplexityLevel.MID
+        elif current_strategy.get("complexity_metadata", {}).get("local_documents"):
+            # The multi-hop agent searches the web; it cannot do better than
+            # rag_search on the user's own documents and costs minutes.
+            logger.info("Local-document question - no escalation to MultiHop")
+            return False, None
         else:
             new_complexity = ComplexityLevel.HIGH
 

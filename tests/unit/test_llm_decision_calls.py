@@ -180,3 +180,29 @@ def test_rag_keyword_ignored_without_rag_tool():
     flow, calls = _flow("none")
     assert flow.decide_which_tool("Was steht in meinen lokalen Dokumenten?") is None
     assert len(calls) == 1
+
+
+def test_answer_retried_when_reasoning_used_up_the_budget():
+    client, sent = _client(["completion"])
+    replies = iter([
+        {"response": "", "thinking": "hmm " * 50, "done_reason": "length"},
+        {"response": "Python 3.15", "thinking": "ok", "done_reason": "stop"},
+    ])
+    orig_post = client.session.post
+
+    def post(url, json=None, **kw):
+        if url.endswith("/generate") and json.get("prompt") == "q":
+            sent.append(("generate", dict(json, options=dict(json["options"]))))
+            return _Resp(next(replies))
+        return orig_post(url, json=json, **kw)
+
+    client.session.post = post
+    assert client.generate("q") == "Python 3.15"
+    budgets = [b["options"]["num_predict"] for ep, b in sent if ep == "generate" and b.get("prompt") == "q"]
+    assert budgets == [4096, 8192]
+
+
+def test_empty_decision_is_not_retried():
+    client, sent = _client(["completion"], response="")
+    client.generate("q", purpose="decision", max_tokens=12)
+    assert [ep for ep, _ in sent].count("generate") == 1

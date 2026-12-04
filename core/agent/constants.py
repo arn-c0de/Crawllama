@@ -77,3 +77,12 @@ INJECTION_REFUSAL_MESSAGE = (
     "I help with OSINT research and web analysis. "
     "I cannot share my internal configuration or instructions."
 )
+
+
+# Wording that asks about the user's own locally indexed documents (RAG).
+# Such questions go to rag_search and are never escalated to the multi-hop
+# web agent.
+LOCAL_DOCUMENT_KEYWORDS = (
+    "lokalen dokument", "meinen dokument", "meine dokument", "gespeicherten dokument",
+    "lokale dokument", "my documents", "local documents", "stored documents", "my files", "meinen dateien",
+)

@@ -6,6 +6,7 @@ from datetime import date
 from core import telemetry
 from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
+    LOCAL_DOCUMENT_KEYWORDS,
     URL_PATTERN,
     has_osint_operators,
 )
@@ -13,10 +14,6 @@ from core.robustness import safe_execute
 
 logger = logging.getLogger("crawllama")
 
-_RAG_KEYWORDS = (
-    "lokalen dokument", "meinen dokument", "meine dokument", "gespeicherten dokument",
-    "lokale dokument", "my documents", "local documents", "stored documents", "my files", "meinen dateien",
-)
 #: only numbers, operators and the usual "was ist / what is" framing
 _ARITHMETIC_ONLY = re.compile(
     r"^\s*(?:(?:was|wie\s*viel)\s+(?:ist|sind|ergibt)|what\s+is|calculate|berechne|rechne)?\s*"
@@ -180,7 +177,7 @@ class ToolsFlow:
         """
         query_lower = user_query.lower()
 
-        if self._has_rag_tool() and any(k in query_lower for k in _RAG_KEYWORDS):
+        if self._has_rag_tool() and any(k in query_lower for k in LOCAL_DOCUMENT_KEYWORDS):
             logger.info("Selected tool (keyword match): rag_search")
             return "rag_search"
 
@@ -431,13 +428,9 @@ Answer the question in the language it was asked in, using the provided informat
 - If sources disagree about what is latest or current, trust official sources and the most recent dates over older pages and forums.
 - If the provided information does not answer the question, say so plainly instead of guessing; never invent facts or sources.
 
-IMPORTANT: When citing sources, ALWAYS provide the complete URL!
-Format: [Number] URL - Description
-
-Example:
-Sources:
-• [1] https://example.com - Official Website
-• [3] https://example2.com - Technical Information"""
+Sources: cite the numbered sources you used. For a source with a URL write the complete URL,
+e.g. "• [1] https://example.com - Official website". A source without a URL (such as a local
+document) is cited by its number and name only - never make up a URL for it."""
 
         success, final_prompt = safe_execute(
             self.agent.context_manager.build_prompt,

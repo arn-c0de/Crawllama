@@ -15,6 +15,8 @@ from core.prompt_budget import fit_prompt_to_budget
 
 from .hallu_detect import HallucinationResult, get_detector
 
+#: upper bound for the one retry after reasoning used up the answer budget
+_MAX_RETRY_BUDGET = 16384
 _THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
 
 logger = logging.getLogger("crawllama")
@@ -329,6 +331,23 @@ class OllamaClient:
             started_ns = time.monotonic_ns()
             result = self._post("generate", payload).json()
             generated_text = result.get("response", "")
+            if self._reasoning_used_up_budget(result, generated_text, purpose):
+                # A reasoning model spent the whole num_predict on thinking and
+                # wrote no answer: retry once with a larger budget instead of
+                # returning an empty string (shown as "an error occurred").
+                budget = int(payload["options"].get("num_predict") or self.max_tokens or 4096)
+                payload["options"]["num_predict"] = min(budget * 2, _MAX_RETRY_BUDGET)
+                logger.warning("Reasoning used the whole budget (%d tokens) - retrying with %d",
+                               budget, payload["options"]["num_predict"])
+                telemetry.emit_llm(
+                    provider="ollama", request_model=self.model, response_model=result.get("model"),
+                    input_tokens=result.get("prompt_eval_count"), output_tokens=result.get("eval_count"),
+                    finish_reason=result.get("done_reason"), token_source="provider",  # nosec B106
+                    duration_ns=time.monotonic_ns() - started_ns,
+                )
+                started_ns = time.monotonic_ns()
+                result = self._post("generate", payload).json()
+                generated_text = result.get("response", "")
             # Capture provider-reported usage before discarding the raw JSON.
             # No-op unless an arena telemetry sink is installed; never affects
             # the returned text.
@@ -356,6 +375,16 @@ class OllamaClient:
                 generated_text += f"\n\n⚠️ [Quality Warning: Response may contain inaccuracies - confidence: {hallu_result.confidence_score:.2f}]"
 
         return generated_text
+
+    @staticmethod
+    def _reasoning_used_up_budget(result: dict[str, Any], text: str, purpose: str) -> bool:
+        """True if an answer came back empty because thinking hit the token limit."""
+        return (
+            purpose == "answer"
+            and not text.strip()
+            and result.get("done_reason") == "length"
+            and bool(result.get("thinking"))
+        )
 
     def _stream_generate(self, payload: dict[str, Any]) -> str:
         """

@@ -227,6 +227,14 @@ class AdaptiveQueryProcessor:
 
                 result = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
 
+                # An empty multi-hop result must not reach the user as an empty
+                # answer: fall back to the single-pass SearchAgent with tools.
+                if not str(result.get("answer") or "").strip() and self.agent:
+                    logger.warning("MultiHop returned no answer - falling back to SearchAgent")
+                    answer = self.agent.query(query, use_tools=True)
+                    return {"answer": answer, "confidence": self._estimate_confidence(answer),
+                            "fallback": "multihop_empty"}
+
                 return {
                     "answer": result.get("answer", ""),
                     "confidence": result.get("confidence"),
