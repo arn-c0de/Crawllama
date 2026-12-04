@@ -16,6 +16,13 @@ from core.rbac_manager import Role
 router = APIRouter()
 
 
+async def _run_agent_session_op(method_name: str, principal_id: str):
+    """Run an agent session method off the event loop, serialized with queries."""
+    return await asyncio.to_thread(
+        runtime.run_with_agent_lock, getattr(runtime.agent, method_name), principal_id=principal_id
+    )
+
+
 @router.post("/cache/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
 async def clear_cache():
     """Clear application cache."""
@@ -50,10 +57,7 @@ async def clear_session(principal_id: str = Depends(get_principal_id)):
     """Clear conversation session."""
     with http_errors("Failed to clear session"):
         if runtime.agent:
-            # Off the event loop and serialized with running queries
-            result = await asyncio.to_thread(
-                runtime.run_with_agent_lock, runtime.agent.clear_session, principal_id=principal_id
-            )
+            result = await _run_agent_session_op("clear_session", principal_id)
             return {
                 "status": "success",
                 "message": "Session cleared",
@@ -68,10 +72,7 @@ async def save_session(principal_id: str = Depends(get_principal_id)):
     """Save current session."""
     with http_errors("Failed to save session"):
         if runtime.agent:
-            # Off the event loop and serialized with running queries
-            await asyncio.to_thread(
-                runtime.run_with_agent_lock, runtime.agent.save_session, principal_id=principal_id
-            )
+            await _run_agent_session_op("save_session", principal_id)
             return {
                 "status": "success",
                 "message": "Session saved"
@@ -85,10 +86,7 @@ async def load_session(principal_id: str = Depends(get_principal_id)):
     """Load saved session."""
     with http_errors("Failed to load session"):
         if runtime.agent:
-            # Off the event loop and serialized with running queries
-            await asyncio.to_thread(
-                runtime.run_with_agent_lock, runtime.agent.load_session, principal_id=principal_id
-            )
+            await _run_agent_session_op("load_session", principal_id)
             return {
                 "status": "success",
                 "message": "Session loaded"

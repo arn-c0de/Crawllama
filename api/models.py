@@ -25,6 +25,16 @@ def _sanitize_query_input(value: str) -> str:
 SanitizedQuery = Annotated[str, AfterValidator(_sanitize_query_input)]
 
 
+def _optional_code(value: str | None, normalize, pattern: str, error: str) -> str | None:
+    """Sanitize and normalize an optional short code; raise *error* unless it matches."""
+    if value is None:
+        return value
+    sanitized = normalize(sanitize_query(value))
+    if not re.fullmatch(pattern, sanitized):
+        raise ValueError(error)
+    return sanitized
+
+
 class QueryRequest(BaseModel):
     """Query request model."""
     query: SanitizedQuery = Field(..., description="Search query", min_length=1, max_length=MAX_QUERY_LENGTH)
@@ -152,31 +162,22 @@ class CompanyOSINTRequest(BaseModel):
     @classmethod
     def sanitize_country(cls, v):
         """Validate optional country code (ISO-2)."""
-        if v is None:
-            return v
-        sanitized = sanitize_query(v).upper()
-        if not re.fullmatch(r"[A-Z]{2}", sanitized):
-            raise ValueError("country must be ISO-2 format, e.g. DE or US")
-        return sanitized
+        return _optional_code(
+            v, str.upper, r"[A-Z]{2}", "country must be ISO-2 format, e.g. DE or US"
+        )
 
     @field_validator('region')
     @classmethod
     def sanitize_region(cls, v):
         """Validate optional region hint (xx-xx)."""
-        if v is None:
-            return v
-        sanitized = sanitize_query(v).lower()
-        if not re.fullmatch(r"[a-z]{2}-[a-z]{2}", sanitized):
-            raise ValueError("region must be format xx-xx, e.g. de-de or us-en")
-        return sanitized
+        return _optional_code(
+            v, str.lower, r"[a-z]{2}-[a-z]{2}", "region must be format xx-xx, e.g. de-de or us-en"
+        )
 
     @field_validator('language')
     @classmethod
     def sanitize_language(cls, v):
         """Validate optional language code (ISO-2)."""
-        if v is None:
-            return v
-        sanitized = sanitize_query(v).lower()
-        if not re.fullmatch(r"[a-z]{2}", sanitized):
-            raise ValueError("language must be ISO-2 format, e.g. de or en")
-        return sanitized
+        return _optional_code(
+            v, str.lower, r"[a-z]{2}", "language must be ISO-2 format, e.g. de or en"
+        )

@@ -233,37 +233,51 @@ def _edit_llm_model(config: dict) -> None:
         console.print("[red]❌ Invalid model name! Allowed: Letters, numbers, '.', ':', '-', '_'[/red]")
 
 
+def _prompt_number(
+    config: dict,
+    section: str,
+    key: str,
+    default,
+    prompt: str,
+    label: str,
+    validate,
+    min_val,
+    max_val,
+) -> bool:
+    """Prompt for a bounded number and store it in ``config[section][key]``.
+
+    *validate* is ``InputValidator.validate_int`` or ``validate_float``.
+    Returns True if the value was changed.
+    """
+    current = config.get(section, {}).get(key, default)
+    raw = Prompt.ask(f"[cyan]{prompt}[/cyan]", default=str(current))
+
+    value = validate(raw, min_val, max_val)
+    if value is None:
+        console.print(f"[red]❌ Invalid value! {label} must be between {min_val} and {max_val}.[/red]")
+        return False
+    if value == current:
+        return False
+    config[section][key] = value
+    console.print(f"[green][OK] {label} changed: {value}[/green]")
+    return True
+
+
 def _edit_llm_temperature(config: dict) -> None:
     """Prompt for the LLM temperature."""
-    current_temp = config.get("llm", {}).get("temperature", 0.7)
-    new_temp = Prompt.ask(
-        "[cyan]Temperature (0.0-1.0)[/cyan]",
-        default=str(current_temp)
+    _prompt_number(
+        config, "llm", "temperature", 0.7, "Temperature (0.0-1.0)", "Temperature",
+        InputValidator.validate_float, 0.0, 1.0,
     )
-
-    temp_value = InputValidator.validate_float(new_temp, 0.0, 1.0)
-    if temp_value is not None and temp_value != current_temp:
-        config["llm"]["temperature"] = temp_value
-        console.print(f"[green][OK] Temperature changed: {temp_value}[/green]")
-    elif temp_value is None:
-        console.print("[red]❌ Invalid value! Temperature must be between 0.0 and 1.0.[/red]")
 
 
 def _edit_llm_max_tokens(config: dict) -> None:
     """Prompt for the max tokens / context size."""
-    current_tokens = config.get("llm", {}).get("max_tokens", 10000)
-    new_tokens = Prompt.ask(
-        "[cyan]Max Tokens / Context Size (1000-32000)[/cyan]",
-        default=str(current_tokens)
-    )
-
-    tokens_value = InputValidator.validate_int(new_tokens, 1000, 32000)
-    if tokens_value is not None and tokens_value != current_tokens:
-        config["llm"]["max_tokens"] = tokens_value
-        console.print(f"[green][OK] Max Tokens changed: {tokens_value}[/green]")
+    if _prompt_number(
+        config, "llm", "max_tokens", 10000, "Max Tokens / Context Size (1000-32000)", "Max Tokens",
+        InputValidator.validate_int, 1000, 32000,
+    ):
         console.print("[dim]Recommendation: RTX 3080+ → 10k-16k, RTX 3060/70 → 6k-8k, CPU → 2k-4k[/dim]")
-    elif tokens_value is None:
-        console.print("[red]❌ Invalid value! Max Tokens must be between 1000 and 32000.[/red]")
 
 
 def _edit_llm_settings(config: dict) -> None:
@@ -279,19 +293,10 @@ def _edit_search_settings(config: dict) -> None:
     """Edit search settings interactively."""
     console.print("\n[bold cyan]=== Search Settings ===[/bold cyan]")
 
-    # Max Results
-    current_max = config.get("search", {}).get("max_results", 10)
-    new_max = Prompt.ask(
-        "[cyan]Max Search Results (1-100)[/cyan]",
-        default=str(current_max)
+    _prompt_number(
+        config, "search", "max_results", 10, "Max Search Results (1-100)", "Max Results",
+        InputValidator.validate_int, 1, 100,
     )
-
-    max_value = InputValidator.validate_int(new_max, 1, 100)
-    if max_value is not None and max_value != current_max:
-        config["search"]["max_results"] = max_value
-        console.print(f"[green][OK] Max Results changed: {max_value}[/green]")
-    elif max_value is None:
-        console.print("[red]❌ Invalid value! Max Results must be between 1 and 100.[/red]")
 
     # Region
     current_region = config.get("search", {}).get("region", "de-de")
@@ -339,19 +344,10 @@ def _edit_rag_settings(config: dict) -> None:
         config["rag"]["embedding_model"] = new_model
         console.print(f"[green][OK] Embedding Model changed: {new_model}[/green]")
 
-    # Top K
-    current_topk = config.get("rag", {}).get("top_k", 5)
-    new_topk = Prompt.ask(
-        "[cyan]Top K (Number of RAG documents, 1-20)[/cyan]",
-        default=str(current_topk)
+    _prompt_number(
+        config, "rag", "top_k", 5, "Top K (Number of RAG documents, 1-20)", "Top K",
+        InputValidator.validate_int, 1, 20,
     )
-
-    topk_value = InputValidator.validate_int(new_topk, 1, 20)
-    if topk_value is not None and topk_value != current_topk:
-        config["rag"]["top_k"] = topk_value
-        console.print(f"[green][OK] Top K changed: {topk_value}[/green]")
-    elif topk_value is None:
-        console.print("[red]❌ Invalid value! Top K must be between 1 and 20.[/red]")
 
 
 def _edit_cache_settings(config: dict) -> None:

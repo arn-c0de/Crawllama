@@ -164,64 +164,54 @@ def _create_redis_rate_limiter() -> RedisRateLimiter | None:
         return None
 
 
+def _init_component(label: str, factory, default=None, fallback_note: str | None = None):
+    """Run *factory*; log success, or log the error and return *default*.
+
+    A failing optional component must not stop the API from starting.
+    """
+    try:
+        component = factory()
+    except Exception as e:
+        logger.error(f"Failed to initialize {label}: {e}", exc_info=True)
+        if fallback_note:
+            logger.warning(fallback_note)
+        return default
+    logger.info(f"{label[0].upper()}{label[1:]} initialized")
+    return component
+
+
 def _create_health_monitoring() -> tuple:
     """Initialize health monitoring; return (system_monitor, performance_tracker) or (None, None)."""
-    try:
-        monitor, tracker = get_health_monitoring()
-        logger.info("Health monitoring initialized")
-        return monitor, tracker
-    except Exception as e:
-        logger.error(f"Failed to initialize health monitoring: {e}", exc_info=True)
-        return None, None
+    return _init_component("health monitoring", get_health_monitoring, default=(None, None))
 
 
 def _create_memory_store() -> MemoryStore | None:
     """Initialize the memory store; return None on failure."""
-    try:
-        # Use the process-wide singleton: a second instance would hold its own
-        # copy of memory.json and overwrite the agent's changes (and vice versa)
-        store = get_memory_store()
-        logger.info("Memory store initialized")
-        return store
-    except Exception as e:
-        logger.error(f"Failed to initialize memory store: {e}", exc_info=True)
-        return None
+    # Use the process-wide singleton: a second instance would hold its own
+    # copy of memory.json and overwrite the agent's changes (and vice versa)
+    return _init_component("memory store", get_memory_store)
 
 
 def _create_standard_agent() -> SearchAgent | None:
     """Initialize the standard search agent; return None on failure."""
-    try:
-        search_agent = SearchAgent(config=config, enable_web=True, debug=False)
-        logger.info("Standard agent initialized")
-        return search_agent
-    except Exception as e:
-        logger.error(f"Failed to initialize standard agent: {e}", exc_info=True)
-        return None
+    return _init_component(
+        "standard agent", lambda: SearchAgent(config=config, enable_web=True, debug=False)
+    )
 
 
 def _create_multihop_agent() -> MultiHopReasoningAgent | None:
     """Initialize the multi-hop reasoning agent; return None on failure."""
-    try:
-        reasoning_agent = create_multihop_agent(config)
-        logger.info("Multi-hop agent initialized")
-        return reasoning_agent
-    except Exception as e:
-        logger.error(f"Failed to initialize multi-hop agent: {e}", exc_info=True)
-        return None
+    return _init_component("multi-hop agent", lambda: create_multihop_agent(config))
 
 
 def _create_adaptive_system(search_agent, reasoning_agent, monitor, tracker) -> tuple:
     """Initialize the Adaptive Hopping System; return (manager, processor) or (None, None)."""
-    try:
-        manager, processor = build_adaptive_system(
-            config, search_agent, reasoning_agent, monitor, tracker
-        )
-        logger.info("Adaptive Hopping System initialized")
-        return manager, processor
-    except Exception as e:
-        logger.error(f"Failed to initialize Adaptive Hopping System: {e}", exc_info=True)
-        logger.warning("API will continue without adaptive features")
-        return None, None
+    return _init_component(
+        "Adaptive Hopping System",
+        lambda: build_adaptive_system(config, search_agent, reasoning_agent, monitor, tracker),
+        default=(None, None),
+        fallback_note="API will continue without adaptive features",
+    )
 
 
 async def startup(app: FastAPI):
