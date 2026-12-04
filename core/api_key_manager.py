@@ -30,9 +30,15 @@ Example Usage:
 import json
 import os
 import secrets
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
+
+from filelock import FileLock
+from redis.exceptions import WatchError
 
 from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger
@@ -116,12 +122,11 @@ class APIKeyManager:
             redis_url: Redis connection URL
             max_keys_per_user: Maximum active keys per user
             default_expiry_days: Default key expiration in days (0 = no expiry)
-            fallback_to_file: Use file storage if Redis unavailable
+            fallback_to_file: Allow local storage before Redis is first selected
             storage_file: File path for fallback storage
         """
         self.max_keys_per_user = max_keys_per_user
         self.default_expiry_days = default_expiry_days
-        self.fallback_to_file = fallback_to_file
         self.storage_file = Path(storage_file)
         self.storage_file.parent.mkdir(parents=True, exist_ok=True)
         # Key store holds HMAC key hashes + metadata — keep it owner-only.
@@ -133,11 +138,21 @@ class APIKeyManager:
         # Secret for key hashing (see _load_or_create_secret for resolution).
         self.secret = self._load_or_create_secret()
 
-        # Initialize Redis (None -> file-based storage)
-        self.redis_client = connect_redis(
-            "API Key Manager", redis_url, allow_fallback=fallback_to_file,
-            fallback_description="file-based storage",
-        )
+        # Serialize first-time migration with local writers. A durable marker
+        # also prevents a restart during an outage from accepting stale keys.
+        with self._file_lock():
+            marker = self._redis_marker
+            ready = marker.exists() and marker.read_bytes() == b"ready"
+            self.redis_client = connect_redis(
+                "API Key Manager", redis_url,
+                allow_fallback=fallback_to_file and not marker.exists(),
+                fallback_description="file-based storage",
+                verify_connection=not ready,
+            )
+            if self.redis_client is not None and not ready:
+                marker.touch(mode=0o600, exist_ok=True)
+                self._migrate_file_keys()
+                self._write_file(marker, b"ready")
 
     def _load_or_create_secret(self) -> bytes:
         """Return the HMAC secret used to hash API keys.
@@ -158,35 +173,16 @@ class APIKeyManager:
             return env_secret.encode("utf-8")
 
         secret_file = self.storage_file.parent / ".api_key_secret"
-        try:
+        with FileLock(f"{secret_file}.lock"):
             if secret_file.exists():
                 secret = secret_file.read_bytes()
                 if secret:
                     return secret
-        except OSError as e:
-            logger.warning(f"Could not read persisted API key secret: {e}")
 
-        secret = secrets.token_bytes(32)
-        try:
-            # Create owner-only *at open time*: write_bytes() + chmod() would
-            # leave the secret world-readable for the window in between.
-            fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, secret)
-            finally:
-                os.close(fd)
-            secret_file.chmod(0o600)  # enforce mode if the file pre-existed
-            logger.warning(
-                "RATE_LIMIT_SECRET is not set; generated and persisted a new API "
-                f"key secret at {secret_file}. Set RATE_LIMIT_SECRET explicitly "
-                "for multi-worker/distributed deployments."
-            )
-        except OSError as e:
-            logger.warning(
-                "RATE_LIMIT_SECRET is not set and the generated secret could not "
-                f"be persisted ({e}); issued API keys will not survive a restart."
-            )
-        return secret
+            secret = secrets.token_bytes(32)
+            self._write_file(secret_file, secret)
+            logger.warning("Generated and persisted the API key hashing secret")
+            return secret
 
     def _hash_key(self, api_key: str) -> str:
         """Hash API key for secure storage."""
@@ -248,30 +244,20 @@ class APIKeyManager:
         Returns:
             Tuple of (is_valid, user_id)
         """
-        key_hash = self._hash_key(api_key)
-        
-        # Find key by hash
-        stored_key = self._get_key_by_hash(key_hash)
-        
-        if not stored_key:
+        stored_key = self._update_key(self._hash_key(api_key), self._record_key_use)
+        if stored_key is None or not stored_key.is_active:
             return False, None
-        
-        # Check if active
-        if not stored_key.is_active:
-            logger.warning(f"Inactive API key used: {stored_key.key_id}")
-            return False, None
-        
-        # Check if expired
-        if stored_key.is_expired():
-            logger.warning(f"Expired API key used: {stored_key.key_id}")
-            # Auto-revoke expired key
-            self.revoke_key(stored_key.key_id)
-            return False, None
-        
-        # Update last used
-        self._update_last_used(stored_key.key_id)
-        
         return True, stored_key.user_id
+
+    @staticmethod
+    def _record_key_use(key: APIKey) -> APIKey | None:
+        if not key.is_active:
+            return None
+        if key.is_expired():
+            key.is_active = False
+        else:
+            key.last_used = utcnow()
+        return key
     
     def rotate_key(
         self,
@@ -326,11 +312,16 @@ class APIKeyManager:
         if not stored_key:
             return False
         
-        stored_key.is_active = False
-        self._store_key(stored_key)
-        
+        if self._update_key(stored_key.key_hash, self._deactivate_key) is None:
+            return False
+
         logger.info(f"Revoked API key: {key_id}")
         return True
+
+    @staticmethod
+    def _deactivate_key(key: APIKey) -> APIKey:
+        key.is_active = False
+        return key
     
     def list_keys(
         self,
@@ -366,114 +357,124 @@ class APIKeyManager:
         
         return result
     
-    def _store_key(self, api_key: APIKey):
-        """Store API key (Redis or file)."""
-        if self.redis_client:
-            try:
-                key = f"apikey:hash:{api_key.key_hash}"
-                self.redis_client.set(key, json.dumps(api_key.to_dict()))
-                
-                # Also index by key_id for lookups
-                id_key = f"apikey:id:{api_key.key_id}"
-                self.redis_client.set(id_key, api_key.key_hash)
-                
-                # Index by user for listing
-                user_key = f"apikey:user:{api_key.user_id}"
-                self.redis_client.sadd(user_key, api_key.key_id)
-                
-                logger.debug(f"Stored API key in Redis: {api_key.key_id}")
-                return
-            except Exception as e:
-                logger.error(f"Failed to store key in Redis: {e}")
-        
-        # Fallback to file storage
-        self._store_key_file(api_key)
-    
+    @property
+    def _redis_marker(self) -> Path:
+        return self.storage_file.with_name(f"{self.storage_file.name}.redis")
+
+    def _file_lock(self) -> FileLock:
+        return FileLock(f"{self.storage_file}.lock")
+
+    @contextmanager
+    def _file_keys(self) -> Iterator[dict[str, dict]]:
+        with self._file_lock():
+            if self._redis_marker.exists():
+                raise RuntimeError("API key storage has moved to Redis")
+            yield self._load_file_keys()
+
+    @staticmethod
+    def _write_file(path: Path, content: bytes) -> None:
+        """Atomically replace a private file, keeping existing data on failure."""
+        temp_path = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp", delete=False) as output:
+                temp_path = Path(output.name)
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+            temp_path.replace(path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
     def _load_file_keys(self) -> dict[str, dict]:
-        """Key records from the fallback file, by key hash ({} if there is no file)."""
         if not self.storage_file.exists():
             return {}
-        with open(self.storage_file) as f:
-            return json.load(f)
+        with self.storage_file.open(encoding="utf-8") as file:
+            return json.load(file)
 
-    def _store_key_file(self, api_key: APIKey):
-        """Store API key in file (owner-only, 0o600 — contains key hashes)."""
-        keys = self._load_file_keys()
+    def _save_file_keys(self, keys: dict[str, dict]) -> None:
+        self._write_file(self.storage_file, json.dumps(keys, indent=2).encode("utf-8"))
 
-        keys[api_key.key_hash] = api_key.to_dict()
+    @staticmethod
+    def _queue_redis_key(pipe, key: APIKey) -> None:
+        pipe.set(f"apikey:hash:{key.key_hash}", json.dumps(key.to_dict()))
+        pipe.set(f"apikey:id:{key.key_id}", key.key_hash)
+        pipe.sadd(f"apikey:user:{key.user_id}", key.key_id)
 
-        # Create/truncate with 0o600 so key records never become world-readable.
-        fd = os.open(self.storage_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump(keys, f, indent=2)
-        try:
-            # os.open only sets mode on creation; enforce it if the file pre-existed.
-            self.storage_file.chmod(0o600)
-        except OSError as e:  # unsupported filesystem / Windows
-            logger.debug(f"Could not restrict permissions on key store file: {e}")
-    
-    def _get_key_by_hash(self, key_hash: str) -> APIKey | None:
-        """Get API key by hash."""
-        if self.redis_client:
-            try:
-                key = f"apikey:hash:{key_hash}"
-                data = self.redis_client.get(key)
-                if data:
-                    return APIKey.from_dict(json.loads(data))
-            except Exception as e:
-                logger.error(f"Failed to get key from Redis: {e}")
-        
-        # Fallback to file
-        key_data = self._load_file_keys().get(key_hash)
-        return APIKey.from_dict(key_data) if key_data else None
-    
+    def _store_key(self, key: APIKey) -> None:
+        if self.redis_client is not None:
+            with self.redis_client.pipeline() as pipe:
+                self._queue_redis_key(pipe, key)
+                pipe.execute()
+            return
+        with self._file_keys() as keys:
+            keys[key.key_hash] = key.to_dict()
+            self._save_file_keys(keys)
+
+    def _migrate_file_keys(self) -> None:
+        """Import existing records once, preserving revocations from either store."""
+        for data in self._load_file_keys().values():
+            local_key = APIKey.from_dict(data)
+            redis_key = f"apikey:hash:{local_key.key_hash}"
+
+            def merge(pipe, local_key=local_key, redis_key=redis_key):
+                value = pipe.get(redis_key)
+                key = APIKey.from_dict(json.loads(value)) if value is not None else local_key
+                key.is_active = key.is_active and local_key.is_active
+                pipe.multi()
+                self._queue_redis_key(pipe, key)
+
+            self.redis_client.transaction(merge, redis_key)
+
+    def _update_key(self, key_hash: str, update: Callable[[APIKey], APIKey | None]) -> APIKey | None:
+        """Read and update the current record without overwriting a concurrent revoke."""
+        if self.redis_client is not None:
+            redis_key = f"apikey:hash:{key_hash}"
+            for _ in range(5):
+                with self.redis_client.pipeline() as pipe:
+                    try:
+                        pipe.watch(redis_key)
+                        value = pipe.get(redis_key)
+                        key = update(APIKey.from_dict(json.loads(value))) if value is not None else None
+                        if key is not None:
+                            pipe.multi()
+                            pipe.set(redis_key, json.dumps(key.to_dict()))
+                            pipe.execute()
+                        return key
+                    except WatchError:
+                        continue
+            raise RuntimeError("API key was modified concurrently")
+
+        with self._file_keys() as keys:
+            data = keys.get(key_hash)
+            key = update(APIKey.from_dict(data)) if data is not None else None
+            if key is not None:
+                keys[key_hash] = key.to_dict()
+                self._save_file_keys(keys)
+            return key
+
     def _get_key_by_id(self, key_id: str) -> APIKey | None:
-        """Get API key by ID."""
-        if self.redis_client:
-            try:
-                id_key = f"apikey:id:{key_id}"
-                key_hash = self.redis_client.get(id_key)
-                if key_hash:
-                    return self._get_key_by_hash(key_hash)
-            except Exception as e:
-                logger.error(f"Failed to get key from Redis: {e}")
-        
-        # Fallback to file (scan all keys)
-        for key_data in self._load_file_keys().values():
-            if key_data.get("key_id") == key_id:
-                return APIKey.from_dict(key_data)
-        return None
-    
+        if self.redis_client is not None:
+            key_hash = self.redis_client.get(f"apikey:id:{key_id}")
+            if key_hash is None:
+                return None
+            data = self.redis_client.get(f"apikey:hash:{key_hash}")
+            return APIKey.from_dict(json.loads(data)) if data is not None else None
+
+        with self._file_keys() as keys:
+            return next(
+                (APIKey.from_dict(data) for data in keys.values() if data["key_id"] == key_id),
+                None,
+            )
+
     def _get_keys_by_user(self, user_id: str) -> list[APIKey]:
-        """Get all keys for a user."""
-        result = []
-        
-        if self.redis_client:
-            try:
-                user_key = f"apikey:user:{user_id}"
-                key_ids = self.redis_client.smembers(user_key)
-                for key_id in key_ids:
-                    key = self._get_key_by_id(key_id)
-                    if key:
-                        result.append(key)
-                return result
-            except Exception as e:
-                logger.error(f"Failed to get user keys from Redis: {e}")
-        
-        # Fallback to file (scan all)
-        result.extend(
-            APIKey.from_dict(key_data)
-            for key_data in self._load_file_keys().values()
-            if key_data.get("user_id") == user_id
-        )
-        return result
-    
-    def _update_last_used(self, key_id: str):
-        """Update last used timestamp."""
-        key = self._get_key_by_id(key_id)
-        if key:
-            key.last_used = utcnow()
-            self._store_key(key)
+        if self.redis_client is not None:
+            key_ids = self.redis_client.smembers(f"apikey:user:{user_id}")
+            keys = (self._get_key_by_id(key_id) for key_id in key_ids)
+            return [key for key in keys if key is not None]
+
+        with self._file_keys() as keys:
+            return [APIKey.from_dict(data) for data in keys.values() if data["user_id"] == user_id]
 
 
 # Global API key manager instance

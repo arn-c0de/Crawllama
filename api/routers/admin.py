@@ -17,11 +17,11 @@ from api.dependencies import (
     verify_role,
 )
 from api.errors import http_errors
-from api.models import APIKeyGenerateRequest, RoleAssignmentRequest
+from api.models import APIKeyGenerateRequest, RoleAssignmentRequest, RoleRevocationRequest
 from api.security_config import _short_id
 from core.api_key_manager import get_api_key_manager
 from core.audit_logger import get_audit_logger
-from core.rbac_manager import Role, get_rbac_manager, get_role_hierarchy
+from core.rbac_manager import DEFAULT_ROLE, Role, get_rbac_manager, get_role_hierarchy
 
 logger = logging.getLogger("crawllama")
 
@@ -109,10 +109,10 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
 
 
 @router.delete("/admin/roles/revoke", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
-async def revoke_role(api_key_to_revoke: str):
+async def revoke_role(request: RoleRevocationRequest):
     """Revoke a role assignment (resets to default). (Admin only)"""
     with http_errors("Failed to revoke role"):
-        api_key_hash = principal_for_key(api_key_to_revoke)
+        api_key_hash = principal_for_key(request.api_key_to_revoke.get_secret_value())
         
         success = rbac_manager.revoke_role(api_key_hash)
         
@@ -121,7 +121,7 @@ async def revoke_role(api_key_to_revoke: str):
                 "status": "success",
                 "message": "Role revoked, user will use default role",
                 "user_id": _short_id(api_key_hash),
-                "default_role": rbac_manager.get_role(api_key_hash).value
+                "default_role": DEFAULT_ROLE.value
             }
         else:
             return {

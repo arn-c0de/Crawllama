@@ -72,7 +72,9 @@ data/memory.json
 
 # API key store + its HMAC secret (never commit)
 data/api_keys.json
+data/api_keys.json.*
 data/.api_key_secret
+data/.api_key_secret.*
 
 # Logs (all log files, including OSINT)
 logs/*.log

@@ -12,6 +12,11 @@ from unittest.mock import patch
 import fakeredis
 import pytest
 
+from api import dependencies, runtime
+from api.sessions import PrincipalSessions
+from app import app
+from core.memory_store import MemoryStore
+
 # Test rate limiter directly (unit tests)
 from utils.redis_rate_limiter import DEFAULT_RATE_LIMITS, RedisRateLimiter, get_rate_limit_for_endpoint
 
@@ -33,6 +38,40 @@ def rate_limiter(fake_redis):
     """
     frozen_now = time.time()
     return RedisRateLimiter(redis_client=fake_redis, time_source=lambda: frozen_now)
+
+
+@pytest.mark.asyncio
+async def test_quota_buckets_use_authenticated_owners_and_route_templates(rate_limiter, monkeypatch, tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    managed_keys = {"test-first-key": "test-owner", "test-rotated-key": "test-owner", "test-other-key": "other-owner"}
+    monkeypatch.setattr(
+        dependencies.api_key_manager, "validate_key",
+        lambda key: (key in managed_keys, managed_keys.get(key)),
+    )
+    monkeypatch.setattr(dependencies, "request_counts", {})
+    monkeypatch.setattr(dependencies, "auth_failure_counts", {})
+    monkeypatch.setattr(runtime, "redis_rate_limiter", rate_limiter)
+    monkeypatch.setattr(runtime, "memory_store", MemoryStore(str(tmp_path / "memory.json")))
+    monkeypatch.setattr(runtime, "sessions", PrincipalSessions(tmp_path / "sessions"))
+    monkeypatch.setitem(DEFAULT_RATE_LIMITS, "/memory/recall/{category}", {"limit": 1, "window": 60})
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        unauthenticated = await client.get("/memory/recall/notes", headers={"X-API-Key": "test-invalid-key"})
+        unknown = await client.get("/unknown-route", headers={"X-API-Key": "test-first-key"})
+        assert unauthenticated.status_code == 401
+        assert unknown.status_code == 404
+        assert not rate_limiter.redis.keys("ratelimit:*")
+
+        first = await client.get("/memory/recall/notes", headers={"X-API-Key": "test-first-key"})
+        rotated = await client.get("/memory/recall/emails", headers={"X-API-Key": "test-rotated-key"})
+        other = await client.get("/memory/recall/notes", headers={"X-API-Key": "test-other-key"})
+        assert first.status_code == other.status_code == 200
+        assert first.headers["X-RateLimit-Remaining"] == "0"
+        assert rotated.status_code == 429
+        assert rotated.headers["Retry-After"] == str(rotated.json()["retry_after"]) == "60"
+        assert rotated.headers["X-RateLimit-Reset"] == str(rotated.json()["reset_at"])
+        assert len(rate_limiter.redis.keys("ratelimit:*:tokens")) == 2
 
 
 class TestRateLimitConfiguration:

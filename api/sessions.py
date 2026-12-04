@@ -45,7 +45,8 @@ class PrincipalSessions:
                 os.chmod(self.base_dir, 0o700)  # sessions hold queries/results (PII)
             except OSError:
                 pass
-            session = SessionManager(session_file=self.session_file(principal_id), max_history=self.max_history)
+            path = self.session_file(principal_id)
+            session = SessionManager(session_file=path, max_history=self.max_history, cache_namespace=path.stem)
             session.load()
             self._sessions[principal_id] = session
             # Evicted sessions stay on disk and are reloaded on next use

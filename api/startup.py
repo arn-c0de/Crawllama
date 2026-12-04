@@ -156,10 +156,10 @@ def _create_redis_rate_limiter() -> RedisRateLimiter | None:
     try:
         redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         limiter = RedisRateLimiter(redis_url=redis_url)
-        logger.info(f"Redis rate limiter initialized: {redis_url}")
+        logger.info("Redis rate limiter initialized")
         return limiter
     except Exception as e:
-        logger.warning(f"Failed to initialize Redis rate limiter: {e}")
+        logger.warning("Failed to initialize Redis rate limiter (%s)", type(e).__name__)
         logger.warning("Falling back to in-memory rate limiting")
         return None
 

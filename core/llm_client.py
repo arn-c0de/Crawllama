@@ -186,20 +186,41 @@ class OllamaClient:
         return response
 
     def _thinking_capability(self) -> str:
-        """``"yes"`` / ``"no"`` / ``"unknown"``: can the model toggle reasoning?
+        """Can reasoning be switched off for this model? Asked once.
 
-        Asked once via ``/api/show`` (``capabilities`` contains ``"thinking"``).
+        ``"yes"``: it reasons and ``think=False`` really turns that off.
+        ``"no"``: it does not reason. ``"always"``: it reasons and ignores
+        ``think=False`` (thinking-only variants such as qwen3 "thinking-2507"
+        then write their reasoning untagged into the response). ``"unknown"``:
+        the probe failed. Only ``"yes"`` gets the ``think`` flag and the short
+        decision caps.
         """
         if self._thinking_capable is None:
             try:
                 info = self._post("show", {"model": self.model}, timeout=10).json()
                 caps = info.get("capabilities")
-                self._thinking_capable = ("yes" if "thinking" in caps else "no") if isinstance(caps, list) \
-                    else "unknown"
+                if not isinstance(caps, list):
+                    self._thinking_capable = "unknown"
+                elif "thinking" not in caps:
+                    self._thinking_capable = "no"
+                else:
+                    self._thinking_capable = "yes" if self._reasoning_can_be_disabled() else "always"
             except Exception as e:  # noqa: BLE001 - capability probe must never break generation
                 logger.debug("Thinking capability probe failed: %s", e)
                 self._thinking_capable = "unknown"
+            logger.info("Model %s reasoning toggle: %s", self.model, self._thinking_capable)
         return self._thinking_capable
+
+    def _reasoning_can_be_disabled(self) -> bool:
+        """One tiny ``think=False`` request: does the model answer without reasoning?"""
+        body = {
+            "model": self.model, "stream": False, "think": False,
+            "prompt": "Reply with exactly one word: OK",
+            "options": {"temperature": 0, "num_predict": 8},
+        }
+        reply = str(self._post("generate", body, timeout=30).json().get("response", ""))
+        # "OK" passes; "Okay, let's see ..." is leaked reasoning
+        return reply.strip().strip(".!\"'`*").lower() == "ok"
 
     def _generate_payload(
         self, prompt: str, system_prompt: str | None, stream: bool, *, purpose: str = "answer", **kwargs: Any
@@ -208,11 +229,12 @@ class OllamaClient:
 
         ``purpose="decision"`` marks short internal calls (routing, tool choice,
         search-term extraction): reasoning off and the caller's small
-        ``max_tokens``. When the capability is unknown the cap is dropped, so a
-        model that reasons anyway never returns a truncated, empty decision.
+        ``max_tokens``. When reasoning cannot be switched off (or that is
+        unknown) the cap is dropped, so a model that reasons anyway never
+        returns a truncated, empty decision.
         """
         capability = self._thinking_capability() if (purpose == "decision" or self.think is not None) else "no"
-        if purpose == "decision" and capability == "unknown":
+        if purpose == "decision" and capability in ("unknown", "always"):
             kwargs.pop("max_tokens", None)
         payload: dict[str, Any] = {
             "model": self.model,

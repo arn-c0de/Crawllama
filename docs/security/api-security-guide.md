@@ -72,7 +72,7 @@ Headers: X-API-Key: your-key
 # Assign role (admin only)
 POST /admin/roles/assign
 Headers: X-API-Key: admin-key, X-CSRF-Token: token
-Body: {"api_key_to_manage": "user-key-hash", "role": "user"}
+Body: {"api_key_to_manage": "user-api-key", "role": "user"}
 
 # List all roles (admin only)
 GET /admin/roles/list
@@ -83,13 +83,18 @@ GET /admin/roles/stats
 Headers: X-API-Key: admin-key
 
 # Revoke role (admin only)
-DELETE /admin/roles/revoke?api_key_to_revoke=key-hash
+DELETE /admin/roles/revoke
 Headers: X-API-Key: admin-key, X-CSRF-Token: token
+Body: {"api_key_to_revoke": "user-api-key"}
 ```
 
 **Role Hierarchy:**
 - `admin >= user >= read_only`
 - Higher roles inherit lower role permissions
+
+When Redis holds roles or CSRF tokens, an outage returns HTTP 503 for
+operations that require that store. Deployments initialized in memory mode
+keep their roles and tokens local to each process.
 
 ---
 
@@ -166,6 +171,12 @@ Headers: X-API-Key: admin-key
 - Key expiration (90 days default)
 - Last used tracking
 - Redis-backed distributed storage
+
+When managed keys first move to Redis, CrawlLama imports existing file-backed
+records and preserves revocations from either store. Keep the
+`api_keys.json.redis` marker beside the key file on the same persistent volume.
+After migration, managed-key authentication and administration require Redis.
+The original file remains available for backup.
 
 **API Endpoints:**
 ```bash

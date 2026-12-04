@@ -166,24 +166,25 @@ class TestOriginRefererValidation:
     
     def test_validate_referer_success(self):
         """Test valid Referer header."""
-        allowed_hosts = ["localhost", "example.com"]
+        allowed_origins = ["http://localhost:3000", "https://example.com"]
         
-        assert validate_referer_header("http://localhost:3000/page", allowed_hosts) is True
-        assert validate_referer_header("https://example.com/path", allowed_hosts) is True
+        assert validate_referer_header("http://localhost:3000/page", allowed_origins) is True
+        assert validate_referer_header("https://example.com:443/path", allowed_origins) is True
     
     def test_validate_referer_failure(self):
         """Test invalid Referer header."""
-        allowed_hosts = ["localhost", "example.com"]
-        
-        assert validate_referer_header("http://evil.com", allowed_hosts) is False
-        assert validate_referer_header("https://phishing.com/page", allowed_hosts) is False
+        allowed_origins = ["http://localhost:3000", "https://example.com"]
+
+        assert validate_referer_header("http://evil.com", allowed_origins) is False
+        assert validate_referer_header("http://localhost:3001/page", allowed_origins) is False
+        assert validate_referer_header("http://example.com/path", allowed_origins) is False
     
     def test_validate_referer_none(self):
         """Test validation with no Referer header."""
-        allowed_hosts = ["localhost"]
+        allowed_origins = ["http://localhost:3000"]
         
-        assert validate_referer_header(None, allowed_hosts) is False
-        assert validate_referer_header("", allowed_hosts) is False
+        assert validate_referer_header(None, allowed_origins) is False
+        assert validate_referer_header("", allowed_origins) is False
 
 
 class TestCSRFEndpoints:
@@ -282,6 +283,21 @@ class TestCSRFMiddleware:
     def auth_headers(self):
         """Create authentication headers."""
         return {"X-API-Key": API_KEY}
+
+    @pytest.mark.parametrize("headers", [
+        {"Origin": "https://untrusted.example"},
+        {"Referer": "http://localhost:3001/form"},
+        {"Sec-Fetch-Site": "cross-site"},
+    ])
+    def test_loopback_dev_mode_checks_browser_origin(self, monkeypatch, headers):
+        monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "true")
+        client = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 12345))
+        assert client.post("/cache/clear", headers=headers).status_code == 403
+
+    def test_loopback_dev_mode_allows_headerless_cli(self, monkeypatch):
+        monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "true")
+        client = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 12345))
+        assert client.post("/cache/clear").status_code == 200
     
     def test_origin_validation_middleware(self, client, auth_headers):
         """Test Origin header validation in middleware."""

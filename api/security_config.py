@@ -123,15 +123,3 @@ def _short_id(value: str) -> str:
 def client_ip(request: Request, default: str = "unknown") -> str:
     """Return the direct client's IP address, or ``default`` if unknown."""
     return request.client.host if request.client else default
-
-
-def _rate_limit_user_id(request: Request) -> str:
-    """Derive a stable, non-reversible rate-limiting identifier (API key hash or client IP)."""
-    api_key = request.headers.get("X-API-Key", "")
-    if not api_key or api_key == "dev" or is_dev_mode():
-        return client_ip(request)
-    # SECURITY: Use a keyed HMAC (default SHA3-256) to derive a stable
-    # identifier for rate limiting while preventing reversal of API keys.
-    # The API key is immediately hashed with a secret key and never stored/logged in plaintext
-    # This is the CORRECT way to handle API keys for rate limiting (not password storage)
-    return hmac_sha256_hex(api_key, key=RATE_LIMIT_SECRET)  # deterministic, keyed ID

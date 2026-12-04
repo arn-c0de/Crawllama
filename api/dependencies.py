@@ -1,22 +1,22 @@
 """FastAPI auth and rate-limiting dependencies.
 
-Extracted from ``app.py`` so endpoint routers can depend on them without
-importing the app module. The manager singletons are fetched via their
-``get_*`` accessors, so these are the same instances the rest of the app uses.
-The in-memory rate-limit / auth-failure state lives here because only these
-dependencies touch it (the Redis-backed limiter is a separate middleware).
+The rate-limit dependencies charge authenticated principals and use route
+templates for distributed quotas. Failed authentication is tracked separately
+by client IP.
 """
 import asyncio
 import hmac
 import logging
 import time
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, Response, status
 
+from api import runtime
 from api.security_config import (
     API_KEY,
     AUTH_FAILURE_LIMIT,
     RATE_LIMIT,
+    RATE_LIMIT_SECRET,
     _dev_bypass_allowed,
     client_ip,
     hash_api_key_for_logging,
@@ -24,6 +24,9 @@ from api.security_config import (
 from core.api_key_manager import get_api_key_manager
 from core.csrf_manager import get_csrf_manager
 from core.rbac_manager import Role, get_rbac_manager
+from utils.redis_rate_limiter import get_rate_limit_for_endpoint
+from utils.redis_utils import SecurityStoreUnavailable
+from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
 
@@ -68,6 +71,14 @@ def _is_bootstrap_key(api_key: str) -> bool:
     return hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8"))
 
 
+def _validate_managed_key(api_key: str) -> tuple[bool, str | None]:
+    try:
+        return api_key_manager.validate_key(api_key)
+    except Exception as error:
+        logger.error("API key validation backend error (%s)", type(error).__name__)
+        raise SecurityStoreUnavailable("API key validation temporarily unavailable") from error
+
+
 def principal_for_key(api_key: str) -> str:
     """Return the principal (RBAC/ownership identity) an API key acts for.
 
@@ -75,11 +86,7 @@ def principal_for_key(api_key: str) -> str:
     managed key maps to the ``user_id`` it was issued to.
     """
     if not _is_bootstrap_key(api_key):
-        try:
-            is_valid, owner_id = api_key_manager.validate_key(api_key)
-        except Exception:
-            logger.error("API key validation backend error", exc_info=True)
-            is_valid, owner_id = False, None
+        is_valid, owner_id = _validate_managed_key(api_key)
         if is_valid and owner_id:
             return owner_id
     return hash_api_key_for_logging(api_key)
@@ -132,12 +139,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
         return x_api_key
 
     # 2. Validate against the rotation manager (multi-key, expiry, revocation).
-    try:
-        is_valid, owner_id = api_key_manager.validate_key(x_api_key)
-    except Exception:
-        # Storage-backend error: fail closed rather than granting access.
-        logger.error("API key validation backend error", exc_info=True)
-        is_valid, owner_id = False, None
+    is_valid, owner_id = _validate_managed_key(x_api_key)
 
     if is_valid:
         # Managed keys act for the principal they were issued to, so roles and
@@ -243,15 +245,25 @@ def verify_role(required_role: Role):
     return role_checker
 
 
-async def check_rate_limit(request: Request, api_key: str = Depends(verify_api_key)):
-    """Rate limiting based on API key or IP."""
-    # Use API key if available, otherwise use IP
-    if api_key != "dev":
-        key = api_key
+class DistributedRateLimitExceeded(HTTPException):
+    def __init__(self, limit: int, window: int, info: dict, headers: dict[str, str]):
+        super().__init__(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded. Maximum {limit} requests per {window} seconds.",
+            headers={**headers, "Retry-After": str(info["retry_after"])},
+        )
+        self.retry_after = info["retry_after"]
+        self.reset_at = info["reset_at"]
+
+
+async def check_rate_limit(request: Request, response: Response, api_key: str = Depends(verify_api_key)):
+    """Apply the authenticated account's quotas, including across key rotations."""
+    if _dev_bypass_allowed(request):
+        identity = f"ip:{client_ip(request)}"
     else:
-        # Fallback to IP address, or "unknown" if not available
-        key = client_ip(request)
-    current_time = time.time()
+        identity = f"principal:{get_principal_id(request, api_key)}"
+    key = hmac_sha256_hex(identity, key=RATE_LIMIT_SECRET)
+    current_time = time.monotonic()
 
     # Thread-safe rate limiting
     async with rate_limit_lock:
@@ -277,13 +289,29 @@ async def check_rate_limit(request: Request, api_key: str = Depends(verify_api_k
         if len(request_counts[key]) >= RATE_LIMIT:
             # SECURITY: Hash API key before logging to prevent exposure
             # lgtm[py/clear-text-logging-sensitive-data] - API key is hashed before logging
-            logger.warning("Rate limit exceeded for API key")
+            logger.warning("Rate limit exceeded for API principal")
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=f"Rate limit exceeded. Maximum {RATE_LIMIT} requests per minute."
             )
 
         request_counts[key].append(current_time)
+
+    limiter = runtime.redis_rate_limiter
+    if limiter is not None:
+        # FastAPI resolves the route before running dependencies. Path
+        # parameters must never generate independent quota buckets.
+        endpoint = getattr(request.scope.get("route"), "path", "default")
+        limit, window = get_rate_limit_for_endpoint(endpoint)
+        allowed, info = await asyncio.to_thread(limiter.check_rate_limit, key, endpoint, limit, window)
+        headers = {
+            "X-RateLimit-Limit": str(limit),
+            "X-RateLimit-Remaining": str(info["remaining"]),
+            "X-RateLimit-Reset": str(info["reset_at"]),
+        }
+        if not allowed:
+            raise DistributedRateLimitExceeded(limit, window, info, headers)
+        response.headers.update(headers)
 
     return key
 

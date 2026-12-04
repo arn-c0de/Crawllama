@@ -20,8 +20,8 @@ from utils.validators import (
 
 logger = Logger.get(__name__)
 
-# Headers that must not leak to a different host when following a redirect
-_CREDENTIAL_HEADERS = ("authorization", "proxy-authorization", "cookie")
+# Headers that must stay on the original HTTP origin.
+_CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "cookie", "x-api-key", "x-csrf-token", "host"}
 
 
 def _is_retryable_error(exc: BaseException) -> bool:
@@ -36,6 +36,15 @@ REDIRECT_STATUS_CODES = (301, 302, 303, 307, 308)
 
 # Download responses in chunks of this size to enforce the size limit
 DOWNLOAD_CHUNK_SIZE = 8192
+
+
+class _ManualRedirectSession(requests.Session):
+    """Leave redirect handling and body limits to SafeFetcher."""
+
+    def get_redirect_target(self, response: requests.Response) -> str | None:
+        # Requests prepares Response.next even with allow_redirects=False.
+        # Its redirect preparation would consume the body before our size check.
+        return None
 
 
 class _PinnedIPAdapter(HTTPAdapter):
@@ -70,6 +79,12 @@ class _PinnedIPAdapter(HTTPAdapter):
             request.url = urlunparse(parsed._replace(netloc=netloc))
             request.headers["Host"] = parsed.netloc
         return super().send(request, **kwargs)
+
+
+def _origin(url: str) -> tuple[str, str | None, int]:
+    parsed = urlparse(url)
+    default_port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname, parsed.port if parsed.port is not None else default_port
 
 
 class SafeFetcher:
@@ -117,12 +132,26 @@ class SafeFetcher:
         self.throttler = RequestThrottler(
             requests_per_second=requests_per_second,
             user_agent=user_agent,
-            respect_robots=respect_robots,
+            respect_robots=use_robots and respect_robots,
+            robots_fetch=self._fetch_robots if use_robots else None,
         )
 
         # Load proxy configuration
         self.proxy_validator = ProxyValidator.load_from_env() if use_proxy else None
         self.proxies = self.proxy_validator.get_proxies() if self.proxy_validator else {}
+
+    def _fetch_robots(self, url: str) -> requests.Response | None:
+        # A separate fetcher applies the same network policies without
+        # re-entering this robots checker while it holds its lock.
+        fetcher = SafeFetcher(
+            use_rate_limiting=False,
+            use_blacklist=self.use_blacklist,
+            use_robots=False,
+            use_proxy=self.use_proxy,
+            user_agent=self.user_agent,
+            allowed_domains=self.allowed_domains,
+        )
+        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True)
 
     def _get_domain(self, url: str) -> str:
         """Extract domain from URL."""
@@ -183,6 +212,7 @@ class SafeFetcher:
         timeout: int,
         headers: dict[str, str],
         pinned_ip: str | None = None,
+        allow_client_errors: bool = False,
         **kwargs
     ) -> requests.Response:
         """
@@ -203,7 +233,7 @@ class SafeFetcher:
         Raises:
             requests.RequestException: If request fails
         """
-        session = requests.Session()
+        session = _ManualRedirectSession()
         # Pin the connection to the validated IP, but only for direct (non-proxy)
         # requests — when a proxy/Tor is used the proxy performs resolution and
         # local IP pinning neither applies nor is desirable.
@@ -214,7 +244,8 @@ class SafeFetcher:
             session.mount("http://", adapter)
         try:
             response = session.request(method, url, timeout=timeout, headers=headers, **kwargs)
-            response.raise_for_status()
+            if not (allow_client_errors and 400 <= response.status_code < 500):
+                response.raise_for_status()
         except BaseException:
             session.close()
             raise
@@ -329,9 +360,14 @@ class SafeFetcher:
             # SECURITY: Validate redirect target against SSRF and pin its IP
             current_pinned_ip = self._assert_redirect_safe(redirect_url)
 
-            # Never forward credentials to a different host
-            if urlparse(redirect_url).hostname != urlparse(current_url).hostname:
+            if _origin(redirect_url) != _origin(current_url):
                 headers = {k: v for k, v in headers.items() if k.lower() not in _CREDENTIAL_HEADERS}
+                kwargs.pop("auth", None)
+                kwargs.pop("cert", None)
+                kwargs.pop("cookies", None)
+
+            # The redirect's Location controls the query string of the next hop.
+            kwargs.pop("params", None)
 
             # Update for next iteration
             current_url = redirect_url
@@ -390,8 +426,8 @@ class SafeFetcher:
 
     def _prepare_headers_and_proxy(self, url: str, kwargs: dict) -> dict[str, str]:
         """Build request headers and add proxy settings to kwargs if needed."""
-        headers = kwargs.pop("headers", {})
-        headers["User-Agent"] = self.user_agent
+        headers = dict(kwargs.pop("headers", {}))
+        headers.setdefault("User-Agent", self.user_agent)
 
         # Tor mode takes precedence over any user-configured proxy: every
         # request must go through Tor, regardless of when this fetcher

@@ -10,6 +10,7 @@ Provides:
 - Sentiment and activity monitoring
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -17,12 +18,11 @@ import time
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
-import aiohttp
 from bs4 import BeautifulSoup
 
 from core.osint._common import DEFAULT_BROWSER_HEADERS, DEFAULT_USER_AGENTS, run_async
 from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
-from utils import tor_mode
+from utils.safe_fetch import SafeFetcher
 
 # Optional LinkedIn API integration (graceful fallback to web scraping)
 try:
@@ -43,6 +43,7 @@ class SocialIntelligence:
         self.session_timeout = 15
         self.user_agents = DEFAULT_USER_AGENTS
         self.headers = dict(DEFAULT_BROWSER_HEADERS)  # copy: instances may extend it
+        self._fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False)
         # robots.txt cache: robots_url -> (fetched_at, parser or None on failure)
         self._robots_cache: dict[str, tuple[float, RobotFileParser | None]] = {}
         self._robots_cache_ttl = 3600  # seconds
@@ -213,20 +214,13 @@ class SocialIntelligence:
             if self._try_linkedin_api(username, result):
                 return result
 
-        # Try multiple URLs and methods for better detection. One session per
-        # platform check: connections (and, in Tor mode, the SOCKS handshake)
-        # are reused across all probe URLs instead of paid per URL.
-        async with aiohttp.ClientSession(
-            connector=tor_mode.aiohttp_connector(),
-            timeout=aiohttp.ClientTimeout(total=self.session_timeout),
-        ) as session:
-            for i, url_template in enumerate(check_urls):
-                check_url = url_template.format(username=username)
-                method_name = f"method_{i+1}_{urlparse(check_url).netloc}"
-                result['methods_tried'].append(method_name)
+        for i, url_template in enumerate(check_urls):
+            check_url = url_template.format(username=username)
+            method_name = f"method_{i+1}_{urlparse(check_url).netloc}"
+            result['methods_tried'].append(method_name)
 
-                if await self._probe_profile_url(session, check_url, i, method_name, platform, result):
-                    break
+            if await self._probe_profile_url(check_url, i, method_name, platform, result):
+                break
 
         # If no method worked, try alternative detection methods
         if not result['exists']:
@@ -276,7 +270,6 @@ class SocialIntelligence:
 
     async def _probe_profile_url(
         self,
-        session: aiohttp.ClientSession,
         check_url: str,
         attempt_index: int,
         method_name: str,
@@ -286,7 +279,7 @@ class SocialIntelligence:
         """Probe a single profile URL; update result and report whether it exists."""
         try:
             # Check robots.txt first for ethical scraping
-            if not await self._check_robots_permission(session, check_url):
+            if not await self._check_robots_permission(check_url):
                 # Robots.txt blocked - use debug level instead of info
                 logger.debug(f"Robots.txt disallows access to {check_url}")
                 result['methods_tried'][-1] += "_robots_blocked"
@@ -297,18 +290,21 @@ class SocialIntelligence:
             headers['User-Agent'] = self.user_agents[attempt_index % len(self.user_agents)]
 
             # Try HEAD request first (faster)
-            async with session.head(check_url, headers=headers, allow_redirects=True) as response:
-                if response.status != 200:
-                    return False  # Try next URL
+            response = await asyncio.to_thread(
+                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+            )
+            if response is None or response.status_code != 200:
+                return False
 
-                result['exists'] = True
-                result['success_method'] = method_name
+            result['exists'] = True
+            result['success_method'] = method_name
 
             # Get full content for data extraction
-            async with session.get(check_url, headers=headers, allow_redirects=True) as get_response:
-                if get_response.status == 200:
-                    content = await get_response.text()
-                    result['profile_data'] = self._extract_profile_data(content, platform)
+            response = await asyncio.to_thread(
+                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+            )
+            if response is not None and response.status_code == 200:
+                result['profile_data'] = self._extract_profile_data(response.text, platform)
             return True
 
         except TimeoutError:
@@ -478,13 +474,13 @@ class SocialIntelligence:
 
         return risk_indicators
 
-    async def _check_robots_permission(self, session: aiohttp.ClientSession, url: str) -> bool:
+    async def _check_robots_permission(self, url: str) -> bool:
         """Check if robots.txt allows access to the URL (cached per host)."""
         try:
             parsed_url = urlparse(url)
             robots_url = f"{parsed_url.scheme}://{parsed_url.netloc}/robots.txt"
 
-            parser = await self._get_robots_parser(session, robots_url)
+            parser = await self._get_robots_parser(robots_url)
             if parser is None:
                 return True  # No readable robots.txt: default to allowed
             return parser.can_fetch(self.user_agents[0], url)
@@ -493,12 +489,11 @@ class SocialIntelligence:
             logger.debug(f"Robots.txt check failed for {url}: {e}")
             return True  # Default to allowed if check fails
 
-    async def _get_robots_parser(self, session: aiohttp.ClientSession, robots_url: str) -> RobotFileParser | None:
+    async def _get_robots_parser(self, robots_url: str) -> RobotFileParser | None:
         """Fetch and cache the parsed robots.txt for a host (None = unavailable).
 
-        Fetched via aiohttp instead of RobotFileParser.read() (urllib): urllib
-        cannot speak SOCKS, so it would bypass or break Tor mode. Failures are
-        cached too, so an unreachable host is not re-fetched for every probe.
+        The shared transport validates redirects, limits the response size
+        and respects Tor mode. Failures are cached too.
         """
         cached = self._robots_cache.get(robots_url)
         if cached and time.time() - cached[0] < self._robots_cache_ttl:
@@ -506,10 +501,13 @@ class SocialIntelligence:
 
         parser: RobotFileParser | None = None
         try:
-            async with session.get(robots_url, headers={'User-Agent': self.user_agents[0]}) as response:
-                if response.status == 200:
-                    parser = RobotFileParser()
-                    parser.parse((await response.text()).splitlines())
+            response = await asyncio.to_thread(
+                self._fetcher.get, robots_url, headers={'User-Agent': self.user_agents[0]},
+                timeout=self.session_timeout, max_size_mb=0.5, allow_client_errors=True,
+            )
+            if response is not None and response.status_code == 200:
+                parser = RobotFileParser()
+                parser.parse(response.text.splitlines())
         except Exception as e:
             logger.debug(f"robots.txt fetch failed for {robots_url}: {e}")
 

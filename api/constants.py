@@ -7,6 +7,7 @@ import cycles.
 import re
 
 # ----- Request size limits -----
+MAX_REQUEST_BODY_BYTES = 128 * 1024
 MAX_QUERY_LENGTH = 5000  # Maximum query length
 MAX_MEMORY_ENTRIES = 10000  # Maximum memory entries per category
 

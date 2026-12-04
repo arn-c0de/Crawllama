@@ -275,8 +275,10 @@ def test_robots_status_semantics(monkeypatch, status_code, allowed):
 
     import utils.rate_limiter as rl
 
-    monkeypatch.setattr(rl, "validate_url_ssrf_safe", lambda *a, **k: (True, None))
-    monkeypatch.setattr(rl.requests, "get", lambda *a, **k: MagicMock(status_code=status_code, text=""))
+    monkeypatch.setattr(
+        "utils.safe_fetch.SafeFetcher.get",
+        lambda *a, **k: MagicMock(status_code=status_code, text=""),
+    )
     checker = rl.RobotsChecker(user_agent="test")
     assert checker.can_fetch("https://example.org/page") is allowed
 

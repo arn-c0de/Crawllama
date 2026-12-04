@@ -24,6 +24,7 @@ Example Configuration:
         window=60      # per 60 seconds
     )
 """
+import math
 import os
 import threading
 import time
@@ -137,7 +138,7 @@ class RedisRateLimiter:
                 self.redis.ping()
                 logger.info(f"Connected to Redis: {redact_url_credentials(redis_url)}")
             except redis.ConnectionError as e:
-                logger.error(f"Failed to connect to Redis: {e}")
+                logger.error("Failed to connect to Redis (%s)", type(e).__name__)
                 raise
     
     def _get_key(self, user_id: str, endpoint: str) -> str:
@@ -287,7 +288,7 @@ class RedisRateLimiter:
         if state.refill_rate > 0:
             time_to_next_token = (1.0 - state.tokens) / state.refill_rate
             reset_at = state.current_time + time_to_next_token
-            retry_after = int(time_to_next_token) + 1
+            retry_after = math.ceil(time_to_next_token)
         else:
             # Zero refill rate (limit=0) - never allowed
             reset_at = state.current_time + state.window
@@ -326,7 +327,7 @@ class RedisRateLimiter:
                 }
 
             self._memory_buckets[key] = (tokens, current_time, window)
-            retry_after = int((1.0 - tokens) / refill_rate) + 1 if refill_rate > 0 else window
+            retry_after = math.ceil((1.0 - tokens) / refill_rate) if refill_rate > 0 else window
             return False, {
                 "remaining": 0,
                 "reset_at": int(current_time + retry_after),

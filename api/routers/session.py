@@ -23,7 +23,7 @@ async def _run_agent_session_op(method_name: str, principal_id: str):
     )
 
 
-@router.post("/cache/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
+@router.post("/cache/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
 async def clear_cache():
     """Clear application cache."""
     with http_errors("Failed to clear cache"):

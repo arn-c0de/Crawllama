@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException, status
 
+from utils.redis_utils import SecurityStoreUnavailable
 from utils.validators import sanitize_exception_message
 
 logger = logging.getLogger("crawllama")
@@ -31,7 +32,7 @@ def http_errors(
     """
     try:
         yield
-    except HTTPException:
+    except (HTTPException, SecurityStoreUnavailable):
         raise
     except ValueError as e:
         if invalid_request is None:

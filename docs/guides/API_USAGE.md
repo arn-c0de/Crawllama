@@ -555,7 +555,8 @@ curl -X POST http://localhost:8000/csrf-token \
   Payload: `{"api_key_to_manage": "...", "role": "user"}`
 - `GET /admin/roles/list` - List all role assignments. **Admin only.**
 - `GET /admin/roles/me` - Show your own role and permissions.
-- `DELETE /admin/roles/revoke?api_key_to_revoke=...` - Reset a key to the default role. **Admin only.**
+- `DELETE /admin/roles/revoke` - Reset a key's principal to the default role. **Admin only.**
+  JSON body: `{"api_key_to_revoke": "..."}`
 - `GET /admin/roles/stats` - RBAC manager statistics. **Admin only.**
 
 #### Audit Logs

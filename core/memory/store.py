@@ -2,6 +2,11 @@
 MemoryStore class composed from all mixins, plus the singleton accessor.
 """
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import cache
+
 from .breach import BreachIntelMixin
 from .constants import DEFAULT_GLOBAL_LIMIT, DEFAULT_PER_USER_LIMIT
 from .export import ExportImportMixin
@@ -52,11 +57,25 @@ class MemoryStore(
 
 # Global instance
 _memory_store = None
+_scoped_store: ContextVar[Callable[[], MemoryStore] | None] = ContextVar("memory_store", default=None)
+
+
+@contextmanager
+def use_memory_store(factory: Callable[[], MemoryStore]) -> Iterator[None]:
+    """Resolve the request's store lazily and reuse it for the whole operation."""
+    token = _scoped_store.set(cache(factory))
+    try:
+        yield
+    finally:
+        _scoped_store.reset(token)
 
 
 def get_memory_store() -> MemoryStore:
-    """Get or create global memory store instance."""
+    """Return the request's store or the local singleton."""
     global _memory_store
+    factory = _scoped_store.get()
+    if factory is not None:
+        return factory()
     if _memory_store is None:
         _memory_store = MemoryStore()
     return _memory_store

@@ -58,7 +58,7 @@ async def api_info():
     return dict(_API_INFO)
 
 
-@router.get("/security-info", dependencies=[Depends(verify_api_key)])
+@router.get("/security-info", dependencies=[Depends(check_rate_limit)])
 async def security_info():
     """Get security configuration info (non-sensitive).
 
@@ -88,7 +88,7 @@ async def security_info():
     }
 
 
-@router.post("/csrf-token")
+@router.post("/csrf-token", dependencies=[Depends(check_rate_limit)])
 async def get_csrf_token(api_key: str = Depends(verify_api_key)):
     """Generate a CSRF token for the authenticated user.
 

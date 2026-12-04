@@ -6,7 +6,7 @@ query-bearing models share the same ``sanitize_query`` based validation.
 import re
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator
 
 from api.constants import MAX_QUERY_LENGTH
 from utils.validators import sanitize_query
@@ -108,6 +108,11 @@ class RoleAssignmentRequest(BaseModel):
         if v.lower() not in ["admin", "user", "read_only"]:
             raise ValueError("Role must be one of: admin, user, read_only")
         return v.lower()
+
+
+class RoleRevocationRequest(BaseModel):
+    """Request the removal of the role assigned to a key's principal."""
+    api_key_to_revoke: SecretStr
 
 
 class APIKeyGenerateRequest(BaseModel):

@@ -1,6 +1,7 @@
 """Tool-driven query flow for SearchAgent."""
 import logging
 import re
+from datetime import date
 
 from core import telemetry
 from core.agent.constants import (
@@ -47,6 +48,17 @@ def _parse_tool_choice(raw: str, options: list[str]) -> str | None:
     return "web_search"  # unparseable -> the old default (tools on)
 
 
+def _with_current_year(search_query: str, user_query: str) -> str:
+    """Add the current year to searches for current information ("neueste Python-Version").
+
+    Without it the search engines rank years-old pages ("latest version is
+    3.12", 2024) first and the answer goes stale.
+    """
+    if _CURRENT_INFO.search(user_query.lower()) and not re.search(r"\b(?:19|20)\d{2}\b", search_query):
+        return f"{search_query} {date.today().year}"
+    return search_query
+
+
 class ToolsFlow:
     def __init__(self, agent):
         self.agent = agent
@@ -90,8 +102,15 @@ class ToolsFlow:
         if self.agent._is_result_reference(user_query):
             return self.agent._handle_result_reference(user_query)
 
-        # Priority 4: Regular tool-based query
-        context = self.execute_tool_based_query(user_query)
+        # Priority 4: Regular tool-based query. No tool chosen (small talk,
+        # knowledge, arithmetic): answer directly with the normal assistant
+        # prompt and conversation context, not with an empty "use the provided
+        # information" prompt.
+        tool_to_use = self.decide_which_tool(user_query)
+        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
+        if not tool_to_use:
+            return self.agent._query_direct(user_query)
+        context = self.execute_tool_based_query(user_query, tool_to_use)
         return self.generate_final_answer(user_query, context)
 
     def extract_urls_from_query(self, query: str) -> list:
@@ -123,7 +142,7 @@ class ToolsFlow:
             return read_page_tool.func(url)
         return ""
 
-    def execute_tool_based_query(self, user_query: str) -> str:
+    def execute_tool_based_query(self, user_query: str, tool_to_use: str | None = None) -> str:
         """
         Execute tool-based query flow.
 
@@ -133,13 +152,16 @@ class ToolsFlow:
         3. Execute tool
         4. Return context
         """
-        tool_to_use = self.decide_which_tool(user_query)
-        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
+        if tool_to_use is None:
+            tool_to_use = self.decide_which_tool(user_query)
+            telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
 
         if not tool_to_use:
             return ""
 
         search_query = self.extract_search_query(user_query)
+        if tool_to_use == "web_search":
+            search_query = _with_current_year(search_query, user_query)
 
         context = self.execute_selected_tool(tool_to_use, search_query, user_query)
         return context
@@ -404,8 +426,10 @@ Return ONLY the search term, nothing else."""
 
     def generate_final_answer(self, user_query: str, context: str) -> str:
         """Generate final answer with context."""
-        system_prompt = """You are a helpful assistant.
-Use the provided information to answer the question.
+        system_prompt = f"""You are Crawllama, a research assistant. Today is {date.today().isoformat()}.
+Answer the question in the language it was asked in, using the provided information.
+- If sources disagree about what is latest or current, trust official sources and the most recent dates over older pages and forums.
+- If the provided information does not answer the question, say so plainly instead of guessing; never invent facts or sources.
 
 IMPORTANT: When citing sources, ALWAYS provide the complete URL!
 Format: [Number] URL - Description

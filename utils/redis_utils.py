@@ -1,8 +1,7 @@
 """Shared Redis connection setup for the security managers.
 
-The API-key, RBAC and CSRF managers all need the same thing: a pooled,
-decoding Redis client that is verified with ``ping()``, or ``None`` so the
-caller can fall back to file/in-memory storage.
+The API-key, RBAC and CSRF managers use pooled, decoding Redis clients.
+Callers can verify connectivity at startup and select a fallback.
 """
 from __future__ import annotations
 
@@ -24,14 +23,16 @@ logger = Logger.get(__name__)
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
 
+class SecurityStoreUnavailable(RuntimeError):
+    """A configured Redis security store could not complete an operation."""
+
+
 def redact_url_credentials(url: str) -> str:
-    """Return URL with username/password removed from netloc for safe logging."""
+    """Keep the Redis endpoint while removing credentials and URL options."""
     try:
         parsed = urlsplit(url)
-        if "@" not in parsed.netloc:
-            return url
-        host_part = parsed.netloc.split("@", 1)[1]
-        return urlunsplit((parsed.scheme, host_part, parsed.path, parsed.query, parsed.fragment))
+        host_part = parsed.netloc.rsplit("@", 1)[-1]
+        return urlunsplit((parsed.scheme, host_part, parsed.path, "", ""))
     except Exception:
         return "redacted"
 
@@ -42,8 +43,9 @@ def connect_redis(
     max_connections: int = 50,
     allow_fallback: bool = True,
     fallback_description: str = "in-memory storage",
+    verify_connection: bool = True,
 ) -> Any | None:
-    """Create a pooled Redis client and verify it with ``ping()``.
+    """Create a pooled Redis client with an optional connectivity check.
 
     Args:
         component: Name used in log messages (e.g. "RBAC Manager")
@@ -51,6 +53,7 @@ def connect_redis(
         max_connections: Connection pool size
         allow_fallback: Return None instead of raising when Redis is unusable
         fallback_description: What the caller falls back to, for the log
+        verify_connection: Ping before returning the client
 
     Returns:
         A connected ``redis.Redis`` client, or None when falling back.
@@ -76,13 +79,18 @@ def connect_redis(
             socket_timeout=5,
         )
         client = redis.Redis(connection_pool=pool)
-        client.ping()
+        if verify_connection:
+            client.ping()
     except Exception as e:
-        logger.warning(f"{component}: Redis connection failed: {e}")
+        logger.warning("%s: Redis connection failed (%s)", component, type(e).__name__)
         if not allow_fallback:
             raise
         logger.info(f"{component}: Falling back to {fallback_description}")
         return None
 
-    logger.info(f"{component}: Redis connected at {redact_url_credentials(redis_url)}")
+    endpoint = redact_url_credentials(redis_url)
+    if verify_connection:
+        logger.info("%s: Redis connected at %s", component, endpoint)
+    else:
+        logger.info("%s: Redis configured at %s", component, endpoint)
     return client

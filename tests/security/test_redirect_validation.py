@@ -23,6 +23,65 @@ import requests
 from utils.safe_fetch import SafeFetcher
 
 
+def test_redirect_body_is_not_read_before_safe_fetch_handles_it(monkeypatch):
+    from utils.safe_fetch import _ManualRedirectSession
+
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "/another-page"
+    response.raw = Mock(_original_response=None)
+    adapter = Mock()
+    adapter.send.return_value = response
+    monkeypatch.setattr(_ManualRedirectSession, "get_adapter", lambda self, url: adapter)
+
+    with _ManualRedirectSession() as session:
+        assert session.get("https://example.com/page", stream=True, allow_redirects=False) is response
+    response.raw.stream.assert_not_called()
+    response.raw.read.assert_not_called()
+
+
+def test_robots_redirect_uses_the_crawlers_network_policy(monkeypatch):
+    from utils import safe_fetch
+
+    url = "https://example.com/robots.txt"
+    redirected_url = "https://example.net/robots.txt"
+    validate = Mock(side_effect=[(True, None, "8.8.8.8"), (False, "Outside allowlist", None)])
+    monkeypatch.setattr(safe_fetch, "validate_url_ssrf_safe_pinned", validate)
+    transport = Mock(return_value=Mock(status_code=302, headers={"Location": redirected_url}))
+    monkeypatch.setattr(SafeFetcher, "_request_with_retry", transport)
+
+    fetcher = SafeFetcher(allowed_domains={"example.com"}, use_proxy=False)
+    assert fetcher.throttler.can_fetch("https://example.com/page") is False
+    transport.assert_called_once()
+    assert transport.call_args.kwargs["allow_redirects"] is False
+    assert transport.call_args.kwargs["pinned_ip"] == "8.8.8.8"
+    assert [call.args[0] for call in validate.call_args_list] == [url, redirected_url]
+    assert validate.call_args.kwargs["allowed_domains"] == ["example.com"]
+
+
+def test_redirect_drops_credentials_on_origin_change(monkeypatch):
+    fetcher = SafeFetcher(use_robots=False)
+    monkeypatch.setattr(fetcher, "_assert_redirect_safe", Mock(return_value="8.8.8.8"))
+    transport = Mock(side_effect=[
+        Mock(status_code=302, headers={"Location": "https://example.com:8443/next"}),
+        Mock(status_code=200),
+    ])
+    monkeypatch.setattr(fetcher, "_request_with_retry", transport)
+
+    fetcher._validate_and_follow_redirects(
+        "https://example.com/page", "GET", 5,
+        {"Authorization": "test-auth", "X-API-Key": "test-key", "Accept": "text/html"},
+        auth=("user", "test-password"), cookies={"session": "test-session"},
+        cert="test-cert.pem", params={"token": "test-token"},
+    )
+    forwarded = transport.call_args.kwargs
+    assert forwarded["headers"] == {"Accept": "text/html"}
+    assert "auth" not in forwarded
+    assert "cert" not in forwarded
+    assert "cookies" not in forwarded
+    assert "params" not in forwarded
+
+
 class TestSafeRedirects:
     """Test that legitimate redirects are allowed."""
     

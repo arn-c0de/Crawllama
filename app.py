@@ -26,6 +26,7 @@ from api.routers.session import router as session_router
 from api.routers.system import router as system_router
 from api.security_config import API_KEY, hash_api_key_for_logging  # noqa: F401 - re-exported
 from api.startup import _grant_bootstrap_admin_role, shutdown, startup  # noqa: F401 - re-exported
+from utils.redis_utils import SecurityStoreUnavailable
 
 # Setup logging
 logging.basicConfig(
@@ -72,6 +73,11 @@ for _router in (
     config_router,
 ):
     app.include_router(_router)
+
+
+@app.exception_handler(SecurityStoreUnavailable)
+async def unavailable_security_store(request, exc: SecurityStoreUnavailable):
+    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)})
 
 
 @app.exception_handler(Exception)

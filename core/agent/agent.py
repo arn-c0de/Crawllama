@@ -1,4 +1,5 @@
 """Main agent for orchestrating tools and LLM interactions."""
+import json
 import logging
 import re
 from pathlib import Path
@@ -17,6 +18,7 @@ from core.agent.injection_guard import (
 )
 from core.agent.intel_flow import MemoryIntelFlow
 from core.agent.osint_flow import OSINTFlow
+from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
 from core.agent.result_flow import ResultFlow
 from core.agent.session import SessionManager
 from core.agent.tools_flow import ToolsFlow
@@ -255,6 +257,11 @@ class SearchAgent:
         user_query = sanitize_query(user_query)
         logger.info("Processing query: '%s...'", user_query[:100])  # lgtm[py/log-injection] - parameterized logging; false positive
 
+        # Doxxing requests are refused before any tool can search for the person
+        if is_private_person_lookup(user_query):
+            logger.info("Refused private-person lookup")
+            return privacy_refusal(user_query)
+
         # Check LLM health (don't fail immediately, try to proceed)
         if not health_checker.is_healthy("llm"):
             logger.warning("LLM health check failed - attempting query anyway")
@@ -331,7 +338,11 @@ class SearchAgent:
         # Direct (no-tools) and tool-assisted answers differ, so they are cached
         # separately: otherwise an adaptive escalation from use_tools=False to
         # use_tools=True just returned the cached tool-less answer again.
-        cache_key = user_query if (use_tools and self.enable_web) else f"[direct] {user_query}"
+        tool_assisted = use_tools and self.enable_web
+        if self.session.cache_namespace is not None:
+            cache_key = json.dumps([self.session.cache_namespace, tool_assisted, user_query])
+        else:
+            cache_key = user_query if tool_assisted else f"[direct] {user_query}"
         return cache_allowed, cache_key
 
     @staticmethod
@@ -681,8 +692,8 @@ class SearchAgent:
             "memory_entries": 0
         })
 
-        # Clear cache
-        if self.cache:
+        # An API session must not clear other principals' cached responses.
+        if self.cache and self.session.cache_namespace is None:
             stats["cache_files"] = self.cache.clear()
 
         # Clear memory store if auto_clear_on_clear is enabled

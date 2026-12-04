@@ -1,7 +1,7 @@
 """CSRF Protection Manager with Redis-backed token storage.
 
 Provides Cross-Site Request Forgery (CSRF) protection for state-changing API operations.
-Implements double-submit cookie pattern with server-side token validation.
+Uses server-side tokens bound to API keys.
 
 Security Features:
 - Cryptographically secure token generation (secrets module)
@@ -22,10 +22,12 @@ Example Usage:
 """
 import secrets
 import time
+from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 
 from utils.logger import Logger
-from utils.redis_utils import connect_redis
+from utils.redis_utils import SecurityStoreUnavailable, connect_redis
 
 logger = Logger.get(__name__)
 
@@ -46,10 +48,10 @@ class CSRFManager:
             redis_url: Redis connection URL (e.g., redis://localhost:6379/0)
             token_expiry: Token lifetime in seconds (default: 3600 = 1 hour)
             max_connections: Maximum Redis connection pool size
-            fallback_to_memory: Use in-memory storage if Redis unavailable
+            fallback_to_memory: Allow memory storage when Redis is unavailable at initialization
         """
         self.token_expiry = token_expiry
-        self.fallback_to_memory = fallback_to_memory
+        self._memory_lock = Lock()
         self.memory_tokens: dict[str, tuple[str, float]] = {}  # {user_id: (token, expiry)}
         
         # Initialize Redis connection (None -> in-memory fallback)
@@ -59,154 +61,60 @@ class CSRFManager:
         self.using_redis = self.redis_client is not None
 
     def generate_token(self, user_id: str) -> str:
-        """Generate a new CSRF token for a user.
-        
-        Args:
-            user_id: Unique identifier for the user (API key hash or session ID)
-            
-        Returns:
-            A cryptographically secure CSRF token (44 characters, urlsafe)
-        """
-        # Generate 256-bit token (32 bytes = 44 chars in base64)
+        """Generate a 256-bit CSRF token and store it for the given API key."""
         token = secrets.token_urlsafe(32)
-        expiry = time.time() + self.token_expiry
-        
-        # Store in Redis or memory
-        if self.redis_client:
+        if self.redis_client is not None:
             try:
-                key = f"csrf:{user_id}"
-                # Store with automatic expiration
-                self.redis_client.setex(
-                    key,
-                    self.token_expiry,
-                    token
-                )
-                logger.debug(f"CSRF token generated and stored in Redis (expires in {self.token_expiry}s)")
-                return token
-            except Exception as e:
-                logger.error(f"CSRF Manager: Redis storage failed: {e}")
-                if self.fallback_to_memory:
-                    logger.warning("CSRF Manager: Falling back to memory storage")
-                else:
-                    raise
-        
-        # Fallback to memory storage
-        self.memory_tokens[user_id] = (token, expiry)
-        logger.debug("CSRF token generated and stored in memory")
-        return token
-    
-    def validate_token(self, user_id: str, token: str) -> bool:
-        """Validate a CSRF token for a user.
-        
-        Args:
-            user_id: Unique identifier for the user
-            token: CSRF token to validate
-            
-        Returns:
-            True if token is valid and not expired, False otherwise
-        """
-        if not token:
-            logger.warning("CSRF validation failed: No token provided")
-            return False
-        
-        # Check Redis storage
-        if self.redis_client:
-            try:
-                key = f"csrf:{user_id}"
-                stored_token = self.redis_client.get(key)
-                
-                if not stored_token:
-                    logger.warning("CSRF validation failed: No token found in Redis")
-                    return False
-                
-                # Constant-time comparison to prevent timing attacks
-                is_valid = secrets.compare_digest(token, stored_token)
-                if is_valid:
-                    logger.debug("CSRF token validated successfully")
-                else:
-                    logger.warning("CSRF validation failed: Token mismatch")
-                
-                return is_valid
-            except Exception as e:
-                logger.error(f"CSRF Manager: Redis validation failed: {e}")
-                if self.fallback_to_memory:
-                    logger.warning("CSRF Manager: Falling back to memory validation")
-                else:
-                    return False
-        
-        # Fallback to memory storage
-        if user_id not in self.memory_tokens:
-            logger.warning("CSRF validation failed: No token in memory")
-            return False
-        
-        stored_token, expiry = self.memory_tokens[user_id]
-        
-        # Check expiration
-        if time.time() > expiry:
-            logger.warning("CSRF validation failed: Token expired")
-            del self.memory_tokens[user_id]
-            return False
-        
-        # Constant-time comparison
-        is_valid = secrets.compare_digest(token, stored_token)
-        if is_valid:
-            logger.debug("CSRF token validated successfully (memory)")
+                self.redis_client.setex(f"csrf:{user_id}", self.token_expiry, token)
+            except Exception as error:
+                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
         else:
-            logger.warning("CSRF validation failed: Token mismatch (memory)")
-        
-        return is_valid
-    
-    def revoke_token(self, user_id: str) -> bool:
-        """Revoke (delete) a CSRF token for a user.
-        
-        Args:
-            user_id: Unique identifier for the user
-            
-        Returns:
-            True if token was revoked, False if no token existed
-        """
-        # Revoke from Redis
-        if self.redis_client:
+            with self._memory_lock:
+                self.memory_tokens[user_id] = (token, time.monotonic() + self.token_expiry)
+        return token
+
+    def validate_token(self, user_id: str, token: str) -> bool:
+        """Check the supplied token against the current unexpired token."""
+        if not token or not token.isascii():
+            return False
+
+        if self.redis_client is not None:
             try:
-                key = f"csrf:{user_id}"
-                result = self.redis_client.delete(key)
-                if result > 0:
-                    logger.debug(f"CSRF token revoked for user {user_id[:8]}...")
-                    return True
-            except Exception as e:
-                logger.error(f"CSRF Manager: Redis revocation failed: {e}")
-        
-        # Revoke from memory
-        if user_id in self.memory_tokens:
-            del self.memory_tokens[user_id]
-            logger.debug(f"CSRF token revoked (memory) for user {user_id[:8]}...")
-            return True
-        
-        return False
-    
+                stored_token = self.redis_client.get(f"csrf:{user_id}")
+            except Exception as error:
+                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
+            return stored_token is not None and secrets.compare_digest(token, stored_token)
+
+        with self._memory_lock:
+            entry = self.memory_tokens.get(user_id)
+            if entry is None:
+                return False
+            stored_token, expiry = entry
+            if time.monotonic() >= expiry:
+                del self.memory_tokens[user_id]
+                return False
+            return secrets.compare_digest(token, stored_token)
+
+    def revoke_token(self, user_id: str) -> bool:
+        """Revoke the current token and report whether it existed."""
+        if self.redis_client is not None:
+            try:
+                return self.redis_client.delete(f"csrf:{user_id}") > 0
+            except Exception as error:
+                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
+
+        with self._memory_lock:
+            return self.memory_tokens.pop(user_id, None) is not None
+
     def cleanup_expired(self) -> int:
-        """Clean up expired tokens from memory storage.
-        
-        Redis handles expiration automatically via TTL.
-        This method only affects memory-backed storage.
-        
-        Returns:
-            Number of expired tokens removed
-        """
-        current_time = time.time()
-        expired_users = [
-            user_id for user_id, (token, expiry) in self.memory_tokens.items()
-            if expiry < current_time
-        ]
-        
-        for user_id in expired_users:
-            del self.memory_tokens[user_id]
-        
-        if expired_users:
-            logger.info(f"CSRF Manager: Cleaned up {len(expired_users)} expired tokens from memory")
-        
-        return len(expired_users)
-    
+        """Remove expired tokens in memory. Redis enforces its own TTL."""
+        now = time.monotonic()
+        with self._memory_lock:
+            expired = [user_id for user_id, (_, expiry) in self.memory_tokens.items() if expiry <= now]
+            for user_id in expired:
+                del self.memory_tokens[user_id]
+        return len(expired)
+
     def get_stats(self) -> dict[str, Any]:
         """Get CSRF manager statistics.
         
@@ -222,11 +130,10 @@ class CSRFManager:
         if self.redis_client and self.using_redis:
             try:
                 # Count CSRF keys in Redis
-                csrf_keys = self.redis_client.keys("csrf:*")
-                stats["redis_token_count"] = len(csrf_keys)
+                stats["redis_token_count"] = sum(1 for _ in self.redis_client.scan_iter("csrf:*"))
             except Exception as e:
-                logger.error(f"CSRF Manager: Failed to get Redis stats: {e}")
-                stats["redis_error"] = str(e)
+                logger.error("CSRF Manager: Failed to get Redis stats (%s)", type(e).__name__)
+                stats["redis_error"] = "Failed to query Redis token statistics"
         
         return stats
 
@@ -246,55 +153,36 @@ def get_csrf_manager() -> CSRFManager:
     return _csrf_manager
 
 
-def validate_origin_header(origin: str | None, allowed_origins: list[str]) -> bool:
-    """Validate Origin header against allowed origins list.
-    
-    Args:
-        origin: Origin header value from request
-        allowed_origins: List of allowed origin URLs
-        
-    Returns:
-        True if origin is valid, False otherwise
-    """
-    if not origin:
-        return False
-    
-    # Normalize origin (remove trailing slash)
-    origin = origin.rstrip("/")
-    
-    # Check against allowed list
-    for allowed in allowed_origins:
-        allowed = allowed.rstrip("/")
-        if origin == allowed:
-            return True
-    
-    return False
-
-
-def validate_referer_header(referer: str | None, allowed_hosts: list[str]) -> bool:
-    """Validate Referer header against allowed hosts list.
-    
-    Args:
-        referer: Referer header value from request
-        allowed_hosts: List of allowed hostnames
-        
-    Returns:
-        True if referer is valid, False otherwise
-    """
-    if not referer:
-        return False
-    
-    # Extract hostname from referer URL
+def _http_origin(url: str, *, origin_only: bool) -> tuple[str, str, int] | None:
+    if any(ord(char) <= 32 for char in url):
+        return None
     try:
-        from urllib.parse import urlparse
-        parsed = urlparse(referer)
-        referer_host = parsed.hostname
-        
-        if not referer_host:
-            return False
-        
-        # Check against allowed hosts
-        return referer_host in allowed_hosts
-    except Exception as e:
-        logger.warning(f"Failed to parse Referer header: {e}")
-        return False
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or (origin_only and (parsed.path not in {"", "/"} or parsed.query or parsed.fragment))
+        ):
+            return None
+        port = parsed.port
+        if port is None:
+            port = 443 if parsed.scheme == "https" else 80
+        return parsed.scheme, parsed.hostname, port
+    except ValueError:
+        return None
+
+
+def validate_origin_header(origin: str | None, allowed_origins: list[str]) -> bool:
+    """Check the Origin header against the configured HTTP origins."""
+    normalized = _http_origin(origin, origin_only=True) if origin else None
+    return normalized is not None and any(
+        normalized == _http_origin(allowed, origin_only=True) for allowed in allowed_origins
+    )
+
+
+def validate_referer_header(referer: str | None, allowed_origins: list[str]) -> bool:
+    """Allow a Referer only when its scheme, host and port match a trusted origin."""
+    normalized = _http_origin(referer, origin_only=False) if referer else None
+    return normalized is not None and any(
+        normalized == _http_origin(allowed, origin_only=True) for allowed in allowed_origins
+    )

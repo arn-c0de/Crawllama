@@ -19,7 +19,7 @@ class _Resp:
         return self._payload
 
 
-def _client(capabilities, response="web_search", think=None):
+def _client(capabilities, response="web_search", think=None, probe_reply="OK"):
     client = OllamaClient.__new__(OllamaClient)
     client.model = "qwen3:4b"
     client.base_url = "http://127.0.0.1:11434"
@@ -42,6 +42,8 @@ def _client(capabilities, response="web_search", think=None):
                 if capabilities is Exception:
                     raise RuntimeError("no /api/show")
                 return _Resp({"capabilities": capabilities})
+            if json.get("prompt") == "Reply with exactly one word: OK":
+                return _Resp({"response": probe_reply})
             return _Resp({"response": response})
 
     client.session = Session()
@@ -49,7 +51,7 @@ def _client(capabilities, response="web_search", think=None):
 
 
 def _generate_body(sent):
-    return next(body for ep, body in sent if ep == "generate")
+    return [body for ep, body in sent if ep == "generate"][-1]
 
 
 def test_decision_on_thinking_model_disables_reasoning_and_keeps_cap():
@@ -71,6 +73,18 @@ def test_unknown_capability_drops_cap_so_decision_is_never_truncated():
     client.generate("q", purpose="decision", max_tokens=12)
     body = _generate_body(sent)
     assert "think" not in body and body["options"]["num_predict"] == 4096
+
+
+def test_always_reasoning_model_gets_no_flag_and_no_cap():
+    # thinking-only variants ignore think=False and leak untagged reasoning
+    client, sent = _client(["completion", "thinking"], probe_reply="Okay, let's see. The user")
+    client.generate("q", purpose="decision", max_tokens=12)
+    body = _generate_body(sent)
+    assert "think" not in body and body["options"]["num_predict"] == 4096
+
+    client, sent = _client(["thinking"], think=False, probe_reply="Okay, let's see")
+    client.generate("q")
+    assert "think" not in _generate_body(sent)
 
 
 def test_capability_probe_runs_once():

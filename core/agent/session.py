@@ -25,6 +25,7 @@ class SessionManager:
 
     # Maximum loaded pages kept in cache (prevents unbounded context growth)
     MAX_CACHED_PAGES: int = 3
+    cache_namespace: str | None = None
 
     def record_history(self, query: str, response: str, context_limit: int) -> None:
         self.conversation_history.append({

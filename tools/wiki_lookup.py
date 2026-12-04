@@ -1,5 +1,6 @@
 """Wikipedia lookup tool."""
 import logging
+import re
 import threading
 from contextlib import contextmanager
 
@@ -20,6 +21,47 @@ def _wikipedia_language(lang: str):
         yield
 
 
+#: wording around the subject that would only confuse the Wikipedia search
+_QUERY_NOISE = re.compile(
+    r"\b(?:laut|gemäß|according to|per|auf|in|on|from|aus|der|die|das|the)?\s*"
+    r"(?:wikipedia|wiki|enzyklopädie|encyclopedia)\b\s*[:,-]?\s*"
+    r"|^\s*(?:wer|was|who|what)\s+(?:war|ist|sind|waren|was|is|are|were)\s+"
+    r"|^\s*(?:erzähl\w*\s+mir\s+(?:etwas\s+)?über|tell\s+me\s+about)\s+"
+    r"|[?!.]+\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_wiki_query(query: str) -> str:
+    """Reduce a question to its subject: "Laut Wikipedia: Wer war Alan Turing?" -> "Alan Turing"."""
+    text = query.strip()
+    for _ in range(3):  # prefixes can stack ("Laut Wikipedia: Wer war ...")
+        cleaned = _QUERY_NOISE.sub(" ", text).strip(" :,-")
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if cleaned == text:
+            break
+        text = cleaned
+    return text or query.strip()
+
+
+def _lookup_in(subject: str, lang: str, sentences: int) -> str | None:
+    """Summary of the best search hit for *subject* in one language, else None."""
+    with _wikipedia_language(lang):
+        # search() returns real titles; page(..., auto_suggest=True) is known to
+        # rewrite correct names into other articles ("Alan Turing" -> "Alan Turning")
+        titles = wikipedia.search(subject, results=3)
+        if not titles:
+            return None
+        try:
+            page = wikipedia.page(titles[0], auto_suggest=False)
+        except wikipedia.DisambiguationError as e:
+            options = ", ".join(e.options[:5])
+            return f"Ambiguous term. Possible meanings: {options}"
+        summary = wikipedia.summary(page.title, sentences=sentences, auto_suggest=False)
+    logger.info(f"Found Wikipedia page: {page.title} ({lang})")
+    return f"Wikipedia ({lang}): {page.title} - {page.url}\n{summary}"
+
+
 def wiki_lookup(
     query: str,
     lang: str = "de",
@@ -28,41 +70,33 @@ def wiki_lookup(
     """
     Look up information on Wikipedia.
 
+    The query is reduced to its subject, resolved via the search API and, if
+    the requested language has no article, retried in English.
+
     Args:
-        query: Search query
+        query: Search query or question
         lang: Language code (de, en, etc.)
         sentences: Number of sentences to return
 
     Returns:
-        Summary text or None if not found
+        Summary text (with title and URL) or None if not found
     """
-    logger.info(f"Wikipedia lookup: '{query}' (lang={lang})")
+    subject = clean_wiki_query(query)
+    logger.info(f"Wikipedia lookup: '{subject}' (lang={lang})")
 
-    try:
-        with _wikipedia_language(lang):
-            # Search and get page
-            page = wikipedia.page(query, auto_suggest=True)
+    for language in dict.fromkeys([lang, "en"]):
+        try:
+            result = _lookup_in(subject, language, sentences)
+        except wikipedia.PageError:
+            result = None
+        except Exception as e:
+            logger.error(f"Wikipedia lookup failed: {e}")
+            return None
+        if result:
+            return result
 
-            # Summary of exactly that page: summary(query) would resolve the
-            # query again (with auto-suggest) and could return another article
-            summary = wikipedia.summary(page.title, sentences=sentences, auto_suggest=False)
-
-        logger.info(f"Found Wikipedia page: {page.title}")
-        return summary
-
-    except wikipedia.DisambiguationError as e:
-        # Multiple possible pages
-        logger.warning(f"Wikipedia disambiguation for '{query}'")
-        options = ", ".join(e.options[:5])
-        return f"Ambiguous term. Possible meanings: {options}"
-
-    except wikipedia.PageError:
-        logger.warning(f"Wikipedia page not found: '{query}'")
-        return None
-
-    except Exception as e:
-        logger.error(f"Wikipedia lookup failed: {e}")
-        return None
+    logger.warning(f"Wikipedia page not found: '{subject}'")
+    return None
 
 
 def wiki_search(query: str, lang: str = "de", results: int = 5) -> list[str]:

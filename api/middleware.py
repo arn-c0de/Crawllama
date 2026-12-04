@@ -1,7 +1,7 @@
 """HTTP middleware stack for the CrawlLama API.
 
 Holds the allowed-host / CORS-origin configuration, the custom middlewares
-(security headers, CSRF origin check, audit, rate limit, request log) and
+(security headers, CSRF origin check, audit, request log) and
 ``install_middleware`` which registers them in the correct order.
 """
 import logging
@@ -9,22 +9,23 @@ import os
 import sys
 import time
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api import runtime
+from api.constants import MAX_REQUEST_BODY_BYTES
+from api.dependencies import DistributedRateLimitExceeded
 from api.security_config import (
     _dev_bypass_allowed,
-    _rate_limit_user_id,
     _short_id,
     client_ip,
     hash_api_key_for_logging,
 )
 from core.audit_logger import get_audit_logger
 from core.csrf_manager import validate_origin_header, validate_referer_header
-from utils.redis_rate_limiter import get_rate_limit_for_endpoint
 
 logger = logging.getLogger("crawllama")
 
@@ -75,8 +76,47 @@ ALLOWED_ORIGINS = _load_cors_origins()
 
 # Paths exempt from rate limiting and audit logging (public docs/health endpoints)
 PUBLIC_PATHS = frozenset({"/health", "/", "/docs", "/redoc", "/openapi.json"})
-# Paths exempt from CSRF Origin/Referer validation
-CSRF_EXEMPT_PATHS = PUBLIC_PATHS | {"/csrf-token"}
+
+
+class RequestBodyLimitMiddleware:
+    """Limit JSON request bytes before FastAPI buffers or parses the body."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        detail = f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."
+        content_length = Headers(scope=scope).get("content-length")
+        if content_length is not None:
+            try:
+                declared_bytes = int(content_length)
+            except ValueError:
+                declared_bytes = -1
+            if declared_bytes < 0:
+                response = JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
+                await response(scope, receive, send)
+                return
+            if declared_bytes > MAX_REQUEST_BODY_BYTES:
+                response = JSONResponse({"detail": detail}, status_code=413)
+                await response(scope, receive, send)
+                return
+
+        received_bytes = 0
+
+        async def receive_with_limit() -> Message:
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > MAX_REQUEST_BODY_BYTES:
+                    raise HTTPException(status_code=413, detail=detail)
+            return message
+
+        await self.app(scope, receive_with_limit, send)
 
 
 async def add_security_headers(request: Request, call_next):
@@ -142,35 +182,33 @@ async def csrf_origin_referer_middleware(request: Request, call_next):
     if request.method in ["GET", "HEAD", "OPTIONS"]:
         return await call_next(request)
 
-    # Skip for public endpoints and dev endpoints
-    if request.url.path in CSRF_EXEMPT_PATHS:
+    if request.url.path in PUBLIC_PATHS:
         return await call_next(request)
 
-    # Skip in DEV_MODE — but only for loopback clients (see _dev_bypass_allowed)
-    if _dev_bypass_allowed(request):
-        return await call_next(request)
-
-    # Validate Origin header (preferred)
+    same_origin = f"{request.url.scheme}://{request.url.netloc}"
+    allowed_origins = [*ALLOWED_ORIGINS, same_origin]
     origin = request.headers.get("Origin")
-    if origin:
-        if not validate_origin_header(origin, ALLOWED_ORIGINS):
-            logger.warning(f"CSRF: Invalid Origin header: {origin}")
+    referer = request.headers.get("Referer")
+    if origin is not None:
+        if not validate_origin_header(origin, allowed_origins):
+            logger.warning("CSRF: Invalid Origin header")
             return _csrf_forbidden("Invalid Origin header. CSRF protection triggered.")
-    else:
-        # Fallback to Referer header validation
-        referer = request.headers.get("Referer")
-        if referer:
-            if not validate_referer_header(referer, ALLOWED_HOSTS_LIST):
-                logger.warning(f"CSRF: Invalid Referer header: {referer}")
-                return _csrf_forbidden("Invalid Referer header. CSRF protection triggered.")
-        else:
-            # No Origin or Referer header - reject for security
-            logger.warning("CSRF: Missing Origin and Referer headers for state-changing request")
-            return _csrf_forbidden(
-                "Missing Origin/Referer header. CSRF protection requires these headers for state-changing requests."
-            )
+        return await call_next(request)
+    if referer is not None:
+        if not validate_referer_header(referer, allowed_origins):
+            logger.warning("CSRF: Invalid Referer header")
+            return _csrf_forbidden("Invalid Referer header. CSRF protection triggered.")
+        return await call_next(request)
 
-    return await call_next(request)
+    # Keep headerless CLI requests working where no browser origin is required.
+    if request.headers.get("Sec-Fetch-Site") in (None, "same-origin") and (
+        request.url.path == "/csrf-token" or _dev_bypass_allowed(request)
+    ):
+        return await call_next(request)
+    logger.warning("CSRF: Missing Origin and Referer headers for state-changing request")
+    return _csrf_forbidden(
+        "Missing Origin/Referer header. CSRF protection requires these headers for state-changing requests."
+    )
 
 
 async def audit_logging_middleware(request: Request, call_next):
@@ -219,53 +257,12 @@ async def audit_logging_middleware(request: Request, call_next):
             logger.error(f"Audit logging failed: {audit_error}")
 
 
-async def redis_rate_limit_middleware(request: Request, call_next):
-    """
-    Redis-based distributed rate limiting middleware.
-
-    Implements Token Bucket algorithm with per-user, per-endpoint limits.
-    Falls back to in-memory rate limiting if Redis unavailable.
-    """
-    # Skip rate limiting for health check and root endpoints
-    if request.url.path in PUBLIC_PATHS:
-        return await call_next(request)
-
-    # Redis not available - use in-memory rate limiting (legacy behavior)
-    if not runtime.redis_rate_limiter:
-        return await call_next(request)
-
-    user_id = _rate_limit_user_id(request)
-    endpoint = request.url.path
-    limit, window = get_rate_limit_for_endpoint(endpoint)
-
-    allowed, info = runtime.redis_rate_limiter.check_rate_limit(
-        user_id=user_id,
-        endpoint=endpoint,
-        limit=limit,
-        window=window
+async def distributed_rate_limit_response(request: Request, exc: DistributedRateLimitExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "retry_after": exc.retry_after, "reset_at": exc.reset_at},
+        headers=exc.headers,
     )
-
-    if not allowed:
-        return JSONResponse(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            content={
-                "detail": f"Rate limit exceeded. Maximum {limit} requests per {window} seconds.",
-                "retry_after": info["retry_after"],
-                "reset_at": info["reset_at"]
-            },
-            headers={
-                "X-RateLimit-Limit": str(limit),
-                "X-RateLimit-Remaining": "0",
-                "X-RateLimit-Reset": str(info["reset_at"]),
-                "Retry-After": str(info["retry_after"])
-            }
-        )
-
-    response = await call_next(request)
-    response.headers["X-RateLimit-Limit"] = str(limit)
-    response.headers["X-RateLimit-Remaining"] = str(info["remaining"])
-    response.headers["X-RateLimit-Reset"] = str(info["reset_at"])
-    return response
 
 
 async def log_requests(request: Request, call_next):
@@ -293,14 +290,15 @@ def install_middleware(app: FastAPI) -> None:
     Starlette makes the LAST registered middleware the OUTERMOST one, so
     registration runs from innermost to outermost. Resulting request flow
     (outer -> inner):
-      CORS -> security headers -> request log -> audit -> rate limit -> CSRF origin
-      check -> trusted host -> app
+      CORS -> security headers -> request log -> audit -> CSRF origin check
+      -> trusted host -> request body limit -> app
     This way 429 (rate limit) and 403 (CSRF) rejections are still audited and
     still carry security and CORS headers.
     """
+    app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS_LIST)
     app.middleware("http")(csrf_origin_referer_middleware)
-    app.middleware("http")(redis_rate_limit_middleware)
+    app.add_exception_handler(DistributedRateLimitExceeded, distributed_rate_limit_response)
     app.middleware("http")(audit_logging_middleware)
     app.middleware("http")(log_requests)
     app.middleware("http")(add_security_headers)

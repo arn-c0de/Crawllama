@@ -1,5 +1,6 @@
 """Rate limiting and robots.txt compliance for web requests."""
 import time
+from collections.abc import Callable
 from threading import Lock
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
@@ -7,7 +8,7 @@ from urllib.robotparser import RobotFileParser
 import requests
 
 from utils.logger import Logger
-from utils.validators import sanitize_exception_message, validate_url_ssrf_safe
+from utils.validators import sanitize_exception_message
 
 logger = Logger.get(__name__)
 
@@ -96,7 +97,11 @@ class RateLimiter:
 class RobotsChecker:
     """Check robots.txt compliance for web scraping."""
 
-    def __init__(self, user_agent: str = "CrawlLama/1.0"):
+    def __init__(
+        self,
+        user_agent: str = "CrawlLama/1.0",
+        fetch: Callable[[str], requests.Response | None] | None = None,
+    ):
         """
         Initialize robots.txt checker.
 
@@ -104,6 +109,7 @@ class RobotsChecker:
             user_agent: User agent string
         """
         self.user_agent = user_agent
+        self.fetch = fetch or self._fetch_with_defaults
         self.parsers: dict[str, RobotFileParser] = {}
         self.cache_ttl = 3600  # 1 hour
         self.last_fetch: dict[str, float] = {}
@@ -122,12 +128,11 @@ class RobotsChecker:
         parsed = urlparse(url)
         return f"{parsed.scheme}://{parsed.netloc}/robots.txt"
 
-    def _fetch_robots(self, domain: str, robots_url: str) -> RobotFileParser:
+    def _fetch_robots(self, robots_url: str) -> RobotFileParser:
         """
         Fetch and parse robots.txt.
 
         Args:
-            domain: Domain name
             robots_url: URL to robots.txt
 
         Returns:
@@ -137,16 +142,9 @@ class RobotsChecker:
         parser.set_url(robots_url)
 
         try:
-            is_safe, error = validate_url_ssrf_safe(robots_url, check_dns_rebinding=True)
-            if not is_safe:
-                raise ValueError(f"SSRF protection: {error}")
-
-            logger.debug(f"Fetching robots.txt from {robots_url}")
-            response = requests.get(
-                robots_url,
-                timeout=10,
-                headers={"User-Agent": self.user_agent}
-            )
+            response = self.fetch(robots_url)
+            if response is None or 300 <= response.status_code < 400:
+                raise ValueError("No usable robots.txt response")
             # Same semantics as urllib.robotparser: 401/403 forbid everything,
             # any other 4xx (e.g. 404 "no robots.txt") allows everything, and
             # 5xx/network errors fail closed below.
@@ -157,22 +155,24 @@ class RobotsChecker:
             else:
                 response.raise_for_status()
                 parser.parse(response.text.splitlines())
-            self.parsers[domain] = parser
-            self.last_fetch[domain] = time.time()
-            logger.info(f"✓ Fetched robots.txt for {domain}")
+            logger.info(f"✓ Fetched robots.txt for {robots_url}")
 
         except Exception as e:
             sanitized = sanitize_exception_message(str(e))
-            logger.warning(f"Failed to fetch robots.txt for {domain}: {sanitized}")
-            # Create restrictive parser if fetch fails
-            parser = RobotFileParser()
+            logger.warning(f"Failed to fetch robots.txt for {robots_url}: {sanitized}")
             # RobotFileParser exposes disallow_all as a boolean attribute, not a callable.
             parser.disallow_all = True
             parser.allow_all = False
-            self.parsers[domain] = parser
-            self.last_fetch[domain] = time.time()
 
+        self.parsers[robots_url] = parser
+        self.last_fetch[robots_url] = time.time()
         return parser
+
+    def _fetch_with_defaults(self, url: str) -> requests.Response | None:
+        from utils.safe_fetch import SafeFetcher
+
+        fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False, user_agent=self.user_agent)
+        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True)
 
     def can_fetch(self, url: str) -> bool:
         """
@@ -184,23 +184,21 @@ class RobotsChecker:
         Returns:
             True if URL can be fetched
         """
-        parsed = urlparse(url)
-        domain = parsed.netloc
         robots_url = self._get_robots_url(url)
 
         with self.lock:
             # Check cache
             now = time.time()
-            if domain in self.parsers:
-                last_fetch = self.last_fetch.get(domain, 0)
+            if robots_url in self.parsers:
+                last_fetch = self.last_fetch.get(robots_url, 0)
                 if now - last_fetch < self.cache_ttl:
-                    parser = self.parsers[domain]
+                    parser = self.parsers[robots_url]
                     can_fetch = parser.can_fetch(self.user_agent, url)
                     logger.debug(f"robots.txt check for {url}: {can_fetch}")
                     return can_fetch
 
             # Fetch new robots.txt
-            parser = self._fetch_robots(domain, robots_url)
+            parser = self._fetch_robots(robots_url)
             can_fetch = parser.can_fetch(self.user_agent, url)
             logger.debug(f"robots.txt check for {url}: {can_fetch}")
             return can_fetch
@@ -215,20 +213,14 @@ class RobotsChecker:
         Returns:
             Crawl delay in seconds or None
         """
-        parsed = urlparse(url)
-        domain = parsed.netloc
+        robots_url = self._get_robots_url(url)
 
         with self.lock:
-            if domain not in self.parsers:
-                robots_url = self._get_robots_url(url)
-                self._fetch_robots(domain, robots_url)
-
-            parser = self.parsers.get(domain)
-            if parser:
-                delay = parser.crawl_delay(self.user_agent)
-                return float(delay) if delay else None
-
-        return None
+            parser = self.parsers.get(robots_url)
+            if parser is None or time.time() - self.last_fetch[robots_url] >= self.cache_ttl:
+                parser = self._fetch_robots(robots_url)
+            delay = parser.crawl_delay(self.user_agent)
+            return float(delay) if delay else None
 
     def clear_cache(self, domain: str | None = None):
         """
@@ -239,8 +231,10 @@ class RobotsChecker:
         """
         with self.lock:
             if domain:
-                self.parsers.pop(domain, None)
-                self.last_fetch.pop(domain, None)
+                for url in list(self.parsers):
+                    if urlparse(url).netloc == domain:
+                        self.parsers.pop(url)
+                        self.last_fetch.pop(url)
                 logger.debug(f"Cleared robots.txt cache for {domain}")
             else:
                 self.parsers.clear()
@@ -255,7 +249,8 @@ class RequestThrottler:
         self,
         requests_per_second: float = 1.0,
         user_agent: str = "CrawlLama/1.0",
-        respect_robots: bool = True
+        respect_robots: bool = True,
+        robots_fetch: Callable[[str], requests.Response | None] | None = None,
     ):
         """
         Initialize request throttler.
@@ -266,7 +261,7 @@ class RequestThrottler:
             respect_robots: Whether to check robots.txt
         """
         self.rate_limiter = RateLimiter(requests_per_second)
-        self.robots_checker = RobotsChecker(user_agent)
+        self.robots_checker = RobotsChecker(user_agent, fetch=robots_fetch)
         self.respect_robots = respect_robots
 
     def can_fetch(self, url: str) -> bool:

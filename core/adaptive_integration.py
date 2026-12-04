@@ -15,6 +15,7 @@ from typing import Any
 
 from core import telemetry
 from core.adaptive_hops import AdaptiveHopManager, ComplexityLevel
+from core.agent.privacy_guard import is_private_person_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,11 @@ class AdaptiveQueryProcessor:
         """
         start_time = time.time()
 
-        # Phase 1: determine the initial strategy
+        # Phase 1: determine the initial strategy. A doxxing request goes the
+        # cheapest way (LOW -> SearchAgent), whose privacy guard refuses it.
+        if is_private_person_lookup(query):
+            force_complexity = "low"
+            enable_escalation = False
         forced_complexity = self._parse_forced_complexity(force_complexity)
         strategy = self.adaptive_manager.decide_agent_strategy(
             query,
