@@ -8,7 +8,6 @@ This module provides a beautiful terminal-based dashboard with:
 - Context usage tracking
 """
 
-import json
 import threading
 import time
 from datetime import datetime
@@ -24,6 +23,7 @@ from rich.text import Text
 
 from .alert_system import AlertLevel, AlertSystem
 from .component_checker import ComponentHealthChecker, HealthStatus
+from .context_usage import estimate_context_usage
 from .performance_tracker import PerformanceTracker
 from .system_monitor import SystemMetrics, SystemMonitor
 
@@ -392,61 +392,17 @@ class RichHealthDashboard:
             return "🔵", "blue"
 
     def _load_context_data(self):
-        """Load context usage data from session file."""
-        try:
-            # Load config for max_tokens
-            max_tokens = 4096  # Default
-            if self.config_file.exists():
-                with open(self.config_file, encoding='utf-8') as f:
-                    config = json.load(f)
-                    max_tokens = config.get("llm", {}).get("max_tokens", 4096)
+        """Load context usage data from the session file."""
+        self._context_data = estimate_context_usage(self.session_file, self.config_file)
 
-            # Load session data
-            if not self.session_file.exists():
-                self._context_data = None
-                return
-
-            with open(self.session_file, encoding='utf-8') as f:
-                session = json.load(f)
-
-            # Calculate token usage (simple estimation: ~4 chars per token)
-            conversation_history = session.get('conversation_history', [])
-            last_search_results = session.get('last_search_results', [])
-
-            # Estimate conversation tokens
-            conversation_tokens = 0
-            for entry in conversation_history:
-                query_text = entry.get('query', '')
-                response_text = entry.get('response', '')
-                conversation_tokens += len(query_text) // 4 + len(response_text) // 4
-
-            # Estimate search result tokens
-            search_tokens = 0
-            for result in last_search_results:
-                if isinstance(result, dict):
-                    title = result.get('title', '')
-                    snippet = result.get('snippet', '')
-                    search_tokens += len(title) // 4 + len(snippet) // 4
-
-            # Total usage
-            total_tokens = conversation_tokens + search_tokens
-            available_tokens = max(0, max_tokens - total_tokens)
-            usage_percent = (total_tokens / max_tokens * 100) if max_tokens > 0 else 0
-
-            self._context_data = {
-                'conversation_tokens': conversation_tokens,
-                'search_tokens': search_tokens,
-                'total_tokens': total_tokens,
-                'available_tokens': available_tokens,
-                'max_tokens': max_tokens,
-                'usage_percent': usage_percent,
-                'conversation_entries': len(conversation_history),
-                'search_results_count': len(last_search_results),
-                'last_search_query': session.get('last_search_query', 'N/A')
-            }
-
-        except Exception:
-            self._context_data = None
+    def _add_token_row(self, table: Table, label: str, tokens: int, max_tokens: int,
+                       percent: float | None = None, bold: bool = False) -> None:
+        """Add a colored token-count row with a usage bar to *table*."""
+        if percent is None:
+            percent = (tokens / max_tokens * 100) if max_tokens > 0 else 0
+        color = self._get_usage_color(percent)
+        style = f"bold {color}" if bold else color
+        table.add_row(label, f"[{style}]{tokens:,}[/{style}]", self._create_bar(tokens, max_tokens, color))
 
     def _create_context_panel(self) -> Panel:
         """Create context usage panel."""
@@ -459,75 +415,31 @@ class RichHealthDashboard:
                         border_style="magenta")
 
         data = self._context_data
+        max_tokens = data['max_tokens']
 
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Metric", style="cyan")
         table.add_column("Value", justify="right")
         table.add_column("Bar", width=15)
 
-        # Conversation tokens
-        conv_percent = (data['conversation_tokens'] / data['max_tokens'] * 100) if data['max_tokens'] > 0 else 0
-        conv_color = self._get_usage_color(conv_percent)
-        conv_bar = self._create_bar(data['conversation_tokens'], data['max_tokens'], conv_color)
-        table.add_row(
-            "Conversation",
-            f"[{conv_color}]{data['conversation_tokens']:,}[/{conv_color}]",
-            conv_bar
-        )
-
-        # Search results tokens
-        search_percent = (data['search_tokens'] / data['max_tokens'] * 100) if data['max_tokens'] > 0 else 0
-        search_color = self._get_usage_color(search_percent)
-        search_bar = self._create_bar(data['search_tokens'], data['max_tokens'], search_color)
-        table.add_row(
-            "Search Results",
-            f"[{search_color}]{data['search_tokens']:,}[/{search_color}]",
-            search_bar
-        )
-
-        # Total used
-        usage_color = self._get_usage_color(data['usage_percent'])
-        usage_bar = self._create_bar(data['total_tokens'], data['max_tokens'], usage_color)
-        table.add_row(
-            "[bold]Total Used[/bold]",
-            f"[bold {usage_color}]{data['total_tokens']:,}[/bold {usage_color}]",
-            usage_bar
-        )
-
-        # Available
-        (data['available_tokens'] / data['max_tokens'] * 100) if data['max_tokens'] > 0 else 0
-        table.add_row(
-            "[green]Available[/green]",
-            f"[green]{data['available_tokens']:,}[/green]",
-            ""
-        )
-
-        # Maximum
-        table.add_row(
-            "[dim]Maximum[/dim]",
-            f"[dim]{data['max_tokens']:,}[/dim]",
-            ""
-        )
+        self._add_token_row(table, "Conversation", data['conversation_tokens'], max_tokens)
+        self._add_token_row(table, "Search Results", data['search_tokens'], max_tokens)
+        self._add_token_row(table, "[bold]Total Used[/bold]", data['total_tokens'], max_tokens,
+                            percent=data['usage_percent'], bold=True)
+        table.add_row("[green]Available[/green]", f"[green]{data['available_tokens']:,}[/green]", "")
+        table.add_row("[dim]Maximum[/dim]", f"[dim]{max_tokens:,}[/dim]", "")
 
         # Session info
         table.add_row("", "", "")
-        table.add_row(
-            "[dim]Entries[/dim]",
-            f"[dim]{data['conversation_entries']}[/dim]",
-            ""
-        )
-        table.add_row(
-            "[dim]Results[/dim]",
-            f"[dim]{data['search_results_count']}[/dim]",
-            ""
-        )
+        table.add_row("[dim]Entries[/dim]", f"[dim]{data['conversation_entries']}[/dim]", "")
+        table.add_row("[dim]Results[/dim]", f"[dim]{data['search_results_count']}[/dim]", "")
 
-        # Usage percentage in title
-        title_color = "green" if data['usage_percent'] < 50 else "yellow" if data['usage_percent'] < 80 else "red"
-        title = f"🧠 Context Usage ({data['usage_percent']:.1f}%)"
+        usage = data['usage_percent']
+        title_color = "green" if usage < 50 else "yellow" if usage < 80 else "red"
+        title = f"🧠 Context Usage ({usage:.1f}%)"
 
         return Panel(table, title=title, border_style=title_color)
-    
+
     def _create_memory_store_panel(self) -> Panel:
         """Create memory store panel."""
         metrics = self.system_monitor.get_latest_metrics()
