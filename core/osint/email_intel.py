@@ -14,6 +14,7 @@ import logging
 import re
 import socket
 
+from core.osint._common import weighted_confidence
 from utils.tor_mode import is_tor_enabled
 from utils.validators import sanitize_for_logging
 
@@ -446,21 +447,11 @@ class EmailIntelligence:
         Returns:
             Confidence score (0.0 - 1.0)
         """
-        score = 0.0
-
-        # Valid syntax
-        if results['valid']:
-            score += 0.3
-
-        # Domain exists (MX records)
-        if results['domain_exists']:
-            score += 0.4
-
-        # Not disposable
-        if not results['disposable']:
-            score += 0.3
-
-        return min(score, 1.0)
+        return weighted_confidence([
+            (results['valid'], 0.3),             # valid syntax
+            (results['domain_exists'], 0.4),     # domain has MX records
+            (not results['disposable'], 0.3),
+        ])
 
     def search_email_online(self, email: str, max_results: int = 5) -> list[dict]:
         """

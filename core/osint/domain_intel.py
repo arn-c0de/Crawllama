@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import requests
 
-from core.osint._common import reverse_dns
+from core.osint._common import reverse_dns, weighted_confidence
 from utils.privacy import redact_coordinates
 from utils.tor_mode import is_tor_enabled
 from utils.validators import sanitize_for_logging
@@ -421,29 +421,14 @@ class DomainIntelligence:
 
     def _calculate_confidence(self, results: dict) -> float:
         """Calculate confidence score based on available data."""
-        score = 0.0
-
-        # Has IPs
-        if results['ips']:
-            score += 0.3
-
-        # Has geolocation data
-        if results['geolocation'].get('latitude'):
-            score += 0.2
-
-        # Has DNS records
-        if results['mx_records']:
-            score += 0.15
-        if results['ns_records']:
-            score += 0.15
-        if results['txt_records']:
-            score += 0.1
-
-        # Has reverse DNS
-        if results['reverse_dns']:
-            score += 0.1
-
-        return min(score, 1.0)
+        return weighted_confidence([
+            (results['ips'], 0.3),
+            (results['geolocation'].get('latitude'), 0.2),
+            (results['mx_records'], 0.15),
+            (results['ns_records'], 0.15),
+            (results['txt_records'], 0.1),
+            (results['reverse_dns'], 0.1),
+        ])
 
     def format_results(self, results: dict) -> str:
         """Format domain analysis results for display."""

@@ -12,6 +12,7 @@ Provides:
 import logging
 import re
 
+from core.osint._common import weighted_confidence
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -68,17 +69,6 @@ class PhoneIntelligence:
         # Sanitize phone number for logging (mask digits)
         logger.info(f"Analyzing phone: {sanitize_for_logging(phone, 'generic')}")
 
-        results = {
-            'input': phone,
-            'valid': False,
-            'formatted': None,
-            'country': None,
-            'region': region,
-            'carrier': None,
-            'type': 'unknown',
-            'variations': [],
-            'confidence': 0.0
-        }
 
         if self.has_phonenumbers:
             # Use phonenumbers library for full analysis
@@ -96,6 +86,21 @@ class PhoneIntelligence:
         logger.info(f"Phone analysis complete: {sanitize_for_logging(phone, 'generic')} (confidence: {results['confidence']:.2f})")
         return results
 
+    @staticmethod
+    def _empty_result(phone: str, region: str | None) -> dict:
+        """Result skeleton for a number that has not (yet) been validated."""
+        return {
+            'input': phone,
+            'valid': False,
+            'formatted': None,
+            'country': None,
+            'region': region,
+            'carrier': None,
+            'type': 'unknown',
+            'variations': [],
+            'confidence': 0.0
+        }
+
     def _analyze_with_library(self, phone: str, region: str | None = None) -> dict:
         """
         Analyze phone number using phonenumbers library.
@@ -107,17 +112,7 @@ class PhoneIntelligence:
         Returns:
             Analysis dict
         """
-        results = {
-            'input': phone,
-            'valid': False,
-            'formatted': None,
-            'country': None,
-            'region': region,
-            'carrier': None,
-            'type': 'unknown',
-            'variations': [],
-            'confidence': 0.0
-        }
+        results = self._empty_result(phone, region)
 
         try:
             # Auto-detect region for national format numbers
@@ -179,17 +174,7 @@ class PhoneIntelligence:
         Returns:
             Basic analysis dict
         """
-        results = {
-            'input': phone,
-            'valid': False,
-            'formatted': None,
-            'country': None,
-            'region': region,
-            'carrier': None,
-            'type': 'unknown',
-            'variations': [],
-            'confidence': 0.0
-        }
+        results = self._empty_result(phone, region)
 
         # Normalize (remove spaces, dashes, parentheses)
         normalized = self._normalize_phone(phone)
@@ -443,25 +428,12 @@ class PhoneIntelligence:
         Returns:
             Confidence score (0.0 - 1.0)
         """
-        score = 0.0
-
-        # Valid number
-        if results['valid']:
-            score += 0.4
-
-        # Has country info
-        if results['country']:
-            score += 0.2
-
-        # Has carrier info (only with phonenumbers library)
-        if results['carrier']:
-            score += 0.2
-
-        # Has type info
-        if results['type'] != 'unknown':
-            score += 0.2
-
-        return min(score, 1.0)
+        return weighted_confidence([
+            (results['valid'], 0.4),
+            (results['country'], 0.2),
+            (results['carrier'], 0.2),           # only with phonenumbers library
+            (results['type'] != 'unknown', 0.2),
+        ])
 
     def search_phone_online(self, phone: str, max_results: int = 5) -> list[dict]:
         """

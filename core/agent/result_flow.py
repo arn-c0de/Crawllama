@@ -73,6 +73,16 @@ Pay special attention to:
 Provide a structured analysis with clear categories."""
 
 SEARCH_TERM_EXTRACTOR_ROLE = "You extract search terms."
+SINGLE_PAGE_TERM_EXAMPLES = (
+    '- "search in result 1 for contact information" → "Contact Information"\n'
+    '- "find in result 2 the opening hours" → "Opening Hours"\n'
+    '- "search result 3 for prices" → "Prices"'
+)
+MULTI_PAGE_TERM_EXAMPLES = (
+    '- "search source 2 and 3 for contact information" → "Contact Information"\n'
+    '- "find in source 1, 4 and 5 the prices" → "Prices"\n'
+    '- "search for opening hours in source 2" → "Opening Hours"'
+)
 
 
 class ResultFlow:
@@ -206,14 +216,10 @@ class ResultFlow:
         Returns:
             (page_content, error_message) - exactly one of the two is None.
         """
-        from tools.page_reader import read_page
         try:
-            page_content = read_page(
-                url,
-                max_length=6000,
-                include_links=False,
-                smart_contact_search=False,
-                include_contact_info=False,
+            # URL omitted from the cache to avoid storing sensitive data
+            page_content = self._fetch_and_cache_page(
+                result_num, url, title, max_tokens=700, cached_url="REDACTED"
             )
             if page_content is None:
                 logger.error("Failed to read page: returned None (robots.txt, blacklist, or network error)")
@@ -221,15 +227,6 @@ class ResultFlow:
                     "Error: Page could not be loaded. Possible reasons: blocked by robots.txt, "
                     "URL on blacklist, or network error."
                 )
-            page_content = self.agent._prepare_page_content_for_analysis(page_content, max_tokens=700)
-
-            # IMPORTANT: Cache the loaded page content for follow-up questions
-            self.agent.session.loaded_pages_cache[result_num] = {
-                "url": "REDACTED",
-                "title": title,
-                "content": page_content[:self.agent.max_storage_chars],  # Store normalized content for context
-                "cached_at": datetime.now(UTC).isoformat()
-            }
             logger.info(f"Cached page #{result_num} content ({len(page_content)} chars)")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted from cache to avoid storing sensitive data
             return page_content, None
 
@@ -238,6 +235,40 @@ class ResultFlow:
             logger.error(f"Failed to read page: {sanitized_error}")  # lgtm[py/stack-trace-exposure] - Error is sanitized and generic message returned
             logger.debug("Full page read exception details (suppressed)")
             return None, "Error reading page: An internal error occurred while loading the page."
+
+    def _fetch_and_cache_page(
+        self,
+        num: int,
+        url: str,
+        title: str,
+        max_tokens: int,
+        cached_url: str,
+    ) -> str | None:
+        """
+        Read a result page, normalize it and cache it for follow-up questions.
+
+        Returns the normalized content, or None if the page could not be read
+        (robots.txt, blacklist or network error). Other errors propagate.
+        """
+        from tools.page_reader import read_page
+
+        content = read_page(
+            url,
+            max_length=6000,
+            include_links=False,
+            smart_contact_search=False,
+            include_contact_info=False,
+        )
+        if content is None:
+            return None
+        content = self.agent._prepare_page_content_for_analysis(content, max_tokens=max_tokens)
+        self.agent.session.loaded_pages_cache[num] = {
+            "url": cached_url,
+            "title": title,
+            "content": content[:self.agent.max_storage_chars],
+            "cached_at": datetime.now(UTC).isoformat()
+        }
+        return content
 
     def _build_single_result_prompt(self, query: str, title: str, url: str, page_content: str) -> str:
         """Build the LLM prompt for a single result: targeted search or summary."""
@@ -270,19 +301,7 @@ Analyze the page content and extract the relevant information."""
 
     def _extract_single_page_search_term(self, query: str) -> str:
         """Ask the LLM what the user wants to find on a single page."""
-        extraction_prompt = f"""Extract what the user wants to search for on the website from this query: "{query}"
-
-Examples:
-- "search in result 1 for contact information" → "Contact Information"
-- "find in result 2 the opening hours" → "Opening Hours"
-- "search result 3 for prices" → "Prices"
-
-Return ONLY the search term."""
-
-        return self.agent.llm.generate(
-            prompt=extraction_prompt,
-            system_prompt=SEARCH_TERM_EXTRACTOR_ROLE
-        ).strip()
+        return self._extract_search_term(query, "on the website", SINGLE_PAGE_TERM_EXAMPLES)
 
     def _handle_multiple_results(self, query: str, result_nums: list) -> str:
         """
@@ -341,8 +360,6 @@ Return ONLY the search term."""
             Page dict (content holds a "[...]" placeholder on load errors),
             or None if the result number itself is invalid.
         """
-        from tools.page_reader import read_page
-
         result = self._get_result(num)
         if result is None:
             logger.warning(f"Skipping invalid result number: {num} (range: 1-{len(self.agent.session.last_search_results)})")
@@ -352,15 +369,11 @@ Return ONLY the search term."""
 
         try:
             logger.info(f"[{num}] Loading")  # lgtm[py/clear-text-logging-sensitive-data] - Title omitted to avoid logging content
-            content = read_page(
-                url,
-                max_length=6000,
-                include_links=False,
-                smart_contact_search=False,
-                include_contact_info=False,
+            normalized_content = self._fetch_and_cache_page(
+                num, url, title, max_tokens=650, cached_url=sanitize_url_for_logging(url)
             )
 
-            if content is None:
+            if normalized_content is None:
                 error_msg = "Page could not be loaded (robots.txt, blacklist or network error)"
                 logger.error(f"[{num}] ✗ Failed to load page: {error_msg}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging content
                 return {
@@ -371,14 +384,6 @@ Return ONLY the search term."""
                     "ok": False,
                 }
 
-            normalized_content = self.agent._prepare_page_content_for_analysis(content, max_tokens=650)
-            # Cache the loaded page for follow-up questions
-            self.agent.session.loaded_pages_cache[num] = {
-                "url": sanitize_url_for_logging(url),
-                "title": title,
-                "content": normalized_content[:self.agent.max_storage_chars],
-                "cached_at": datetime.now(UTC).isoformat()
-            }
             logger.info(f"[{num}] ✓ Loaded {len(normalized_content)} characters (cached for follow-ups)")  # lgtm[py/clear-text-logging-sensitive-data] - Content length is not sensitive
             return {
                 "num": num,
@@ -431,12 +436,14 @@ Rules:
 
     def _extract_multi_page_search_term(self, query: str) -> str:
         """Ask the LLM what the user wants to find across multiple pages."""
-        extraction_prompt = f"""Extract what the user wants to search for in the websites from this query: "{query}"
+        return self._extract_search_term(query, "in the websites", MULTI_PAGE_TERM_EXAMPLES)
+
+    def _extract_search_term(self, query: str, where: str, examples: str) -> str:
+        """Ask the LLM for the search term in ``query`` (few-shot ``examples``)."""
+        extraction_prompt = f"""Extract what the user wants to search for {where} from this query: "{query}"
 
 Examples:
-- "search source 2 and 3 for contact information" → "Contact Information"
-- "find in source 1, 4 and 5 the prices" → "Prices"
-- "search for opening hours in source 2" → "Opening Hours"
+{examples}
 
 Return ONLY the search term."""
 

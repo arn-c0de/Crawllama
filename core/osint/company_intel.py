@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 from core.osint.domain_intel import DomainIntelligence
@@ -473,21 +474,8 @@ class CompanyIntelligence:
             "focuses", "delivers", "solutions", "products", "services", "herstellt",
             "bietet", "entwickelt", "spezialisiert", "produziert", "liefert",
         }
-        name_parts = self._company_name_parts(company_name) if company_name else []
-        signals: list[str] = []
-        # Prefer profile/business category sources first
-        ordered = sorted(sources, key=lambda s: (0 if s.get("category") in ("profile", "business") else 1))
-        for source in ordered:
-            if source.get("category") not in ("profile", "business"):
-                continue
-            text = f"{source.get('title', '')} {source.get('snippet', '')}"
-            lowered = text.lower()
-            if not any(term in lowered for term in BUSINESS_TERMS):
-                continue
-            if name_parts and not self._text_contains_company(text, name_parts):
-                continue
-            signals.append(text[:200].strip())
-        return self._deduplicate_preserve_order(signals)
+        business_sources = [s for s in sources if s.get("category") in ("profile", "business")]
+        return self._extract_signals(business_sources, BUSINESS_TERMS, company_name, max_len=200)
 
     def _extract_leadership(self, sources: list[dict], company_name: str = "") -> list[str]:
         name_parts = self._company_name_parts(company_name) if company_name else []
@@ -519,6 +507,23 @@ class CompanyIntelligence:
 
     def _extract_structure_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
         terms = ("subsidiary", "holding", "group", "tochter", "beteiligung", "ownership")
+        return self._extract_signals(sources, terms, company_name, max_len=160)
+
+    def _extract_risk_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
+        return self._extract_signals(sources, RISK_TERMS, company_name, max_len=160)
+
+    def _extract_signals(
+        self,
+        sources: list[dict],
+        terms: Iterable[str],
+        company_name: str,
+        max_len: int,
+    ) -> list[str]:
+        """Snippets that mention one of ``terms`` and (if given) the company.
+
+        Shared loop of the business/structure/risk extractors; returns
+        de-duplicated "title snippet" texts truncated to ``max_len``.
+        """
         name_parts = self._company_name_parts(company_name) if company_name else []
         signals = []
         for source in sources:
@@ -528,20 +533,7 @@ class CompanyIntelligence:
                 continue
             if name_parts and not self._text_contains_company(text, name_parts):
                 continue
-            signals.append(text[:160].strip())
-        return self._deduplicate_preserve_order(signals)
-
-    def _extract_risk_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
-        name_parts = self._company_name_parts(company_name) if company_name else []
-        signals = []
-        for source in sources:
-            text = f"{source.get('title', '')} {source.get('snippet', '')}"
-            lowered = text.lower()
-            if not any(term in lowered for term in RISK_TERMS):
-                continue
-            if name_parts and not self._text_contains_company(text, name_parts):
-                continue
-            signals.append(text[:160].strip())
+            signals.append(text[:max_len].strip())
         return self._deduplicate_preserve_order(signals)
 
     def _deduplicate_preserve_order(self, values: list[str]) -> list[str]:

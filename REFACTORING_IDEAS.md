@@ -216,6 +216,7 @@ zentral lösen statt lokal je Modul.
 - **Aufwand:** M · **Impact:** med
 
 ### Drei fast identische Page-Load-and-Cache-Implementierungen
+> ✅ **Umgesetzt (1.4.12):** `ResultFlow._fetch_and_cache_page()` (read → normalize → cache) wird von Single- und Multi-Result-Loader genutzt.
 - **Ort:** `agent.py:817-860`, `954-1022`, `1212-1243`
 - **Problem:** Alle rufen `read_page`, behandeln `None` mit „robots/blacklist/network“-Message, sanitizen, normalisieren, schreiben in `loaded_pages_cache` – kopiert mit subtilen Unterschieden (max_tokens 700 vs 650).
 - **Vorschlag:** Ein `PageLoader.load(url, title, num, max_tokens) -> LoadedPage` (mit Error-Feld); alle drei Caller nutzen es.
@@ -252,7 +253,7 @@ zentral lösen statt lokal je Modul.
 - **Aufwand:** M · **Impact:** med
 
 ### Weitere (S/low–med)
-- **Zwei identische LLM-Search-Term-Extractors** `agent.py:891-905` & `1054-1068` → ein parametrisiertes `_extract_search_term(query, examples)`.
+- ✅ *(1.4.12: `ResultFlow._extract_search_term`)* **Zwei identische LLM-Search-Term-Extractors** `agent.py:891-905` & `1054-1068` → ein parametrisiertes `_extract_search_term(query, examples)`.
 - **Große Keyword/Pattern/Prompt-Blöcke** `agent.py:42-274` (~230 Z. Business-Daten im God-Modul); `CONTEXT_PHONE_PATTERNS`/`QUERY_PHONE_PATTERNS` unterscheiden sich nur um `/` → aus einer Basis ableiten. Nach `constants.py`/YAML.
 - **Web-Search-Tool je Graph-Node neu aufgelöst** `langgraph_agent.py:290, 395` → einmal in `__init__` cachen.
 - **SQLite-Boilerplate** in `session_manager.py` (jede Methode `with _get_connection()`, positionaler `row[0..7]`, kein `row_factory`, kein Rollback) → `_execute`/`_execute_write`-Helper + `sqlite3.Row`.
@@ -282,6 +283,7 @@ zentral lösen statt lokal je Modul.
 - **Aufwand:** M · **Impact:** high
 
 ### `_calculate_confidence` in jedem Modul reimplementiert
+> ✅ **Umgesetzt (1.4.12):** `weighted_confidence()` in `core/osint/_common.py`; email/phone/domain deklarieren nur noch ihre Gewichtstabelle (ip_intel nutzt gestaffelte Gewichte und bleibt eigenständig).
 - **Ort:** `email_intel.py:438-462`, `phone_intel.py:432-460`, `domain_intel.py:438-462`, `ip_intel.py:459-477`
 - **Problem:** Vier Kopien: `score=0.0`, feste Gewichte je Bool-Bedingung, `min(score, 1.0)`. Nur die (Bedingung, Gewicht)-Paare unterscheiden sich.
 - **Vorschlag:** `weighted_confidence(pairs: list[tuple[bool, float]])` in `_common.py`; je Modul nur deklarative Gewichtstabelle.
@@ -294,12 +296,14 @@ zentral lösen statt lokal je Modul.
 - **Aufwand:** S · **Impact:** med
 
 ### Company `_extract_*_signals` fast-Duplikat-Loops
+> ✅ **Umgesetzt (1.4.12):** `CompanyIntelligence._extract_signals(sources, terms, company_name, max_len)`.
 - **Ort:** `company_intel.py:443-519`
 - **Problem:** Drei Methoden teilen dieselbe Loop (Text bauen → Term-Match → `_text_contains_company` → truncate → dedupe); nur Term-Sets/Trunc-Länge unterscheiden sich.
 - **Vorschlag:** Ein parametrisiertes `_extract_signals(sources, terms, max_len, categories=None)`; `_extract_leadership` separat.
 - **Aufwand:** S · **Impact:** med
 
 ### Wiederholtes Empty-Result-Dict in phone_intel
+> ✅ **Umgesetzt (1.4.12):** `PhoneIntelligence._empty_result()`; das tote Dict in `analyze_phone` entfällt.
 - **Ort:** `phone_intel.py:71-81, 110-120, 182-192`
 - **Problem:** Gleicher 10-Key-Dict dreimal ausgeschrieben.
 - **Vorschlag:** `_empty_result(phone, region)`-Factory (Muster existiert bereits in domain/social/ip).

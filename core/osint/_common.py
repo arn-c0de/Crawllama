@@ -10,7 +10,13 @@ import socket
 from utils.async_utils import run_async
 from utils.tor_mode import is_tor_enabled
 
-__all__ = ["DEFAULT_BROWSER_HEADERS", "DEFAULT_USER_AGENTS", "reverse_dns", "run_async"]
+__all__ = [
+    "DEFAULT_BROWSER_HEADERS",
+    "DEFAULT_USER_AGENTS",
+    "reverse_dns",
+    "run_async",
+    "weighted_confidence",
+]
 
 logger = logging.getLogger("crawllama")
 
@@ -46,3 +52,12 @@ def reverse_dns(ip: str) -> tuple[str, list[str]] | None:
         logger.debug(f"No reverse DNS for {ip}: {e}")
         return None
     return hostname, aliases
+
+
+def weighted_confidence(signals: list[tuple[object, float]]) -> float:
+    """Sum the weights of all truthy signals, capped at 1.0.
+
+    Shared by the intel modules' confidence scores: each module only declares
+    its (condition, weight) table instead of re-implementing the sum.
+    """
+    return min(sum((weight for condition, weight in signals if condition), 0.0), 1.0)
