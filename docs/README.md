@@ -9,6 +9,56 @@ Welcome to the CrawlLama documentation! Every document in `docs/` carries a stan
 - **Last Updated:** Date of the last content edit
 - **Last Reviewed:** Date the document was last audited for accuracy
 
+Automated verification (also enforced in CI):
+```bash
+uv run python scripts/check_docs.py               # validate headers, links, tables, fences & CLI flags
+uv run python scripts/check_docs.py --print-table # regenerate the status table below
+```
+
+<details>
+<summary><strong>Documentation Status Overview (36 documents)</strong></summary>
+
+| Document | Status | Version | Last Reviewed |
+|----------|--------|---------|---------------|
+| [SECURITY_AUDIT_2026-07-23.md](SECURITY_AUDIT_2026-07-23.md) | Historical (Partially Resolved) | v1.4.11 (reviewed on v1.4.12) | 2026-12-04 |
+| [development/1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md) | Historical (All Resolved) | v1.4.11 (all resolved in v1.4.12) | 2026-12-04 |
+| [development/1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md) | Historical (Implemented) | v1.4.7 (reviewed on v1.4.12) | 2026-12-04 |
+| [development/PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) | Current | v1.4.12 | 2026-12-04 |
+| [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.4.12 | 2026-12-04 |
+| [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.4.12 | 2026-12-04 |
+| [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.4.12 | 2026-12-04 |
+| [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md) | Current | v1.4.12 | 2026-12-04 |
+| [getting-started/QUICKSTART.md](getting-started/QUICKSTART.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/API_USAGE.md](guides/API_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/ARENA.md](guides/ARENA.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/CLI_PROVIDER_SELECTION.md](guides/CLI_PROVIDER_SELECTION.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/CLOUD_LLM_INTEGRATION.md](guides/CLOUD_LLM_INTEGRATION.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/CONFIG_REFERENCE.md](guides/CONFIG_REFERENCE.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/EXPORT_REPORT.md](guides/EXPORT_REPORT.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md) | Current | v1.4.12 | 2026-12-04 |
+| [guides/TOR_MODE.md](guides/TOR_MODE.md) | Current | v1.4.12 | 2026-12-04 |
+| [health/DASHBOARD_STARTER.md](health/DASHBOARD_STARTER.md) | Current | v1.4.12 | 2026-12-04 |
+| [health/HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md) | Current | v1.4.12 | 2026-12-04 |
+| [health/HEALTH_FEATURES.md](health/HEALTH_FEATURES.md) | Current | v1.4.12 | 2026-12-04 |
+| [health/HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) | Current | v1.4.12 | 2026-12-04 |
+| [osint/COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md) | Planned (Not Implemented) | v1.4.12 | 2026-12-04 |
+| [osint/COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
+| [osint/OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
+| [osint/OSINT_USAGE.md](osint/OSINT_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
+| [osint/PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
+| [osint/SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
+| [security/1.4.7-security_analysis_report.md](security/1.4.7-security_analysis_report.md) | Historical (Snapshot) | v1.4.7 (reviewed on v1.4.12) | 2026-12-04 |
+| [security/SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) | Current | v1.4.12 | 2026-12-04 |
+| [security/api-security-guide.md](security/api-security-guide.md) | Current | v1.4.12 | 2026-12-04 |
+
+</details>
+
 ---
 
 ## Categories
