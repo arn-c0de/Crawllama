@@ -271,12 +271,14 @@ zentral lösen statt lokal je Modul.
 - **Aufwand:** L · **Impact:** high
 
 ### Tor-„skip local DNS“-Guard kopiert (Leak-Risiko)
+> ✅ **Umgesetzt (1.4.12):** `tor_blocks_local_lookup(operation)` in `core/osint/_common.py`; email/domain-DNS, SSL-Port-Check und `reverse_dns` nutzen nur noch diesen Guard.
 - **Ort:** `email_intel.py:176-178`, `ip_intel.py:235-237`, `domain_intel.py:183-185, 224-226, 277-279, 414-417`
 - **Problem:** `if is_tor_enabled(): log; return <empty>` in ~6 DNS/Socket-Entry-Points, je leicht anders → eine Stelle vergessen = Target-Leak.
 - **Vorschlag:** Zentralisieren – Decorator `@skip_in_tor(return_value)` bzw. `guard_tor(op_label, default)`, der die blockierenden DNS-Calls umschließt. Leak-Policy an einem Ort.
 - **Aufwand:** M · **Impact:** high
 
 ### Reverse-DNS & Geolocation zwischen ip_intel und domain_intel dupliziert
+> ✅ **Umgesetzt (1.4.12):** `reverse_dns()` und `ip_api_geo()` (ip-api.com-Feldmapping) in `core/osint/_common.py`, von ip_intel und domain_intel geteilt.
 - **Ort:** Reverse-DNS `ip_intel.py:230-245` vs `domain_intel.py:273-293`; Geo via ip-api.com `domain_intel.py:295-358` vs `ip_intel.py:46-50, 400-413`
 - **Problem:** Beide treffen `http://ip-api.com/json/{ip}` und mappen dasselbe Feldset; beide implementieren Tor-geschütztes `gethostbyaddr` (einmal async/aiohttp, einmal sync/requests). `DomainIntelligence` reimplementiert, was `IPIntelligence` schon besitzt.
 - **Vorschlag:** Geteiltes `geolocate_ip(ip)` + `reverse_dns(ip)` in `_common`; `DomainIntelligence` delegiert an `IPIntelligence`.

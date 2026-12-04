@@ -510,7 +510,7 @@ def test_rag_hybrid_search_applies_semantic_weight():
     assert kw_heavy[0]["hybrid_score"] > kw_heavy[1]["hybrid_score"]
 
 
-def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch):
+def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch, tmp_path):
     import asyncio
 
     from fastapi import HTTPException
@@ -518,16 +518,16 @@ def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch):
     from api.routers import plugins as plugins_router
     from core.plugin_manager import PluginManager
 
-    pm = PluginManager.__new__(PluginManager)
-    pm._plugins = {}
-    pm._plugin_modules = {}
-    pm.config = {}  # nothing allowlisted / no sha256
+    # Real plugin file, but nothing allowlisted / no sha256 in the config.
+    pm = PluginManager(plugin_dir="plugins", config_path=str(tmp_path / "missing.json"))
+    assert pm.config == {}
 
     monkeypatch.setattr(plugins_router, "get_plugin_manager", lambda: pm)
 
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(plugins_router.load_plugin("example_plugin"))
     assert exc_info.value.status_code == 400
+    assert "not enabled" in pm.get_load_errors()["example_plugin"]
 
 
 def test_test_runner_disables_json_report_when_plugin_missing(monkeypatch):

@@ -131,6 +131,8 @@ class AdaptiveQueryProcessor:
         while attempt <= self.max_escalation_attempts:
             logger.info(f"Processing query (attempt {attempt}) with strategy: {strategy['agent_type']}")
 
+            history = getattr(getattr(self.agent, "session", None), "conversation_history", None)
+            previous_history = history.copy() if enable_escalation and isinstance(history, list) else None
             result = self._execute_strategy(query, strategy)
 
             # Stop if escalation is disabled or max attempts reached
@@ -155,6 +157,19 @@ class AdaptiveQueryProcessor:
 
             if not should_escalate:
                 break
+
+            # The discarded answer must not stay in the conversation: the next
+            # attempt would read it back as "last question/answer" context.
+            if previous_history is not None:
+                history[:] = previous_history
+                # SearchAgent.query() already saved session.json with the
+                # discarded answer; a multi-hop retry does not save it again.
+                save_session = getattr(self.agent, "save_session", None)
+                if callable(save_session):
+                    try:
+                        save_session()
+                    except Exception as e:  # noqa: BLE001 - best effort, as in the agent
+                        logger.error(f"Failed to save session after escalation: {e}")
 
             telemetry.emit(
                 "adaptive.escalated",

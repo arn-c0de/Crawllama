@@ -19,14 +19,15 @@ CONCEPT_STOP_WORDS = {
 
 # (negated form, positive form) regex pairs used for contradiction detection.
 NEGATION_PATTERNS = [
-    (r"not\s+(\w+)", r"\1"),
-    (r"no\s+(\w+)", r"\1"),
-    (r"never\s+(\w+)", r"\1"),
-    (r"cannot\s+(\w+)", r"can \1"),
-    (r"isn't\s+(\w+)", r"is \1"),
-    (r"aren't\s+(\w+)", r"are \1"),
-    (r"wasn't\s+(\w+)", r"was \1"),
-    (r"weren't\s+(\w+)", r"were \1")
+    # \b: without it "piano keys" read as "no keys" and "cannot be" as "not be"
+    (r"\bnot\s+(\w+)", r"\1"),
+    (r"\bno\s+(\w+)", r"\1"),
+    (r"\bnever\s+(\w+)", r"\1"),
+    (r"\bcannot\s+(\w+)", r"can \1"),
+    (r"\bisn't\s+(\w+)", r"is \1"),
+    (r"\baren't\s+(\w+)", r"are \1"),
+    (r"\bwasn't\s+(\w+)", r"was \1"),
+    (r"\bweren't\s+(\w+)", r"were \1")
 ]
 
 # Patterns indicating vague or hedging language.

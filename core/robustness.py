@@ -112,7 +112,10 @@ def safe_execute(
         return True, result
     except Exception as e:
         if log_error:
-            logger.error(f"safe_execute failed for {func.__name__}: {e}")
+            # partial objects and other callables have no __name__; the error
+            # path itself must never raise.
+            name = getattr(func, "__name__", type(func).__name__)
+            logger.error(f"safe_execute failed for {name}: {e}")
         return False, default
 
 

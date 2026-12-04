@@ -9,10 +9,10 @@ import logging
 from typing import Any
 
 from core.model_registry import get_model_context_window
+from utils.tokens import CHARS_PER_TOKEN
 
 logger = logging.getLogger("crawllama")
 
-CHARS_PER_TOKEN = 4
 TRUNCATION_MARKER = "\n...[truncated]...\n"
 
 

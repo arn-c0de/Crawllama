@@ -7,6 +7,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from core.cloud_llm_client import create_llm_client_from_config
+from core.plugins.routing import consult_plugin_tools
 from core.prompt_budget import compute_token_budgets
 from tools.tool_registry import ToolRegistry
 from utils.text_cleaner import get_text_cleaner
@@ -35,9 +36,12 @@ class ReasoningState(TypedDict):
 
 def _parse_marker_flag(text: str, marker: str, default: bool) -> bool:
     """Read a YES/NO marker line (``MARKER: YES``) from LLM output."""
-    if marker not in text:
+    # Case-insensitive: "Complete: no" must not fall back to the default.
+    upper = text.upper()
+    marker = marker.upper()
+    if marker not in upper:
         return default
-    return "YES" in text.split(marker)[1].split("\n")[0]
+    return re.search(r"\bYES\b", upper.split(marker, 1)[1].split("\n", 1)[0]) is not None
 
 
 def _parse_marker_score(text: str, marker: str, default: float) -> float:
@@ -45,9 +49,11 @@ def _parse_marker_score(text: str, marker: str, default: float) -> float:
 
     Accepts "85", "85/100", "8.5/10" and "0.85"; the result is clamped to 0-1.
     """
-    if marker not in text:
+    upper = text.upper()
+    marker = marker.upper()
+    if marker not in upper:
         return default
-    raw = text.split(marker, 1)[1].split("\n", 1)[0]
+    raw = upper.split(marker, 1)[1].split("\n", 1)[0]
     match = re.search(r"(\d+(?:\.\d+)?)(?:\s*/\s*(\d+(?:\.\d+)?))?", raw)
     if not match:
         return default
@@ -227,32 +233,13 @@ class MultiHopReasoningAgent:
         return workflow.compile()
 
     def _router_node(self, state: ReasoningState) -> ReasoningState:
+        """Entry node: reset the step counter.
+
+        It used to ask the LLM for SIMPLE/COMPLEX, but both answers led to the
+        same next node, so that call only cost a full LLM round trip per query.
         """
-        Route query to appropriate processing path.
-
-        Args:
-            state: Current reasoning state
-
-        Returns:
-            Updated state
-        """
-        query = state["query"]
-        logger.info("Router: analyzing query complexity")
-
-        # Analyze query complexity
-        complexity_prompt = f"""Analyze this question: "{query}"
-
-Is this question:
-1. SIMPLE - directly answerable
-2. COMPLEX - requires multiple steps or comparisons
-
-Respond only with "SIMPLE" or "COMPLEX"."""
-
-        complexity = self.llm.generate(complexity_prompt, purpose="decision", max_tokens=8).strip().upper()
-
-        state["reasoning_path"].append(f"Router: Query classified as {complexity}")
+        state["reasoning_path"].append("Router: starting multi-hop search")
         state["current_step"] = 0
-
         return state
 
     def _initial_search_node(self, state: ReasoningState) -> ReasoningState:
@@ -266,7 +253,7 @@ Respond only with "SIMPLE" or "COMPLEX"."""
             Updated state with search results
         """
         query = state["query"]
-        logger.info(f"Initial search for: {query}")
+        logger.info("Starting initial search")
 
         # Get web search tool
         tools = self.tool_registry.get_tools()
@@ -278,6 +265,13 @@ Respond only with "SIMPLE" or "COMPLEX"."""
             state["search_queries"].append(query)
         else:
             state["context"].append("Initial search: No web search tool available")
+
+        # Loaded plugin tools (one short decision; no LLM call when none are loaded)
+        plugin_result = consult_plugin_tools(self.llm.generate, query)
+        if plugin_result:
+            tool_name, output = plugin_result
+            state["context"].append(f"Plugin tool {tool_name}: {output}")
+            state["reasoning_path"].append(f"Consulted plugin tool '{tool_name}'")
 
         state["current_step"] += 1
         state["reasoning_path"].append(f"Step {state['current_step']}: Initial search completed")
@@ -322,7 +316,7 @@ CONFIDENCE: [0-100]"""
         # Parse analysis. SECURITY/cost: if the model's COMPLETE marker is
         # missing/unparseable, fail safe toward STOPPING rather than burning
         # another hop (each hop is a live search + synthesis).
-        if "COMPLETE:" not in analysis:
+        if "COMPLETE:" not in analysis.upper():  # same test as _parse_marker_flag
             logger.warning("Analysis missing COMPLETE marker; stopping to bound cost")
         is_complete = _parse_marker_flag(analysis, "COMPLETE:", default=True)
         confidence = _parse_marker_score(analysis, "CONFIDENCE:", default=0.5)
@@ -488,7 +482,7 @@ IMPROVEMENT: [what's missing]"""
         Returns:
             Dictionary with answer, reasoning path, and metadata
         """
-        logger.info("Multi-hop query: '%s'", user_query)  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.info("Processing multi-hop query")
 
         # Initialize state
         initial_state: ReasoningState = {

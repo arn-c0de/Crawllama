@@ -1,9 +1,36 @@
 """Structured logging module for CrawlLama."""
 import json
 import logging
+import os
 from datetime import UTC, datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
+
+
+class SecureRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that keeps every (re)opened log file owner-only (0o600).
+
+    Logs may contain queries, OSINT targets and IPs. The base handler applies
+    only the process umask to each file it opens (initially and after every
+    rollover), which typically yields 0o644 and lets every local user read it.
+    """
+
+    def _open(self):
+        # Create the file owner-only BEFORE the base class opens it: opening
+        # first and chmod-ing afterwards left a window in which another local
+        # user could open the umask-permission file and keep reading it.
+        try:
+            os.close(os.open(self.baseFilename, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600))
+        except OSError:  # unsupported filesystem / Windows
+            pass
+        stream = super()._open()
+        try:
+            # An existing file (created by an older version) is tightened too
+            Path(self.baseFilename).chmod(0o600)
+        except OSError:
+            pass
+        return stream
 
 
 class JSONFormatter(logging.Formatter):
@@ -103,9 +130,8 @@ class Logger:
         log_path = Path(config["log_file"])
         log_path.parent.mkdir(parents=True, exist_ok=True)
         
-        # File handler with log rotation
-        from logging.handlers import RotatingFileHandler
-        file_handler = RotatingFileHandler(
+        # File handler with log rotation (owner-only, see SecureRotatingFileHandler)
+        file_handler = SecureRotatingFileHandler(
             config["log_file"], 
             maxBytes=10 * 1024 * 1024, 
             backupCount=5, 

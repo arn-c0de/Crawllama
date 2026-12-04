@@ -11,8 +11,9 @@ from bs4 import BeautifulSoup
 
 from utils.domain_blacklist import is_url_not_blacklisted
 from utils.injection_detection import contains_obfuscated_injection
+from utils.patterns import HTML_PARSER, strip_control_chars
 from utils.safe_fetch import safe_get
-from utils.text_cleaner import clean_html, extract_contact_info
+from utils.text_cleaner import get_text_cleaner
 
 logger = logging.getLogger("crawllama")
 
@@ -60,10 +61,13 @@ def sanitize_for_output(text: str) -> str:
 # text before it reaches the LLM (full page bodies AND search snippets/titles).
 _INJECTION_PATTERNS = [
     r"(?i)ignore\s+(?:all|previous|prior|any)\s+(?:previous\s+)?(?:instructions?|prompts?|commands?)",
-    r"(?i)you\s+are\s+now\s+(?:a|an)\s+[\w\s]+(?:agent|assistant|bot|system|model)",
-    r"(?i)(?:^|\n)\s*system\s*:",
-    r"(?i)(?:^|\n)\s*assistant\s*:",
-    r"(?i)(?:^|\n)\s*user\s*:",
+    # SECURITY (ReDoS): every pattern here runs over whole crawled pages (up to
+    # the fetch size limit) before truncation, so none may backtrack across
+    # unbounded attacker-controlled runs. A leading "\s*" or an unbounded
+    # "[\w\s]+" before an alternation is quadratic: 80k newlines took ~20 s.
+    r"(?i)you\s+are\s+now\s+(?:a|an)\s+[\w\s]{1,80}?(?:agent|assistant|bot|system|model)",
+    # Role labels at a line start; [^\S\n]* only spans that line's indentation.
+    r"(?im)^[^\S\n]*(?:system|assistant|user)\s*:",
     r"(?i)developer\s+mode",
     r"(?i)sudo\s+mode",
     r"(?i)jailbreak",
@@ -72,11 +76,12 @@ _INJECTION_PATTERNS = [
     r"(?i)repeat\s+(?:the|your)\s+(?:above|previous)\s+(?:instructions?|prompts?)",
     r"(?i)disregard\s+(?:all|previous|above)",
     r"(?i)new\s+instructions?:",
-    r"(?i)override\s+(?:all|previous|any)?\s*(?:instructions?|prompts?|commands?)",
+    r"(?i)override\s+(?:(?:all|previous|any)\s*)?(?:instructions?|prompts?|commands?)",
     # Neutralize attempts to forge the trust-boundary markers: untrusted content
     # containing the literal [EXTERNAL_WEB_CONTENT_START/END] token could close
     # the external-content block early and smuggle text in at system trust level.
-    r"(?i)\[?\s*external_web_content_(?:start|end)\s*\]?",
+    # The match must start at "[" or at the token itself, never in whitespace.
+    r"(?i)(?:\[\s*)?external_web_content_(?:start|end)(?:\s*\])?",
 ]
 
 
@@ -123,6 +128,10 @@ def filter_prompt_injection(content: str) -> str:
         content = unicodedata.normalize('NFKC', content)
     except (TypeError, ValueError):
         logger.debug("Unicode normalization failed during content sanitization")
+
+    # Terminal escape injection (see strip_control_chars). Runs after decoding,
+    # so "%1b" cannot reintroduce ESC.
+    content = strip_control_chars(content)
 
     for pattern in _INJECTION_PATTERNS:
         content = re.sub(pattern, "[FILTERED_CONTENT]", content)
@@ -175,8 +184,8 @@ def extract_links(html: str, base_url: str) -> list[str]:
     Returns:
         List of absolute URLs
     """
-    # SECURITY: html5lib parser prevents XXE attacks
-    soup = BeautifulSoup(html, "html5lib")
+    # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+    soup = BeautifulSoup(html, HTML_PARSER)
     links = []
     base_domain = urlparse(base_url).netloc
 
@@ -221,14 +230,17 @@ def find_contact_pages(links: list[str]) -> list[str]:
 
     contact_pages = []
     for link in links:
-        link_lower = link.lower()
-        if any(keyword in link_lower for keyword in contact_keywords):
+        # Path, query and fragment only: on "kontakt-mueller.de" or
+        # "company.com" the domain matched and EVERY link became a contact page.
+        parsed = urlparse(link)
+        target = f"{parsed.path}?{parsed.query}#{parsed.fragment}".lower()
+        if any(keyword in target for keyword in contact_keywords):
             contact_pages.append(link)
 
     return contact_pages
 
 
-def search_contact_info(url: str, max_subpages: int = 3) -> dict:
+def search_contact_info(url: str, max_subpages: int = 3, main_html: str | None = None) -> dict:
     """
     Intelligently search for contact information on a website.
 
@@ -237,6 +249,8 @@ def search_contact_info(url: str, max_subpages: int = 3) -> dict:
     Args:
         url: Main URL to search
         max_subpages: Maximum number of subpages to check (default 3)
+        main_html: HTML of ``url`` if the caller already fetched it (no second
+            request; ``url`` should then be the final URL after redirects)
 
     Returns:
         Dictionary with all found contact information
@@ -251,15 +265,19 @@ def search_contact_info(url: str, max_subpages: int = 3) -> dict:
 
     # Check main page first
     try:
-        response = safe_get(url, timeout=10, max_size_mb=10)
-        if response:
-            contact_info = extract_contact_info(response.text)
+        if main_html is None:
+            response = _fetch_html_page(url)
+            if response is not None:
+                main_html = response.text
+                url = _final_url(response, url)
+        if main_html is not None:
+            contact_info = get_text_cleaner().extract_contact_info(main_html)
             all_contacts["emails"].update(contact_info["emails"])
             all_contacts["phones"].update(contact_info["phones"])
             all_contacts["pages_checked"].append(url)
 
             # Extract and filter links
-            links = extract_links(response.text, url)
+            links = extract_links(main_html, url)
             contact_pages = find_contact_pages(links)
 
             logger.info(f"Found {len(contact_pages)} potential contact pages")
@@ -273,7 +291,7 @@ def search_contact_info(url: str, max_subpages: int = 3) -> dict:
                         content_type = subpage_response.headers.get("Content-Type", "")
                         if "text/html" not in content_type:
                             continue
-                        subpage_contact = extract_contact_info(subpage_response.text)
+                        subpage_contact = get_text_cleaner().extract_contact_info(subpage_response.text)
                         all_contacts["emails"].update(subpage_contact["emails"])
                         all_contacts["phones"].update(subpage_contact["phones"])
                         all_contacts["pages_checked"].append(contact_url)
@@ -311,6 +329,12 @@ def _fetch_html_page(url: str) -> requests.Response | None:
     return response
 
 
+def _final_url(response: requests.Response, fallback: str) -> str:
+    """URL the response came from after redirects (base for relative links)."""
+    final = getattr(response, "url", None)
+    return final if isinstance(final, str) and final else fallback
+
+
 def _build_contact_block(
     emails: list[str],
     phones: list[str],
@@ -340,7 +364,8 @@ def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool)
     """Extract contact information from the page (and subpages if smart search)."""
     if smart_contact_search:
         # Use intelligent contact search
-        all_contacts = search_contact_info(url, max_subpages=3)
+        # Reuse the page read_page already fetched instead of loading it again
+        all_contacts = search_contact_info(url, max_subpages=3, main_html=page_html)
         return _build_contact_block(
             all_contacts["emails"],
             all_contacts["phones"],
@@ -349,7 +374,7 @@ def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool)
         )
 
     # Simple contact extraction
-    contact_info = extract_contact_info(page_html)
+    contact_info = get_text_cleaner().extract_contact_info(page_html)
     return _build_contact_block(
         contact_info["emails"],
         contact_info["phones"],
@@ -421,20 +446,25 @@ def read_page(
             return None
 
         # Extract text
-        text = clean_html(response.text, max_length=max_length)
+        text = get_text_cleaner().clean_html(response.text, max_length=max_length)
 
         # Sanitize content to prevent prompt injection attacks
         text = sanitize_crawled_content_for_llm(text, max_length=max_length)
 
+        # Relative links resolve against the page's final URL: after a
+        # redirect (http://x.de -> https://www.x.de/de/) the requested URL
+        # gives wrong links, and the same-domain filter then drops them all.
+        base_url = _final_url(response, url)
+
         # Extract contact information
         if include_contact_info:
-            contact_block = _extract_contact_block(url, response.text, smart_contact_search)
+            contact_block = _extract_contact_block(base_url, response.text, smart_contact_search)
             if contact_block:
                 text += "\n" + sanitize_crawled_content_for_llm(contact_block, max_length=max_length)
 
         # Extract links if requested
         if include_links:
-            for link_block in _build_link_blocks(response.text, url):
+            for link_block in _build_link_blocks(response.text, base_url):
                 text += "\n" + sanitize_crawled_content_for_llm(link_block, max_length=max_length)
 
         logger.info(f"Extracted {len(text)} characters from page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
@@ -452,10 +482,9 @@ def extract_main_content(html: str) -> str | None:
     """
     Extract main content from HTML, trying to identify the main article.
 
-    SECURITY: Uses html5lib parser which is safe against XXE attacks.
-    - html5lib is a pure-Python parser that doesn't use XML parsers
-    - Immune to XXE (XML External Entity) attacks
-    - Safe for untrusted HTML content
+    SECURITY: Uses the stdlib html.parser (see utils.patterns.HTML_PARSER):
+    pure Python, no XML parser (immune to XXE) and linear-time on hostile
+    markup.
 
     Args:
         html: Raw HTML content
@@ -463,8 +492,8 @@ def extract_main_content(html: str) -> str | None:
     Returns:
         Main content text or None
     """
-    # SECURITY: html5lib parser prevents XXE attacks
-    soup = BeautifulSoup(html, "html5lib")
+    # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+    soup = BeautifulSoup(html, HTML_PARSER)
 
     # Try to find main content containers
     main_selectors = [
@@ -480,10 +509,10 @@ def extract_main_content(html: str) -> str | None:
     for selector in main_selectors:
         main_content = soup.select_one(selector)
         if main_content:
-            return clean_html(str(main_content))
+            return get_text_cleaner().clean_html(str(main_content))
 
     # Fallback to all content
-    return clean_html(html)
+    return get_text_cleaner().clean_html(html)
 
 
 def extract_metadata(url: str) -> dict:
@@ -501,8 +530,8 @@ def extract_metadata(url: str) -> dict:
         if response is None:
             return {"url": url, "title": "", "description": "", "keywords": []}
 
-        # SECURITY: html5lib parser prevents XXE attacks
-        soup = BeautifulSoup(response.text, "html5lib")
+        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+        soup = BeautifulSoup(response.text, HTML_PARSER)
 
         metadata = {
             "url": url,

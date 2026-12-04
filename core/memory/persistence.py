@@ -8,6 +8,7 @@ import os
 from datetime import datetime
 
 from utils.logger import Logger
+from utils.private_files import private_file_writer
 
 from .constants import CATEGORIES
 
@@ -87,10 +88,8 @@ class PersistenceMixin:
 
             # Write to a temp file and rename: a crash mid-write cannot
             # truncate/corrupt the existing memory file.
-            tmp_file = f"{self.memory_file}.tmp"
-            with open(tmp_file, 'w', encoding='utf-8') as f:
+            with private_file_writer(self.memory_file) as f:
                 json.dump(self.data, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_file, self.memory_file)
             logger.debug(f"Saved memory to {self.memory_file}")
         except Exception as e:
             logger.error(f"Error saving memory: {e}")

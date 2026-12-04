@@ -4,11 +4,13 @@ import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 import aiohttp
 
 from utils import tor_mode
+from utils.validators import validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
 
@@ -55,7 +57,8 @@ class AsyncFetcher:
             timeout=int(self.timeout.total),
             headers=self.headers,
             max_size_mb=self.max_size_mb,
-            allow_redirects=self.allow_redirects
+            allow_redirects=self.allow_redirects if self.use_safe_fetcher else False,
+            allow_client_errors=not self.use_safe_fetcher,
         )
 
         if response is None:
@@ -88,14 +91,46 @@ class AsyncFetcher:
             try:
                 logger.debug(f"Fetching: {url}")
 
-                if self.use_safe_fetcher:
+                if self.use_safe_fetcher or tor_mode.is_tor_enabled():
                     return await asyncio.to_thread(self._safe_fetch_sync, url)
 
                 if session is None:
                     raise ValueError("Session is required when use_safe_fetcher is False")
 
-                async with session.get(url, timeout=self.timeout, allow_redirects=False) as response:
-                    content = await response.text()
+                # Validate the final prepared request, after session middleware.
+                # Preserve the logical URL for cookies, Host and TLS while the
+                # connector dials only the address approved by validation.
+                async def pin_destination(request, handler):
+                    target = request.url
+                    safe, error, address = await asyncio.to_thread(
+                        validate_url_ssrf_safe_pinned, str(target), check_dns_rebinding=True
+                    )
+                    if not safe:
+                        raise ValueError(f"SSRF protection: {error}")
+                    if address is None:
+                        raise ValueError("Missing validated destination address")
+                    request.server_hostname = target.raw_host
+                    request.url = target.with_host(address)
+                    return await handler(request)
+
+                middlewares = (*session._middlewares, pin_destination)
+                async with session.get(
+                    url, timeout=self.timeout, allow_redirects=False, middlewares=middlewares
+                ) as response:
+                    max_size_bytes = self.max_size_mb * 1024 * 1024
+                    content_length = response.headers.get("Content-Length")
+                    # A malformed header is ignored: the streamed size check
+                    # below still enforces the limit.
+                    if content_length and content_length.strip().isdigit() \
+                            and int(content_length) > max_size_bytes:
+                        raise ValueError("Response exceeds configured size limit")
+
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(8192):
+                        body.extend(chunk)
+                        if len(body) > max_size_bytes:
+                            raise ValueError("Response exceeds configured size limit")
+                    content = bytes(body).decode(response.charset or "utf-8", errors="replace")
 
                     return {
                         "url": url,
@@ -131,12 +166,12 @@ class AsyncFetcher:
         logger.info(f"Async fetching {len(urls)} URLs")
         start_time = time.time()
 
-        if self.use_safe_fetcher:
+        if self.use_safe_fetcher or tor_mode.is_tor_enabled():
             tasks = [self.fetch_one(None, url) for url in urls]
             results = await asyncio.gather(*tasks)
         else:
             async with aiohttp.ClientSession(
-                connector=tor_mode.aiohttp_connector(), headers=self.headers
+                headers=self.headers
             ) as session:
                 tasks = [self.fetch_one(session, url) for url in urls]
                 results = await asyncio.gather(*tasks)
@@ -196,15 +231,10 @@ class AsyncSearchAggregator:
         """
         async with self._semaphore:
             try:
-                logger.debug(f"Searching {source_name}: {query}")
+                logger.debug("Searching %s", source_name)
 
                 # Run blocking search function in executor
-                loop = asyncio.get_running_loop()
-                result = await loop.run_in_executor(
-                    None,
-                    search_func,
-                    query
-                )
+                result = await asyncio.to_thread(search_func, query)
 
                 return {
                     "source": source_name,
@@ -318,7 +348,7 @@ class AsyncBatchProcessor:
             for i in range(0, total, self.batch_size):
                 batch = items[i:i + self.batch_size]
                 tasks = [
-                    loop.run_in_executor(executor, process_func, item)
+                    loop.run_in_executor(executor, copy_context().run, process_func, item)
                     for item in batch
                 ]
                 all_results.extend(await asyncio.gather(*tasks))
@@ -385,4 +415,4 @@ def run_async(coro):
         return asyncio.run(coro)
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(asyncio.run, coro).result()
+        return executor.submit(copy_context().run, asyncio.run, coro).result()

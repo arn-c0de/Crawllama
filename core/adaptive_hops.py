@@ -391,6 +391,11 @@ class AdaptiveHopManager:
         ):
             logger.info("Resource constraints prevent a stronger strategy")
             return False, None
+        # The new strategy was built from an empty query: carry the query facts
+        # over, or a LOW->MID step forgets "local_documents" and the next
+        # escalation sends a document question to the web multi-hop agent.
+        if current_strategy.get("complexity_metadata", {}).get("local_documents"):
+            new_strategy["complexity_metadata"]["local_documents"] = True
         new_strategy["escalation_reason"] = reason
         new_strategy["attempt"] = attempt_count + 1
 

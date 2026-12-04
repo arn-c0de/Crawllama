@@ -6,6 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from utils.private_files import private_file_writer
+
 logger = logging.getLogger("crawllama")
 
 
@@ -28,23 +30,34 @@ class SessionManager:
     cache_namespace: str | None = None
 
     def record_history(self, query: str, response: str, context_limit: int) -> None:
-        self.conversation_history.append({
-            "query": query,
-            "response": response[:context_limit],
-        })
-        if len(self.conversation_history) > self.max_history:
-            self.conversation_history = self.conversation_history[-self.max_history:]
+        if self.max_history > 0:
+            self.conversation_history.append({
+                "query": query,
+                "response": response[:context_limit],
+            })
+            del self.conversation_history[:-self.max_history]
+        else:
+            self.conversation_history.clear()
 
-        # Evict oldest cached pages when cache grows too large
-        if len(self.loaded_pages_cache) > self.MAX_CACHED_PAGES:
-            def cached_at(item: tuple[int, dict[str, Any]]) -> str:
-                return item[1].get("cached_at", "")
+        self._trim_page_cache()
 
-            sorted_items = sorted(self.loaded_pages_cache.items(), key=cached_at)
-            keys_to_remove = [key for key, _ in sorted_items[:-self.MAX_CACHED_PAGES]]
-            for key in keys_to_remove:
+    def _trim_page_cache(self) -> None:
+        limit = max(0, self.MAX_CACHED_PAGES)
+        excess = len(self.loaded_pages_cache) - limit
+        if excess > 0:
+            oldest = sorted(self.loaded_pages_cache, key=lambda n: self.loaded_pages_cache[n].get("cached_at", ""))
+            for key in oldest[:excess]:
                 del self.loaded_pages_cache[key]
-            logger.debug("Evicted %d old pages from cache", len(keys_to_remove))
+
+    def set_search_results(self, results: list[dict[str, Any]], query: str) -> None:
+        """Store a new result list, dropping pages loaded for the previous one.
+
+        ``loaded_pages_cache`` is keyed by result number: kept across searches,
+        "Loaded page [2]" in the follow-up context was page 2 of the OLD list.
+        """
+        self.last_search_results = results
+        self.last_search_query = query
+        self.loaded_pages_cache = {}
 
     def clear_state(self) -> dict[str, int]:
         stats = {
@@ -75,10 +88,8 @@ class SessionManager:
 
             # Write to a temp file and rename: a crash mid-write can no longer
             # truncate/corrupt the existing session file.
-            tmp_file = self.session_file.with_suffix(".json.tmp")
-            with open(tmp_file, "w", encoding="utf-8") as f:
+            with private_file_writer(self.session_file) as f:
                 json.dump(session_data, f, indent=2, ensure_ascii=False)
-            tmp_file.replace(self.session_file)
 
             logger.info(f"Session saved to {self.session_file}")
             return True
@@ -107,29 +118,42 @@ class SessionManager:
             def _as_list(value, cap):
                 return value[:cap] if isinstance(value, list) else []
 
-            self.conversation_history = _as_list(
-                session_data.get("conversation_history"), 200
-            )
-            self.last_search_results = _as_list(
-                session_data.get("last_search_results"), 50
-            )
+            # Keep the NEWEST entries (record_history keeps the tail too) and
+            # only well-formed ones: context building indexes entry['query'].
+            history = session_data.get("conversation_history")
+            history = [
+                entry for entry in (history if isinstance(history, list) else [])
+                if isinstance(entry, dict)
+                and isinstance(entry.get("query"), str)
+                and isinstance(entry.get("response"), str)
+            ]
+            self.conversation_history = history[-self.max_history:] if self.max_history > 0 else []
+            # Match pages to their original result before compacting invalid rows.
+            results = _as_list(session_data.get("last_search_results"), 50)
+            pages = session_data.get("loaded_pages_cache")
+            self.last_search_results = []
+            self.loaded_pages_cache = {}
+            for number, result in enumerate(results, start=1):
+                if not isinstance(result, dict) or any(
+                    field in result and not isinstance(result[field], str)
+                    for field in ("title", "url", "snippet")
+                ):
+                    continue
+                self.last_search_results.append(result)
+                page = pages.get(str(number)) if isinstance(pages, dict) else None
+                if isinstance(page, dict) and all(
+                    isinstance(page.get(field, ""), str)
+                    for field in ("cached_at", "url", "title", "content")
+                ):
+                    self.loaded_pages_cache[len(self.last_search_results)] = page
+            self._trim_page_cache()
             last_query = session_data.get("last_search_query", "")
             self.last_search_query = last_query if isinstance(last_query, str) else ""
-
-            pages_cache = session_data.get("loaded_pages_cache", {})
-            # JSON turns the int result-number keys into strings; restore them so
-            # lookups and sorting keep working after a reload.
-            self.loaded_pages_cache = (
-                {int(k): v for k, v in pages_cache.items() if str(k).isdigit()}
-                if isinstance(pages_cache, dict) else {}
-            )
 
             last_content = session_data.get("last_content")
             default_content = {"type": None, "subject": None, "summary": None}
             self.last_content = last_content if isinstance(last_content, dict) else default_content
 
-            timestamp = session_data.get("timestamp", "unknown")
-            logger.info(f"Session loaded from {timestamp}")
             logger.info(
                 "Restored: %s conversation entries, %s search results",
                 len(self.conversation_history),

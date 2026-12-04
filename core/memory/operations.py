@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from utils.logger import Logger
+from utils.patterns import digits_only
 
 from .constants import CATEGORIES, DEFAULT_USER_ID
 
@@ -28,6 +29,8 @@ MAX_CATEGORY_LEN = 64
 
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CTRL_CHARS_ALLOW_WS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Digits with phone separators only ("040 822268", "+49 (40) 82-22-68").
+_PHONE_QUERY_RE = re.compile(r"[\d\s+()/.-]+")
 
 
 def _validate_memory_value(value: str, label: str, max_len: int, allow_newlines: bool = False) -> str:
@@ -50,6 +53,22 @@ def _validate_memory_value(value: str, label: str, max_len: int, allow_newlines:
     if "external_web_content_" in stripped.lower():
         raise ValueError(f"Invalid {label}: contains reserved trust-boundary marker")
     return stripped
+
+
+def _canonical_ip(ip: str) -> str:
+    """Canonical text form of an IP address (raises ValueError if malformed).
+
+    "2001:DB8::1" and "2001:db8:0::1" become one entry, so lookups and
+    forget_ip find what remember_ip stored.
+    """
+    return str(ipaddress.ip_address(ip))
+
+
+def _ip_matches(stored: str, canonical: str) -> bool:
+    try:
+        return _canonical_ip(stored) == canonical
+    except ValueError:
+        return stored == canonical
 
 
 class OperationsMixin:
@@ -184,11 +203,11 @@ class OperationsMixin:
             ValueError: If the value is invalid or a quota is exceeded
         """
         ip = _validate_memory_value(ip, "IP", MAX_IP_LEN)
-        ipaddress.ip_address(ip)  # raises ValueError on a malformed address
+        ip = _canonical_ip(ip)  # raises ValueError on a malformed address
 
-        entry = self._new_entry(ip.strip(), user_id, metadata)
+        entry = self._new_entry(ip, user_id, metadata)
 
-        if not self._store_if_new('ips', entry, user_id):
+        if not self._store_if_new('ips', entry, user_id, lambda item: _ip_matches(item['value'], ip)):
             logger.info(f"IP {ip} already in memory")
             return False
         logger.info(f"Remembered IP: {ip} (user: {user_id})")
@@ -319,7 +338,11 @@ class OperationsMixin:
     def forget_ip(self, ip: str) -> bool:
         """Remove an IP from memory."""
         ip = ip.strip()
-        if not self._remove_matching('ips', lambda i: i['value'] == ip):
+        try:
+            ip = _canonical_ip(ip)
+        except ValueError:
+            pass  # not an address: only an identical stored value can match
+        if not self._remove_matching('ips', lambda item: _ip_matches(item['value'], ip)):
             return False
         logger.info(f"Forgot IP: {ip}")
         return True
@@ -445,12 +468,28 @@ class OperationsMixin:
             if query in email['value'].lower():
                 results['emails'].append(email)
 
+        # Phones are stored normalized ("+49408222680"): also compare digits, with
+        # the national trunk "0" dropped, so "040 822268" finds the number.
+        # Only for a phone-shaped query: a year ("2024") or the digits in
+        # "user123@x.de" are not a phone number.
+        query_digits = digits_only(query).lstrip('0')
+        phone_shaped = bool(_PHONE_QUERY_RE.fullmatch(query.strip())) and len(query_digits) >= 5
         for phone in self.data.get('phones', []):
-            if query in phone['value']:
+            if (
+                query in phone['value']
+                or query in str(phone.get('original', '')).lower()
+                or (phone_shaped and query_digits in digits_only(phone['value']))
+            ):
                 results['phones'].append(phone)
 
+        # IPs are stored canonical ("2001:db8::1"): compare the query in the
+        # same form, so "2001:DB8:0:0::1" or upper-case hex still finds it.
+        try:
+            ip_query = _canonical_ip(query.strip())
+        except ValueError:
+            ip_query = None
         for ip in self.data.get('ips', []):
-            if query in ip['value']:
+            if query in ip['value'].lower() or (ip_query and _ip_matches(ip['value'], ip_query)):
                 results['ips'].append(ip)
 
         for username in self.data.get('usernames', []):

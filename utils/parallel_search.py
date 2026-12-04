@@ -2,7 +2,7 @@
 import logging
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any
 
@@ -138,7 +138,8 @@ class ParallelSearchManager:
                         results[aspect] = None
         finally:
             executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
-        return results, errors
+        # Requested aspect order, not completion order (stable combined text)
+        return {aspect: results.get(aspect) for aspect in aspect_queries}, errors
 
     def _combine_results(
         self,
@@ -290,26 +291,29 @@ def parallel_map(
         func: Function to apply to each item
         items: Items to process
         max_workers: Maximum parallel workers
-        timeout: Optional timeout per item
+        timeout: Optional timeout for the whole batch
 
     Returns:
         List of results
     """
-    results = []
+    if not timeout:  # None or 0: no timeout, as before
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            return list(executor.map(func, items))
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        if timeout:
-            futures = [executor.submit(func, item) for item in items]
-            for future in as_completed(futures, timeout=timeout):
-                try:
-                    results.append(future.result(timeout=timeout))
-                except Exception as e:
-                    logger.error(f"Parallel map error: {e}")
-                    results.append(None)
-        else:
-            results = list(executor.map(func, items))
-
-    return results
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = [executor.submit(func, item) for item in items]
+        done, _ = wait(futures, timeout=timeout)
+        results = []
+        for future in futures:
+            try:
+                results.append(future.result() if future in done else None)
+            except Exception as e:
+                logger.error(f"Parallel map error: {e}")
+                results.append(None)
+        return results
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def compare_entities_parallel(

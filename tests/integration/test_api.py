@@ -118,8 +118,7 @@ def test_client():
                 return await client.request(method, url, **kwargs)
         return asyncio.run(_do())
 
-    with patch("api.routers.query.MultiHopReasoningAgent", return_value=mock_multihop):
-        yield _request
+    return _request
 
 
 class TestBasicEndpoints:

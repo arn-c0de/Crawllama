@@ -1,14 +1,16 @@
 """Cache manager for web content and search results."""
+import asyncio
 import hashlib
 import json
 import logging
-import uuid
+import os
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from core import telemetry
+from utils.private_files import private_file_writer
 
 logger = logging.getLogger("crawllama")
 
@@ -75,13 +77,13 @@ class CacheManager:
             Cached content or None if expired/not found
         """
         key_hash = self._get_key(key)
-        found, content = self._mem_lookup(key_hash, key)
+        found, content = self._mem_lookup(key_hash)
         if found:
             return content
 
         cache_file = self.cache_dir / f"{key_hash}.json"
         if not cache_file.exists():
-            logger.debug(f"Cache miss: {key}")
+            logger.debug("Cache miss")
             telemetry.emit("cache.lookup", **{"outcome": "miss", "tier": "disk", "arena.key_digest": key_hash[:12]})
             return None
 
@@ -90,9 +92,9 @@ class CacheManager:
         except OSError as e:
             logger.error(f"Cache read error: {e}")
             return None
-        return self._decode_entry(raw, cache_file, key, key_hash)
+        return self._decode_entry(raw, cache_file, key_hash)
 
-    def _mem_lookup(self, key_hash: str, key: str) -> tuple[bool, Any]:
+    def _mem_lookup(self, key_hash: str) -> tuple[bool, Any]:
         """Return (found, content) from the in-memory LRU, dropping expired entries."""
         entry = self._mem_cache.get(key_hash)
         if entry is None:
@@ -102,11 +104,12 @@ class CacheManager:
             self._mem_cache.pop(key_hash, None)
             return False, None
         self._mem_cache.move_to_end(key_hash)
-        logger.debug(f"Cache hit (memory): {key}")
+        self._touch(key_hash)
+        logger.debug("Cache hit (memory)")
         telemetry.emit("cache.lookup", **{"outcome": "hit", "tier": "memory", "arena.key_digest": key_hash[:12]})
         return True, content
 
-    def _decode_entry(self, raw: str, cache_file: Path, key: str, key_hash: str) -> Any:
+    def _decode_entry(self, raw: str, cache_file: Path, key_hash: str) -> Any:
         """Decode a disk entry: TTL check, LRU promotion, corrupt-file cleanup."""
         try:
             data = json.loads(raw)
@@ -119,15 +122,28 @@ class CacheManager:
             return None
 
         if datetime.now() - cached_time > self.ttl:
-            logger.debug(f"Cache expired: {key}")
+            logger.debug("Cache expired")
             cache_file.unlink(missing_ok=True)  # Delete expired cache
             telemetry.emit("cache.lookup", **{"outcome": "expired", "tier": "disk", "arena.key_digest": key_hash[:12]})
             return None
 
         self._mem_cache_put(key_hash, cached_time, content)
-        logger.debug(f"Cache hit (disk): {key}")
+        self._touch(key_hash)
+        logger.debug("Cache hit (disk)")
         telemetry.emit("cache.lookup", **{"outcome": "hit", "tier": "disk", "arena.key_digest": key_hash[:12]})
         return content
+
+    def _touch(self, key_hash: str) -> None:
+        """Mark a disk entry as recently used.
+
+        Size eviction drops the oldest mtime first; without this, hits never
+        refreshed it and the "LRU" evicted the most-used entries first (FIFO).
+        The TTL is unaffected: it is read from the stored timestamp.
+        """
+        try:
+            os.utime(self.cache_dir / f"{key_hash}.json")
+        except OSError:
+            pass
 
     @staticmethod
     def _serialize_entry(key: str, content: Any, now: datetime) -> str:
@@ -135,9 +151,9 @@ class CacheManager:
         return json.dumps({"timestamp": now.isoformat(), "key": key, "content": content}, ensure_ascii=False, indent=2)
 
     @staticmethod
-    def _tmp_path(cache_file: Path) -> Path:
-        """Unique temp file next to the entry, so concurrent writers never collide."""
-        return cache_file.with_name(f"{cache_file.stem}.{uuid.uuid4().hex}.tmp")
+    def _write_payload(cache_file: Path, payload: str) -> None:
+        with private_file_writer(cache_file) as stream:
+            stream.write(payload)
 
     def _mem_cache_put(self, key_hash: str, timestamp: datetime, content: Any):
         """Add entry to in-memory LRU, evicting oldest if at capacity."""
@@ -162,15 +178,13 @@ class CacheManager:
             payload = self._serialize_entry(key, content, now)
             # Atomic write (tmp + rename): a crash mid-write cannot leave a
             # truncated cache entry behind.
-            tmp_file = self._tmp_path(cache_file)
-            tmp_file.write_text(payload, encoding="utf-8")
-            tmp_file.replace(cache_file)
+            self._write_payload(cache_file, payload)
         except (TypeError, ValueError, OSError) as e:
             logger.error(f"Cache write error: {e}")
             return
 
         self._mem_cache_put(key_hash, now, content)
-        logger.debug(f"Cached: {key}")
+        logger.debug("Cached")
         self._enforce_cache_limit()
 
     def _enforce_cache_limit(self) -> None:
@@ -230,7 +244,7 @@ class CacheManager:
         """
         count = 0
         for cache_file in self.cache_dir.glob("*.json"):
-            cache_file.unlink()
+            cache_file.unlink(missing_ok=True)
             count += 1
 
         self._mem_cache.clear()
@@ -252,12 +266,14 @@ class CacheManager:
 
                 cached_time = datetime.fromisoformat(data["timestamp"])
                 if datetime.now() - cached_time > self.ttl:
-                    cache_file.unlink()
+                    cache_file.unlink(missing_ok=True)
                     count += 1
 
+            except FileNotFoundError:
+                continue  # removed concurrently (eviction, clear): not an error
             except Exception as e:
                 logger.error(f"Error checking cache file {cache_file}: {e}")
-                cache_file.unlink()
+                cache_file.unlink(missing_ok=True)
                 count += 1
 
         logger.info(f"Expired cache cleared: {count} files deleted")
@@ -270,11 +286,16 @@ class CacheManager:
         Returns:
             Dictionary with cache stats
         """
-        files = list(self.cache_dir.glob("*.json"))
-        total_size = sum(f.stat().st_size for f in files)
+        sizes = []
+        for f in self.cache_dir.glob("*.json"):
+            try:
+                sizes.append(f.stat().st_size)
+            except FileNotFoundError:
+                continue  # removed between glob() and stat()
+        total_size = sum(sizes)
 
         return {
-            "total_files": len(files),
+            "total_files": len(sizes),
             "total_size_bytes": total_size,
             "total_size_mb": round(total_size / (1024 * 1024), 2),
             "memory_entries": len(self._mem_cache),
@@ -284,53 +305,39 @@ class CacheManager:
 
     async def async_get(self, key: str) -> dict[str, Any] | None:
         """
-        Async version of get(). Uses aiofiles for non-blocking I/O.
+        Async version of get(), with the disk read offloaded to a thread.
 
         Checks in-memory LRU first, then falls back to disk.
         """
         key_hash = self._get_key(key)
-        found, content = self._mem_lookup(key_hash, key)
+        found, content = self._mem_lookup(key_hash)
         if found:
             return content
 
-        try:
-            import aiofiles
-        except ImportError:
-            logger.error("aiofiles not installed. Async cache unavailable.")
-            return None
         cache_file = self.cache_dir / f"{key_hash}.json"
         if not cache_file.exists():
-            logger.debug(f"Cache miss: {key}")
+            logger.debug("Cache miss")
             return None
         try:
-            async with aiofiles.open(cache_file, encoding="utf-8") as f:
-                raw = await f.read()
+            raw = await asyncio.to_thread(cache_file.read_text, encoding="utf-8")
         except OSError as e:
             logger.error(f"Cache read error: {e}")
             return None
-        return self._decode_entry(raw, cache_file, key, key_hash)
+        return self._decode_entry(raw, cache_file, key_hash)
 
     async def async_set(self, key: str, content: Any) -> None:
         """
-        Async version of set(). Uses aiofiles for non-blocking I/O.
+        Async version of set() with the disk write offloaded to a thread.
 
         Writes atomically like set(), so a concurrent reader never sees a
         half-written entry (which it would delete as corrupt).
         """
-        try:
-            import aiofiles
-        except ImportError:
-            logger.error("aiofiles not installed. Async cache unavailable.")
-            return
         key_hash = self._get_key(key)
         cache_file = self.cache_dir / f"{key_hash}.json"
         now = datetime.now()
         try:
             payload = self._serialize_entry(key, content, now)
-            tmp_file = self._tmp_path(cache_file)
-            async with aiofiles.open(tmp_file, "w", encoding="utf-8") as f:
-                await f.write(payload)
-            tmp_file.replace(cache_file)
+            await asyncio.to_thread(self._write_payload, cache_file, payload)
         except (TypeError, ValueError, OSError) as e:
             logger.error(f"Cache write error: {e}")
             return
