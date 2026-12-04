@@ -15,30 +15,27 @@ class InputValidator:
     """Input validation helper for settings."""
 
     @staticmethod
-    def validate_float(value: str, min_val: float | None = None, max_val: float | None = None) -> float | None:
-        """Validate and convert string to float within bounds."""
+    def _validate_number(value: str, cast, min_val, max_val):
+        """Convert *value* with *cast*; None if invalid or outside the bounds."""
         try:
-            float_val = float(value)
-            if min_val is not None and float_val < min_val:
-                return None
-            if max_val is not None and float_val > max_val:
-                return None
-            return float_val
+            number = cast(value)
         except ValueError:
             return None
+        if min_val is not None and number < min_val:
+            return None
+        if max_val is not None and number > max_val:
+            return None
+        return number
+
+    @staticmethod
+    def validate_float(value: str, min_val: float | None = None, max_val: float | None = None) -> float | None:
+        """Validate and convert string to float within bounds."""
+        return InputValidator._validate_number(value, float, min_val, max_val)
 
     @staticmethod
     def validate_int(value: str, min_val: int | None = None, max_val: int | None = None) -> int | None:
         """Validate and convert string to int within bounds."""
-        try:
-            int_val = int(value)
-            if min_val is not None and int_val < min_val:
-                return None
-            if max_val is not None and int_val > max_val:
-                return None
-            return int_val
-        except ValueError:
-            return None
+        return InputValidator._validate_number(value, int, min_val, max_val)
 
     @staticmethod
     def validate_url(value: str) -> bool:

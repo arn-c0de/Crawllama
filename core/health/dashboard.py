@@ -405,47 +405,38 @@ class HealthDashboard:
 
     def _export_json(self):
         """Export results as JSON."""
-        if not self.parser.results:
-            messagebox.showwarning("Warning", "No results to export!")
-            return
-
-        filepath = filedialog.asksaveasfilename(
-            defaultextension=".json",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            initialfile="test_results.json"
+        self._export_to_file(
+            "JSON", ".json", "test_results.json", "Results",
+            lambda: json.dumps(self.parser.export_json(), indent=2),
         )
-
-        if filepath:
-            try:
-                data = self.parser.export_json()
-                with open(filepath, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, indent=2)
-
-                messagebox.showinfo("Success", f"Results exported to:\n{filepath}")
-            except Exception as e:
-                messagebox.showerror("Error", f"Export failed:\n{e}")
 
     def _export_html(self):
         """Export results as HTML."""
+        self._export_to_file(
+            "HTML", ".html", "test_report.html", "Report", self.parser.export_html
+        )
+
+    def _export_to_file(self, label: str, ext: str, initialfile: str, what: str, render) -> None:
+        """Ask for a target file and write ``render()`` to it, reporting the outcome."""
         if not self.parser.results:
             messagebox.showwarning("Warning", "No results to export!")
             return
 
         filepath = filedialog.asksaveasfilename(
-            defaultextension=".html",
-            filetypes=[("HTML files", "*.html"), ("All files", "*.*")],
-            initialfile="test_report.html"
+            defaultextension=ext,
+            filetypes=[(f"{label} files", f"*{ext}"), ("All files", "*.*")],
+            initialfile=initialfile
         )
+        if not filepath:
+            return
 
-        if filepath:
-            try:
-                html = self.parser.export_html()
-                with open(filepath, 'w', encoding='utf-8') as f:
-                    f.write(html)
-
-                messagebox.showinfo("Success", f"Report exported to:\n{filepath}")
-            except Exception as e:
-                messagebox.showerror("Error", f"Export failed:\n{e}")
+        try:
+            content = render()
+            with open(filepath, 'w', encoding='utf-8') as f:
+                f.write(content)
+            messagebox.showinfo("Success", f"{what} exported to:\n{filepath}")
+        except Exception as e:
+            messagebox.showerror("Error", f"Export failed:\n{e}")
 
     def _update_buttons(self):
         """Update button states based on running status."""

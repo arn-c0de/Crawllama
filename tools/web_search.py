@@ -340,6 +340,47 @@ def format_search_results(results: list[dict[str, str]]) -> str:
     return "\n".join(formatted)
 
 
+def _require_api_key(provider: str, api_key: str | None, env_var: str) -> str:
+    """Return the explicit or environment API key; raise if neither is set."""
+    api_key = api_key or os.getenv(env_var)
+    if not api_key:
+        logger.warning(f"{provider} API key not configured")
+        raise ValueError(f"{provider} API key not configured")
+    return api_key
+
+
+def _start_api_search(provider: str, query: str, ranking_profile: str) -> str:
+    """Log the search and return the ranking profile resolved for *query*."""
+    logger.info(f"{provider} search: '{query}'")
+    effective_profile = resolve_ranking_profile(query, ranking_profile)
+    logger.info("%s ranking profile resolved | profile=%s", provider, effective_profile)
+    return effective_profile
+
+
+def _finish_api_search(
+    provider: str,
+    query: str,
+    items: list[dict],
+    url_key: str,
+    snippet_key: str,
+    effective_profile: str,
+) -> list[dict[str, str]]:
+    """Turn raw API hits into sanitized, filtered and reranked results."""
+    results = [
+        _safe_search_result(
+            title=item.get("title", ""),
+            url=item.get(url_key, ""),
+            snippet=item.get(snippet_key, ""),
+        )
+        for item in items
+    ]
+    reranked_results = rerank_results(
+        query, _filter_safe_results(results), ranking_profile=effective_profile
+    )
+    logger.info(f"{provider} search found {len(reranked_results)} results")
+    return reranked_results
+
+
 def brave_search(
     query: str,
     max_results: int = 3,
@@ -359,14 +400,8 @@ def brave_search(
     """
     import requests
 
-    api_key = api_key or os.getenv("BRAVE_API_KEY")
-    if not api_key:
-        logger.warning("Brave API key not configured")
-        raise ValueError("Brave API key not configured")
-
-    logger.info(f"Brave search: '{query}'")
-    effective_profile = resolve_ranking_profile(query, ranking_profile)
-    logger.info("Brave ranking profile resolved | profile=%s", effective_profile)
+    api_key = _require_api_key("Brave", api_key, "BRAVE_API_KEY")
+    effective_profile = _start_api_search("Brave", query, ranking_profile)
 
     try:
         headers = {
@@ -387,21 +422,10 @@ def brave_search(
         )
         response.raise_for_status()
 
-        data = response.json()
-        results = []
-
-        for item in data.get("web", {}).get("results", [])[:max_results]:
-            results.append(_safe_search_result(
-                title=item.get("title", ""),
-                url=item.get("url", ""),
-                snippet=item.get("description", ""),
-            ))
-
-        safe_results = _filter_safe_results(results)
-
-        reranked_results = rerank_results(query, safe_results, ranking_profile=effective_profile)
-        logger.info(f"Brave search found {len(reranked_results)} results")
-        return reranked_results
+        items = response.json().get("web", {}).get("results", [])
+        return _finish_api_search(
+            "Brave", query, items[:max_results], "url", "description", effective_profile
+        )
 
     except Exception as e:
         logger.error(f"Brave search failed: {e}")
@@ -427,14 +451,8 @@ def serper_search(
     """
     import requests
 
-    api_key = api_key or os.getenv("SERPER_API_KEY")
-    if not api_key:
-        logger.warning("Serper API key not configured")
-        raise ValueError("Serper API key not configured")
-
-    logger.info(f"Serper search: '{query}'")
-    effective_profile = resolve_ranking_profile(query, ranking_profile)
-    logger.info("Serper ranking profile resolved | profile=%s", effective_profile)
+    api_key = _require_api_key("Serper", api_key, "SERPER_API_KEY")
+    effective_profile = _start_api_search("Serper", query, ranking_profile)
 
     try:
         headers = {
@@ -455,21 +473,10 @@ def serper_search(
         )
         response.raise_for_status()
 
-        data = response.json()
-        results = []
-
-        for item in data.get("organic", [])[:max_results]:
-            results.append(_safe_search_result(
-                title=item.get("title", ""),
-                url=item.get("link", ""),
-                snippet=item.get("snippet", ""),
-            ))
-
-        safe_results = _filter_safe_results(results)
-
-        reranked_results = rerank_results(query, safe_results, ranking_profile=effective_profile)
-        logger.info(f"Serper search found {len(reranked_results)} results")
-        return reranked_results
+        items = response.json().get("organic", [])
+        return _finish_api_search(
+            "Serper", query, items[:max_results], "link", "snippet", effective_profile
+        )
 
     except Exception as e:
         logger.error(f"Serper search failed: {e}")

@@ -195,15 +195,9 @@ class MemoryIntelFlow:
 
     def _format_memory_emails(self, memory, summary: dict[str, Any]) -> list[str]:
         """Format the email section including breach status (max 10 entries)."""
-        if summary['emails'] == 0:
-            return []
-
-        lines = [f"\n📧 Email addresses ({summary['emails']}):"]
-        for item in memory.data.get('emails', [])[:10]:  # Max 10
-            lines.append(self._format_email_entry(item))
-        if summary['emails'] > 10:
-            lines.append(f"  ... and {summary['emails'] - 10} more")
-        return lines
+        return self._format_memory_category(
+            memory, summary, 'emails', "📧 Email addresses", format_item=self._format_email_entry
+        )
 
     @staticmethod
     def _format_email_entry(item: dict[str, Any]) -> str:
@@ -238,15 +232,20 @@ class MemoryIntelFlow:
         key: str,
         header: str,
         max_items: int = 10,
+        format_item=None,
     ) -> list[str]:
-        """Format a simple value-list memory category (phones, ips, ...)."""
+        """Format one memory category: header, up to *max_items* entries, overflow line.
+
+        Entries are rendered by ``format_item(entry)``; the default shows the
+        plain stored value (phones, ips, ...).
+        """
         count = summary[key]
         if count == 0:
             return []
 
         lines = [f"\n{header} ({count}):"]
         for item in memory.data.get(key, [])[:max_items]:
-            lines.append(f"  • {item['value']}")
+            lines.append(format_item(item) if format_item else f"  • {item['value']}")
         if count > max_items:
             lines.append(f"  ... and {count - max_items} more")
         return lines
@@ -254,12 +253,7 @@ class MemoryIntelFlow:
     @staticmethod
     def _format_memory_notes(memory, summary: dict[str, Any]) -> list[str]:
         """Format the notes section (max 5 entries, truncated content)."""
-        if summary['notes'] == 0:
-            return []
-
-        lines = [f"\n📝 Notes ({summary['notes']}):"]
-        for item in memory.data.get('notes', [])[:5]:
-            lines.append(f"  • {item.get('text', '')[:100]}...")
-        if summary['notes'] > 5:
-            lines.append(f"  ... and {summary['notes'] - 5} more")
-        return lines
+        return MemoryIntelFlow._format_memory_category(
+            memory, summary, 'notes', "📝 Notes", max_items=5,
+            format_item=lambda item: f"  • {item.get('text', '')[:100]}...",
+        )

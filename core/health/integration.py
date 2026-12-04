@@ -8,6 +8,7 @@ import functools
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 # Global tracker instances (lazy initialized)
 _performance_tracker = None
@@ -46,6 +47,25 @@ def get_system_monitor():
     return _system_monitor
 
 
+@contextmanager
+def _track_operation(op_name: str):
+    """Record duration and success of the wrapped block in the performance tracker."""
+    tracker = get_performance_tracker()
+    start_time = time.time()
+    success = True
+    try:
+        yield
+    except Exception:
+        success = False
+        raise
+    finally:
+        tracker.record(
+            operation=op_name,
+            duration_ms=(time.time() - start_time) * 1000,
+            success=success
+        )
+
+
 def monitored(operation_name: str | None = None):
     """Decorator to automatically track function performance.
     
@@ -62,23 +82,8 @@ def monitored(operation_name: str | None = None):
         
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            tracker = get_performance_tracker()
-            start_time = time.time()
-            success = True
-            
-            try:
-                result = func(*args, **kwargs)
-                return result
-            except Exception:
-                success = False
-                raise
-            finally:
-                duration_ms = (time.time() - start_time) * 1000
-                tracker.record(
-                    operation=op_name,
-                    duration_ms=duration_ms,
-                    success=success
-                )
+            with _track_operation(op_name):
+                return func(*args, **kwargs)
         
         return wrapper
     return decorator
@@ -100,23 +105,8 @@ def monitored_async(operation_name: str | None = None):
         
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            tracker = get_performance_tracker()
-            start_time = time.time()
-            success = True
-            
-            try:
-                result = await func(*args, **kwargs)
-                return result
-            except Exception:
-                success = False
-                raise
-            finally:
-                duration_ms = (time.time() - start_time) * 1000
-                tracker.record(
-                    operation=op_name,
-                    duration_ms=duration_ms,
-                    success=success
-                )
+            with _track_operation(op_name):
+                return await func(*args, **kwargs)
         
         return wrapper
     return decorator
