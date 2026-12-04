@@ -44,7 +44,7 @@ class QueryEnhancer:
             >>> len(variations) > 0
             True
         """
-        logger.info("Generating query variations for: %s", query)  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.info("Generating query variations")
 
         prompt = f"""Generate {max_variations} alternative search queries for the OSINT investigation of:
 "{query}"
@@ -107,7 +107,7 @@ Now for: "{query}"
             >>> 'site' in ops
             True
         """
-        logger.info(f"Suggesting operators for: {query}")
+        logger.info("Suggesting search operators")
 
         prompt = f"""Analyze this OSINT search query: "{query}"
 
@@ -173,7 +173,7 @@ Now for: "{query}"
             >>> len(expanded) > len("John Doe")
             True
         """
-        logger.info(f"Expanding context for: {query} (type: {entity_type})")
+        logger.info("Expanding search context")
 
         if entity_type == "person":
             context_prompt = """This person should be investigated. What additional information would be helpful?
@@ -220,7 +220,7 @@ Respond with ONE expanded search query (max 15 words):"""
                 system_prompt="You expand search queries with relevant context keywords."
             ).strip().strip('"')
 
-            logger.info(f"Expanded query: '{query}' -> '{expanded}'")
+            logger.info("Expanded search query")
             return expanded
 
         except Exception as e:
@@ -312,7 +312,7 @@ Respond ONLY with the type (one word):"""
         if not entity_type:
             entity_type = self.identify_entity_type(query)
 
-        logger.info(f"Suggesting sources for {entity_type}: {query}")
+        logger.info("Suggesting sources")
 
         prompt = f"""For this OSINT investigation:
 Query: "{query}"

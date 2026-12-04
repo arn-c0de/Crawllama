@@ -18,7 +18,7 @@ class PasteBreachSource(BreachSource):
     _cache_ttl = 3600
 
     def is_configured(self) -> bool:
-        return True
+        return False  # No paste provider is implemented yet.
 
     def _query(self, email: str) -> list[BreachResult]:
         now = time.time()

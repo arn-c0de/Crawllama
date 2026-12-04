@@ -13,7 +13,9 @@ from utils.tor_mode import is_tor_enabled
 __all__ = [
     "DEFAULT_BROWSER_HEADERS",
     "DEFAULT_USER_AGENTS",
+    "ip_api_geo",
     "reverse_dns",
+    "tor_blocks_local_lookup",
     "run_async",
     "weighted_confidence",
 ]
@@ -37,14 +39,52 @@ DEFAULT_BROWSER_HEADERS = {
 }
 
 
+# Our geolocation keys -> ip-api.com response fields (shared by domain_intel
+# and ip_intel, which both query http://ip-api.com/json/<ip>).
+_IP_API_GEO_FIELDS = {
+    'country': 'country',
+    'country_code': 'countryCode',
+    'region': 'regionName',
+    'city': 'city',
+    'latitude': 'lat',
+    'longitude': 'lon',
+    'timezone': 'timezone',
+    'isp': 'isp',
+}
+
+
+def ip_api_geo(data: dict, *, org_key: str = 'org', as_key: str = 'as') -> dict:
+    """Map an ip-api.com JSON response onto our geolocation keys.
+
+    ``org_key``/``as_key`` name the output keys for the ``org``/``as`` fields,
+    which the callers label differently.
+    """
+    geo = {key: data.get(field) for key, field in _IP_API_GEO_FIELDS.items()}
+    geo[org_key] = data.get('org')
+    geo[as_key] = data.get('as')
+    return geo
+
+
+def tor_blocks_local_lookup(operation: str) -> bool:
+    """Return True (and log) when Tor mode forbids a local DNS/socket operation.
+
+    Local resolver queries and raw sockets bypass the SOCKS proxy and would leak
+    the investigated target. Every such entry point checks this one guard so
+    the leak policy lives in a single place.
+    """
+    if is_tor_enabled():
+        logger.debug("Tor mode active: skipping %s", operation)
+        return True
+    return False
+
+
 def reverse_dns(ip: str) -> tuple[str, list[str]] | None:
     """Reverse-DNS an IP; return (hostname, aliases) or None.
 
     Skipped in Tor mode: the lookup goes to the local resolver directly and
     would leak the investigated IP. Shared by domain_intel and ip_intel.
     """
-    if is_tor_enabled():
-        logger.debug("Tor mode active: skipping local reverse DNS lookup")
+    if tor_blocks_local_lookup("local reverse DNS lookup"):
         return None
     try:
         hostname, aliases, _addresses = socket.gethostbyaddr(ip)

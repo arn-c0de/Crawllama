@@ -14,6 +14,30 @@ from utils.secure_hash import pii_log_id
 logger = logging.getLogger("crawllama")
 
 
+def _query_breach_sources(email: str) -> dict:
+    """BreachManager.query_all() result, or an empty result if no source answered."""
+    try:
+        from core.osint.sources import create_default_manager
+        return create_default_manager().query_all(email)
+    except Exception as e:  # noqa: BLE001 - the checks report their own errors
+        logger.warning(f"Breach source query failed: {e}")
+        return {}
+
+
+def _status_label(info: dict, hit_key: str, hit_label: str) -> str:
+    """Summary label: ``hit_label`` if ``info[hit_key]``, else unknown (no
+    source answered) or clean."""
+    if info.get(hit_key):
+        return hit_label
+    return '❔ UNKNOWN' if info.get('inconclusive') else '✅ CLEAN'
+
+
+def _append_unknown_status(response_parts: list, title: str, source_kind: str) -> None:
+    """Section for a check no source answered: unknown, explicitly not clean."""
+    response_parts.append(f"**❔ {title}:** UNKNOWN")
+    response_parts.append(f"No {source_kind} source could be queried, so this is NOT a clean result.\n")
+
+
 class EmailOSINTMixin:
     def _process_email_intelligence(self, email: str, email_intel) -> list:
         logger.info(f"Processing email intelligence: {pii_log_id(email, 'email')}")
@@ -22,6 +46,7 @@ class EmailOSINTMixin:
         success, email_result = safe_execute(
             email_intel.analyze_email,
             email,
+            include_breaches=False,
             default={'valid': False, 'email': email},
             log_error=True
         )
@@ -52,8 +77,11 @@ class EmailOSINTMixin:
             social_results = run_async(
                 SocialIntelligence().discover_profiles_by_email(email)
             )
-            breach_info = EmailIntelligence().check_data_breaches(email)
-            vuln_info = EmailVulnerabilityIntel().check_vulnerability(email)
+            # Query the breach sources ONCE for both checks: separately they
+            # hit every source twice (LeakCheck's free tier allows 3/day).
+            manager_results = _query_breach_sources(email)
+            breach_info = EmailIntelligence().check_data_breaches(email, manager_results)
+            vuln_info = EmailVulnerabilityIntel().check_vulnerability(email, manager_results)
 
             platform_count = self._append_social_platforms(response_parts, social_results)
             self._append_breach_section(response_parts, breach_info)
@@ -90,8 +118,11 @@ class EmailOSINTMixin:
 
     def _append_breach_section(self, response_parts: list, breach_info: dict) -> None:
         if not breach_info.get('pwned'):
+            if breach_info.get('inconclusive'):
+                _append_unknown_status(response_parts, "Breach Status", "breach")
+                return
             response_parts.append("**✅ Breach Status:** CLEAN")
-            response_parts.append("No known data breaches found in HIBP database.\n")
+            response_parts.append("No known data breaches found in the queried breach sources.\n")
             return
 
         response_parts.append("**⚠️ DATA BREACH ALERT:**\n")
@@ -122,6 +153,9 @@ class EmailOSINTMixin:
 
     def _append_vulnerability_section(self, response_parts: list, vuln_info: dict) -> None:
         if not vuln_info.get('vulnerable'):
+            if vuln_info.get('inconclusive'):
+                _append_unknown_status(response_parts, "Vulnerability Status", "leak")
+                return
             response_parts.append("**✅ Vulnerability Status:** NOT FOUND IN PUBLIC LISTS")
             response_parts.append("No email found in public credential dumps.\n")
             return
@@ -150,15 +184,19 @@ class EmailOSINTMixin:
         response_parts.append("**📊 Summary:**")
         response_parts.append(f"  • Platforms found: {platform_count}")
         response_parts.append(
-            f"  • Breach status: {'⚠️ COMPROMISED' if breach_info.get('pwned') else '✅ CLEAN'}"
+            f"  • Breach status: {_status_label(breach_info, 'pwned', '⚠️ COMPROMISED')}"
         )
         response_parts.append(
-            f"  • Vulnerability status: {'🔓 EXPOSED' if vuln_info.get('vulnerable') else '✅ CLEAN'}"
+            f"  • Vulnerability status: {_status_label(vuln_info, 'vulnerable', '🔓 EXPOSED')}"
         )
 
         if platform_count == 0 and not breach_info.get('pwned') and not vuln_info.get('vulnerable'):
             response_parts.append("\n**Note:** Limited online presence detected.")
-            response_parts.append("This may indicate good privacy practices or a private email.")
+            if breach_info.get('inconclusive') or vuln_info.get('inconclusive'):
+                # Not every check answered: nothing is known about exposure.
+                response_parts.append("Some breach checks did not answer, so exposure is unknown.")
+            else:
+                response_parts.append("This may indicate good privacy practices or a private email.")
 
     def _persist_email_breach_data(self, email: str, breach_info: dict, vuln_info: dict) -> None:
         try:

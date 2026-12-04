@@ -24,7 +24,35 @@ def create_default_manager(config=None) -> BreachManager:
     return manager
 
 
+def any_source_answered(manager_results: dict) -> bool:
+    """True if at least one queried breach source answered (did not fail).
+
+    A "not found" from zero answering sources is unknown, not clean.
+    """
+    queried = manager_results.get("sources_queried", [])
+    failed = manager_results.get("sources_failed", [])
+    return len(failed) < len(queried)
+
+
+class BreachManagerMixin:
+    """Lazily created BreachManager shared by the email intel modules."""
+
+    _breach_manager: BreachManager | None = None
+
+    def _breach_query(self, email: str, manager_results: dict | None = None) -> dict:
+        """``manager_results`` if the caller already has them, else query_all()."""
+        if manager_results is not None:
+            return manager_results
+        if self._breach_manager is None:
+            # Module attribute lookup at call time, so tests can monkeypatch it
+            from core.osint import sources
+            self._breach_manager = sources.create_default_manager()
+        return self._breach_manager.query_all(email)
+
+
 __all__ = [
+    "any_source_answered",
+    "BreachManagerMixin",
     "BreachSource",
     "BreachResult",
     "SourceType",

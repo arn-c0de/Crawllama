@@ -32,13 +32,16 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         parser, email_intel, phone_intel, domain_intel, ip_intel, social_intel, enhancer, compliance = components
         logger.info("OSINT query detected")
 
-        compliance_result = self._check_osint_compliance(compliance, query)
-        if compliance_result:
-            return compliance_result
-
         parsed = self._parse_osint_query(parser, query)
         if isinstance(parsed, str):
             return parsed
+
+        # Checked per lookup type: always "general_osint" meant the email and
+        # phone limits never applied (and their usage stayed at 0). All types
+        # in one call, so a refused type does not use up the others' quota.
+        compliance_result = self._check_osint_compliance(compliance, query, self._osint_query_types(parsed))
+        if compliance_result:
+            return compliance_result
 
         logger.info("Parsed OSINT query")
         response_parts = []
@@ -177,12 +180,25 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
 
         return (parser, email_intel, phone_intel, domain_intel, ip_intel, social_intel, enhancer, compliance)
 
-    def _check_osint_compliance(self, compliance, query: str):
+    @staticmethod
+    def _osint_query_types(parsed) -> list[str]:
+        """Compliance query types (rate-limit buckets) a parsed query uses."""
+        types = []
+        if getattr(parsed, "email", None):
+            types.append("email_search")
+        if getattr(parsed, "phone", None):
+            types.append("phone_search")
+        general_fields = ("domain", "ip", "username", "site", "inurl", "intext", "intitle", "filetype", "forget_type")
+        if not types or any(getattr(parsed, field, None) for field in general_fields):
+            types.append("general_osint")
+        return types
+
+    def _check_osint_compliance(self, compliance, query: str, query_type: str | list[str] = "general_osint"):
         success, (allowed, reason) = safe_execute(
             compliance.check_query,
             query,
             "default",
-            "general_osint",
+            query_type,
             default=(False, "Compliance check failed"),
             log_error=True
         )
@@ -231,9 +247,8 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
                             "category": cat,
                         })
 
-            self.agent.session.last_search_results = all_sources
-            self.agent.session.last_search_query = (
-                f'company:{analysis.get("company_name", "")}'
+            self.agent.session.set_search_results(
+                all_sources, f'company:{analysis.get("company_name", "")}'
             )
             domain = analysis.get("official_domain") or "unknown"
             self.agent.session.last_content = {
@@ -253,12 +268,15 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
 
     def _append_usage_stats(self, compliance) -> list:
         stats = compliance.get_usage_stats("default")
+        remaining = stats['remaining_limits']
+        limits = getattr(compliance, "rate_limits", {})
         parts = [
             "\n\n═══ Usage Stats ═══",
             f"Queries this hour: {stats['total_requests_last_hour']}",
             "Remaining limits:",
-            f"  • Email: {stats['remaining_limits']['email_search']}/50",
-            f"  • Phone: {stats['remaining_limits']['phone_search']}/50",
-            f"  • General: {stats['remaining_limits']['general_osint']}/100"
+            # The configured limits, not the defaults
+            f"  • Email: {remaining['email_search']}/{limits.get('email_search', 50)}",
+            f"  • Phone: {remaining['phone_search']}/{limits.get('phone_search', 50)}",
+            f"  • General: {remaining['general_osint']}/{limits.get('general_osint', 100)}"
         ]
         return parts

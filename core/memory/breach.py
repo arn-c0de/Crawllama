@@ -47,8 +47,25 @@ class BreachIntelMixin:
         if 'breach_data' not in entry['metadata']:
             entry['metadata']['breach_data'] = {}
 
-        # Update breach information
-        entry['metadata']['breach_data']['last_checked'] = datetime.now().isoformat()
+        now = datetime.now().isoformat()
+        entry['metadata']['breach_data']['last_attempted'] = now
+
+        # An inconclusive check (no source answered) says nothing: stored as
+        # "not pwned" it showed SAFE and erased an earlier COMPROMISED result.
+        stored = entry['metadata']['breach_data']
+        if breach_info and breach_info.get('inconclusive') and not breach_info.get('pwned'):
+            if 'hibp' not in stored:
+                stored['hibp'] = {'inconclusive': True}
+            breach_info = None
+        if vuln_info and vuln_info.get('inconclusive') and not vuln_info.get('vulnerable'):
+            if 'vulnerability' not in stored:
+                stored['vulnerability'] = {'inconclusive': True}
+            vuln_info = None
+
+        # "Last checked" dates the stored result: an inconclusive check keeps
+        # the earlier result, so it must not make that result look current.
+        if breach_info or vuln_info:
+            stored['last_checked'] = now
 
         if breach_info:
             entry['metadata']['breach_data']['hibp'] = {
@@ -110,12 +127,12 @@ class BreachIntelMixin:
             }
 
             # HIBP data
-            hibp = breach_data.get('hibp', {})
-            if hibp and hibp.get('pwned'):
+            hibp = breach_data.get('hibp') or {}
+            if hibp.get('pwned'):
                 summary['status'] = 'COMPROMISED'
                 summary['details'].append({
                     'type': 'Data Breach',
-                    'severity': hibp.get('severity', 'unknown').upper(),
+                    'severity': (hibp.get('severity') or 'unknown').upper(),
                     'breach_count': hibp.get('breach_count', 0),
                     'paste_count': hibp.get('paste_count', 0),
                     'last_breach': hibp.get('last_breach'),
@@ -123,18 +140,23 @@ class BreachIntelMixin:
                 })
 
             # Vulnerability data
-            vuln = breach_data.get('vulnerability', {})
-            if vuln and vuln.get('vulnerable'):
+            vuln = breach_data.get('vulnerability') or {}
+            if vuln.get('vulnerable'):
                 if summary['status'] == 'SAFE':
                     summary['status'] = 'EXPOSED'
                 summary['details'].append({
                     'type': 'Public Leak',
-                    'severity': vuln.get('severity', 'unknown').upper(),
+                    'severity': (vuln.get('severity') or 'unknown').upper(),
                     'leak_count': vuln.get('leak_count', 0),
                     'found_in': vuln.get('found_in', []),
                     'sources': vuln.get('breach_sources', [])
                 })
 
+            # Nothing found, but not every check got an answer: not SAFE
+            if summary['status'] == 'SAFE' and (
+                hibp.get('inconclusive') or vuln.get('inconclusive')
+            ):
+                summary['status'] = 'UNKNOWN'
             result['breach_summary'] = summary
 
         return result
@@ -180,9 +202,10 @@ class BreachIntelMixin:
             'SAFE': "\n✅ Status: SAFE\n",
             'EXPOSED': "\n🔓 Status: EXPOSED\n",
             'COMPROMISED': "\n🚨 Status: COMPROMISED\n",
+            'UNKNOWN': "\n❔ Status: UNKNOWN (no breach source answered)\n",
         }
         status = breach_summary.get('status', 'UNKNOWN')
-        last_checked = breach_summary.get('last_checked', 'Never')
+        last_checked = breach_summary.get('last_checked') or 'Never'
 
         text = status_lines.get(status, "")
         text += f"   Last Checked: {last_checked}\n\n"

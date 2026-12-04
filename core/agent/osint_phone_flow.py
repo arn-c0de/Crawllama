@@ -96,8 +96,7 @@ class PhoneOSINTMixin:
         unique_results = self._deduplicate_results(all_results)
 
         if unique_results:
-            self.agent.session.last_search_results = unique_results
-            self.agent.session.last_search_query = f'phone:{phone_result.get("input", "")}'
+            self.agent.session.set_search_results(unique_results, f'phone:{phone_result.get("input", "")}')
             logger.info(f"Stored {len(unique_results)} phone search results in session state")
 
         if unique_results:

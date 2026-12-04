@@ -20,6 +20,9 @@ def parse_line(line: str):
     return line, None, line
 
 
+COMMIT_EVERY = 5000
+
+
 def import_file(path: Path, db_path: Path):
     conn = sqlite3.connect(str(db_path))
     conn.execute(
@@ -52,26 +55,23 @@ def import_file(path: Path, db_path: Path):
         )
         inserted += 1
 
-    if use_rich:
-        with Progress() as progress:
-            task = progress.add_task("Importing", total=None)
-            with open(path, encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    total += 1
-                    handle_line(line, path.name)
-                    if total % 5000 == 0:
-                        conn.commit()
-                        progress.advance(task, 5000)
-        conn.commit()
-    else:
+    def import_lines(on_batch) -> None:
+        nonlocal total
         with open(path, encoding="utf-8", errors="ignore") as f:
             for line in f:
                 total += 1
                 handle_line(line, path.name)
-                if total % 5000 == 0:
+                if total % COMMIT_EVERY == 0:
                     conn.commit()
-                    print(f"Processed {total} lines...", file=sys.stderr)
+                    on_batch()
         conn.commit()
+
+    if use_rich:
+        with Progress() as progress:
+            task = progress.add_task("Importing", total=None)
+            import_lines(lambda: progress.advance(task, COMMIT_EVERY))
+    else:
+        import_lines(lambda: print(f"Processed {total} lines...", file=sys.stderr))
 
     conn.close()
     return total, inserted

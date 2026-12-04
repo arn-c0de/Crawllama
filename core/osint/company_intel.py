@@ -19,11 +19,34 @@ CORPORATE_SUFFIXES = {
 
 # Suffixes that are also ordinary words ("Flüge ab Berlin", "day spa"): they
 # only signal a company in their legal-form spelling after a capitalized name.
-AMBIGUOUS_CORPORATE_SUFFIXES = {"ab", "se", "co", "sa", "spa", "oy", "company"}
-_AMBIGUOUS_SUFFIX_RE = re.compile(r"\b[A-Z][\w&.-]*\s+(?:AB|SE|SA|Co\.|SpA|Oy|Company)(?!\w)")
+AMBIGUOUS_CORPORATE_SUFFIXES = {"ab", "se", "co", "sa", "spa", "oy", "company", "nv"}
+_AMBIGUOUS_SUFFIX_RE = re.compile(r"\b([A-Z][\w&.-]*),?\s+(?:AB|SE|SA|Co\.|SpA|Oy|Company)(?!\w)")
+# Undotted NV is also the US state ("Reno, NV", "Las Vegas NV"). Accept it
+# only after a corporate acronym ("ASML NV"); the dotted N.V. is unambiguous.
+_NV_SUFFIX_RE = re.compile(r"\b([A-Z]{2,})\s+NV\b")
+# A legal form only names a company after a name: "Siemens AG", not "eine GmbH"
+# or "what is an LLC" (questions ABOUT the legal form). "(" excludes code
+# ("python inc() function").
 _STRONG_SUFFIX_RE = re.compile(
-    r"\b(" + "|".join(re.escape(s) for s in sorted(CORPORATE_SUFFIXES - AMBIGUOUS_CORPORATE_SUFFIXES)) + r")(?!\w)"
+    r"([\w&.-]+),?\s+(?:"
+    + "|".join(re.escape(s) for s in sorted(CORPORATE_SUFFIXES - AMBIGUOUS_CORPORATE_SUFFIXES))
+    + r")(?![\w(])",
+    re.IGNORECASE,
 )
+# Words before a legal form that are not a company name
+_NON_NAME_WORDS = {
+    "a", "an", "the", "ein", "eine", "einer", "eines", "einen", "einem", "der", "die", "das",
+    "den", "dem", "des", "zur", "zum", "und", "oder", "and", "or", "vs", "versus", "zwischen",
+    "is", "ist", "sind", "what", "was", "wie", "how", "my", "mein", "meine", "meiner", "unsere",
+    "your", "deine", "ihre", "als", "as", "of", "von", "für", "for", "über", "about", "in", "im",
+    "per", "jede", "jeder", "every", "welche", "which", "rechtsform", "gesellschaftsform",
+    "unternehmensform", "form", "legal", "gesellschaft", "type", "typ", "neue", "new",
+}
+
+
+def _names_a_company(match: re.Match) -> bool:
+    """The word before the legal form is a plausible name, not an article etc."""
+    return any(c.isalpha() for c in match[1]) and match[1].lower() not in _NON_NAME_WORDS
 
 # File extensions that look like TLDs in URL paths ("/about/index.html")
 _FILE_EXTENSIONS = {"html", "htm", "php", "asp", "aspx", "jsp", "pdf", "jpg", "jpeg", "png", "gif",
@@ -123,7 +146,8 @@ class CompanyIntelligence:
             return True
 
         # Strong legal/corporate suffix signals.
-        if _STRONG_SUFFIX_RE.search(lower) or _AMBIGUOUS_SUFFIX_RE.search(query):
+        if any(_names_a_company(m) for pattern in (_STRONG_SUFFIX_RE, _AMBIGUOUS_SUFFIX_RE, _NV_SUFFIX_RE)
+               for m in pattern.finditer(query)):
             return True
 
         # Board/ownership structure words with an explicit company mention.

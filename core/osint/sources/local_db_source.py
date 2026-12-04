@@ -88,6 +88,7 @@ class LocalDBBreachSource(BreachSource):
                     )
                 )
         except Exception as exc:
+            self._record_failure(exc)
             logger.debug(f"Local DB SQLite query failed: {exc}")
 
         return breaches
@@ -115,8 +116,10 @@ class LocalDBBreachSource(BreachSource):
                                 )
                                 break
                 except Exception as exc:
+                    self._record_failure(exc)
                     logger.error(f"Error scanning {file_path.name}: {exc}")
         except Exception as exc:
+            self._record_failure(exc)
             logger.error(f"Error accessing breach directory: {exc}")
 
         return breaches

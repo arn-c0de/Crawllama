@@ -19,10 +19,9 @@ from urllib.parse import quote
 
 import requests
 
-from core.osint._common import reverse_dns, weighted_confidence
+from core.osint._common import ip_api_geo, reverse_dns, tor_blocks_local_lookup, weighted_confidence
 from utils.privacy import redact_coordinates
-from utils.tor_mode import is_tor_enabled
-from utils.validators import sanitize_for_logging
+from utils.validators import ascii_hostname, ip_block_reason, sanitize_for_logging, validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
 
@@ -77,14 +76,48 @@ class DomainIntelligence:
             logger.warning(f"Invalid domain syntax: {sanitize_for_logging(clean_domain, 'domain')}")
             return results
 
+        # SECURITY (SSRF / internal recon): resolve the addresses first. A name
+        # that points into this host's networks (IP literals such as
+        # "10.0.0.15", internal zones, "127.0.0.1.nip.io") gets no further
+        # lookups: no internal DNS records, reverse DNS or port probe go back
+        # to the caller, and no internal address goes to the geolocation API.
+        # Same policy as IPIntelligence for non-public IPs.
+        results['ips'] = self._resolve_a_records(clean_domain)
+        results['ipv6'] = self._resolve_aaaa_records(clean_domain)
+        if any(ip_block_reason(ip, clean_domain) for ip in results['ips'] + results['ipv6']):
+            results['ips'], results['ipv6'] = [], []
+            results['errors'].append(
+                "Domain resolves to a private or reserved address - analysis skipped"
+            )
+            logger.warning("Domain analysis skipped: resolves to a non-public address")
+            return results
+
+        # Syntactically valid; a domain that resolves to nothing (or Tor mode,
+        # where local resolution is skipped) stays valid with no results.
         results['valid'] = True
+        if not results['ips'] and not results['ipv6']:
+            # No address checked: MX/TXT/NS lookups would still query the
+            # local resolver for internal-only zones, so they are skipped too.
+            if tor_blocks_local_lookup("local DNS analysis"):
+                results['errors'].append("Tor mode active - local DNS analysis skipped")
+                results['ssl_info'] = self._get_ssl_hints_unavailable(
+                    clean_domain, 'SSL port check skipped in Tor mode (raw sockets bypass the proxy)'
+                )
+            else:
+                results['errors'].append("No public address available - DNS analysis skipped")
+                results['ssl_info'] = self._get_ssl_hints_unavailable(clean_domain)
+            return results
 
         self._collect_dns_records(results, clean_domain)
         self._collect_reverse_dns(results)
         self._collect_geolocation(results, clean_domain)
 
-        # SSL/TLS info hints
-        results['ssl_info'] = self._get_ssl_hints(clean_domain)
+        # SSL/TLS info hints, connected to the address checked above (a second
+        # resolution could be rebound to an internal address).
+        if results['ips']:
+            results['ssl_info'] = self._get_ssl_hints(clean_domain, results['ips'][0])
+        else:
+            results['ssl_info'] = self._get_ssl_hints_unavailable(clean_domain)
 
         # Calculate confidence score
         results['confidence'] = self._calculate_confidence(results)
@@ -114,9 +147,7 @@ class DomainIntelligence:
         }
 
     def _collect_dns_records(self, results: dict, domain: str) -> None:
-        """Resolve A, AAAA, MX, TXT, NS and CNAME records into the results dict."""
-        results['ips'] = self._resolve_a_records(domain)
-        results['ipv6'] = self._resolve_aaaa_records(domain)
+        """Resolve MX, TXT, NS and CNAME records (A/AAAA are resolved and checked first)."""
         results['mx_records'] = self._resolve_mx_records(domain)
         results['txt_records'] = self._resolve_txt_records(domain)
         results['ns_records'] = self._resolve_ns_records(domain)
@@ -149,13 +180,20 @@ class DomainIntelligence:
     def _clean_domain(self, domain: str) -> str:
         """Clean and normalize domain name."""
         # Remove protocol if present
-        domain = re.sub(r'^https?://', '', domain.strip())
-        # Remove path if present
-        domain = domain.split('/')[0]
-        # Remove port if present
+        # Scheme in any case ("HTTPS://"), path, port, userinfo, trailing dot
+        domain = re.sub(r'^[a-z][a-z0-9+.-]*://', '', domain.strip(), flags=re.IGNORECASE)
+        domain = domain.split('/')[0].split('?')[0].split('#')[0]
+        domain = domain.rsplit('@', 1)[-1]
         domain = domain.split(':')[0]
-        # Remove www if present (optional, keep for now)
-        return domain.lower()
+        domain = domain.lower().rstrip('.')
+        # IDN ("münchen.de") -> punycode, which DNS and the syntax check expect.
+        # Same IDNA 2008/UTS-46 encoding as the fetcher: the stdlib 'idna'
+        # codec (IDNA 2003) maps "straße.de" to the different "strasse.de".
+        try:
+            domain = ascii_hostname(domain)
+        except UnicodeError:
+            pass  # left as is: the syntax check rejects it
+        return domain
 
     def _validate_domain_syntax(self, domain: str) -> bool:
         """Validate domain name syntax."""
@@ -181,8 +219,7 @@ class DomainIntelligence:
         """Resolve A (IPv4) or AAAA (IPv6) records via getaddrinfo."""
         # Tor mode: getaddrinfo would leak the investigated domain to the
         # local DNS resolver, so skip the lookup.
-        if is_tor_enabled():
-            logger.debug(f"Tor mode active: skipping local {label} record lookup")
+        if tor_blocks_local_lookup(f"local {label} record lookup"):
             return []
         try:
             with self._socket_timeout(5.0):
@@ -222,8 +259,7 @@ class DomainIntelligence:
         """
         # Tor mode: dnspython queries the local resolver directly (raw UDP),
         # leaking the investigated domain. Skip the lookup.
-        if is_tor_enabled():
-            logger.debug(f"Tor mode active: skipping local {record_type} record lookup")
+        if tor_blocks_local_lookup(f"local {record_type} record lookup"):
             return []
         try:
             import dns.resolver
@@ -317,19 +353,7 @@ class DomainIntelligence:
             data = response.json()
 
             if data.get('status') == 'success':
-                geolocation.update({
-                    'country': data.get('country'),
-                    'country_code': data.get('countryCode'),
-                    'region': data.get('regionName'),
-                    'city': data.get('city'),
-                    'latitude': data.get('lat'),
-                    'longitude': data.get('lon'),
-                    'timezone': data.get('timezone'),
-                    'isp': data.get('isp'),
-                    'org': data.get('org'),
-                    'as': data.get('as'),
-                    'source': 'ip-api.com'
-                })
+                geolocation.update(ip_api_geo(data), source='ip-api.com')
                 logger.debug(f"Geolocation for {ip}: {data.get('city')}, {data.get('country')}")
             else:
                 logger.warning(f"Geolocation API error: {data.get('message')}")
@@ -384,8 +408,22 @@ class DomainIntelligence:
         logger.debug(f"Generated {len(maps)} map links")  # lgtm[py/clear-text-logging-sensitive-data] - Coordinate details are not logged to protect privacy
         return maps
 
-    def _get_ssl_hints(self, domain: str) -> dict:
-        """Get SSL/TLS certificate hints."""
+    @staticmethod
+    def _get_ssl_hints_unavailable(domain: str, note: str = 'No public IPv4 address to check') -> dict:
+        """SSL hints when the domain has no (public) IPv4 address to probe."""
+        return {
+            'domain': domain,
+            'port_443_open': False,
+            'cert_available': False,
+            'note': note,
+        }
+
+    def _get_ssl_hints(self, domain: str, ip: str | None = None) -> dict:
+        """Get SSL/TLS certificate hints.
+
+        ``ip`` is the already validated address to connect to. Without it the
+        domain is resolved here and every address must be public.
+        """
         ssl_info = {
             'domain': domain,
             'port_443_open': False,
@@ -395,16 +433,27 @@ class DomainIntelligence:
 
         # Tor mode: a raw TCP connect bypasses the SOCKS proxy entirely
         # (direct packets + local DNS resolution of the domain). Skip it.
-        if is_tor_enabled():
+        if tor_blocks_local_lookup("raw-socket SSL port check"):
             ssl_info['note'] = 'SSL port check skipped in Tor mode (raw sockets bypass the proxy)'
-            logger.debug("Tor mode active: skipping raw-socket SSL port check")
             return ssl_info
 
         # Quick check if port 443 is open
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if ip is None:
+                is_safe, _error, ip = validate_url_ssrf_safe_pinned(
+                    f"https://{domain}/", check_dns_rebinding=False
+                )
+                if not is_safe or ip is None:
+                    ssl_info['note'] = 'Port check skipped: domain does not resolve to a public address'
+                    return ssl_info
+            elif ip_block_reason(ip, domain):
+                ssl_info['note'] = 'Port check skipped: address is not public'
+                return ssl_info
+
+            family = socket.AF_INET6 if ':' in ip else socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
             sock.settimeout(2)
-            result = sock.connect_ex((domain, 443))
+            result = sock.connect_ex((ip, 443))
             sock.close()
 
             if result == 0:
@@ -421,12 +470,16 @@ class DomainIntelligence:
 
     def _calculate_confidence(self, results: dict) -> float:
         """Calculate confidence score based on available data."""
+        def found(records: list[str]) -> list[str]:
+            # "[dnspython required ...]" hints are not records
+            return [r for r in records if not r.startswith('[')]
+
         return weighted_confidence([
             (results['ips'], 0.3),
             (results['geolocation'].get('latitude'), 0.2),
-            (results['mx_records'], 0.15),
-            (results['ns_records'], 0.15),
-            (results['txt_records'], 0.1),
+            (found(results['mx_records']), 0.15),
+            (found(results['ns_records']), 0.15),
+            (found(results['txt_records']), 0.1),
             (results['reverse_dns'], 0.1),
         ])
 
@@ -440,6 +493,7 @@ class DomainIntelligence:
             f"   Confidence: {results['confidence']:.1%}",
             "",
         ]
+        output.extend(f"⚠️ {error}" for error in results['errors'])
         output.extend(self._format_ip_lines(results))
         output.extend(self._format_geolocation_lines(results['geolocation']))
         output.extend(self._format_map_link_lines(results['map_links']))

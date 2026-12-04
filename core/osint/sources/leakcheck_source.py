@@ -44,6 +44,12 @@ class LeakCheckBreachSource(BreachSource):
 
             data = response.json()
             if not data.get("success") and not data.get("found"):
+                # The public API answers a clean address with
+                # {"success": false, "error": "Not found"}; any other error
+                # (rate limit, invalid request) means it did not answer.
+                error = str(data.get("error") or "")
+                if "not found" not in error.lower():
+                    self._record_failure(f"LeakCheck error: {error or 'unsuccessful response'}")
                 return []
 
             breaches: list[BreachResult] = []

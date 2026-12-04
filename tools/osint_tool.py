@@ -12,7 +12,7 @@ import logging
 from collections.abc import Callable
 
 from core.llm_client import OllamaClient
-from core.memory_store import get_memory_store
+from core.memory_store import MemoryStore, get_memory_store
 from core.osint import (
     DomainIntelligence,
     EmailIntelligence,
@@ -61,13 +61,17 @@ class OSINTTool:
         self.social_intel = SocialIntelligence()
         self.ip_intel = IPIntelligence()
         self.query_enhancer = QueryEnhancer(llm_client)
-        self.compliance = OSINTCompliance()
-        self.memory = get_memory_store()
+        self.compliance = OSINTCompliance(config=self.config)
 
         # Check if OSINT is enabled in config
         self.enabled = self.config.get('osint', {}).get('enabled', True)
 
         logger.info(f"OSINT Tool initialized (enabled: {self.enabled})")
+
+    @property
+    def memory(self) -> MemoryStore:
+        """Resolve the store in the current request, even when the tool is reused."""
+        return get_memory_store()
 
     def process_query(self, query: str, user_id: str = "default") -> dict:
         """
@@ -102,7 +106,7 @@ class OSINTTool:
 
         # Parse query
         parsed = self.query_parser.parse(query)
-        logger.info(f"Parsed OSINT query: {parsed}")
+        logger.info("Parsed OSINT query")
 
         result = {
             'original_query': query,
@@ -313,9 +317,9 @@ class OSINTTool:
         for value in values:
             analysis = precomputed.get(value)
             if analysis is None:
-                allowed, reason = self.compliance.check_query(value, user_id, compliance_type)
-                if not allowed:
-                    results['results'].append({kind: value, 'error': 'Query not allowed', 'reason': reason})
+                denied = self._compliance_denial(value, user_id, compliance_type)
+                if denied:
+                    results['results'].append({kind: value, **denied})
                     continue
                 try:
                     analysis = analyze(value)
@@ -419,7 +423,7 @@ class OSINTTool:
         Returns:
             Dictionary with enhancements
         """
-        logger.info(f"Enhancing query: {query}")
+        logger.info("Enhancing OSINT query")
 
         # Identify entity type
         entity_type = self.query_enhancer.identify_entity_type(query)
@@ -687,7 +691,8 @@ def osint_search(query: str, config: dict | None = None) -> str:
     llm_config = config.get('llm', {}) if config else {}
     llm = OllamaClient(
         base_url=llm_config.get('base_url', 'http://127.0.0.1:11434'),
-        model=llm_config.get('model', 'qwen3:8b')
+        model=llm_config.get('model', 'qwen3:8b'),
+        **{key: llm_config[key] for key in ('keep_alive', 'unload_on_exit') if key in llm_config},
     )
     osint = OSINTTool(llm, config)
 
