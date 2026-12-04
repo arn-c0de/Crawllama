@@ -1,19 +1,14 @@
-#### API Security Hardening Implementation Summary
+# API Security Hardening Guide
 
-**Issue:** #13 - API Security Improvements (app.py) 
-**Date:** February 10, 2026 
-**Version:** 1.4.8+ 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+**Origin:** Issue #13 — API Security Improvements (`app.py`, `api/middleware.py`, `api/dependencies.py`, `api/security_config.py`, `api/routers/`)
 
 ---
 
-## Implementation Complete
+## Overview
 
-All acceptance criteria from issue #13 have been successfully implemented:
-
-- **Vulnerability report attached** (research completed - 4.5/5 security rating)
-- **Concrete mitigation plan** (6 major security enhancements implemented)
-- **Security tests validate fixes** (comprehensive test suite for all features)
-- **Documentation updated** (SECURITY.md and this guide updated)
+CrawlLama's FastAPI layer includes multi-layer security controls enforced across `api/middleware.py`, `api/dependencies.py`, `api/security_config.py`, `api/sessions.py`, and `core/` security managers. Middleware ordering ensures that `429` rate-limit and CSRF `403` responses are audited and still carry security and CORS headers.
 
 ---
 
@@ -62,9 +57,11 @@ Headers:
 - `tests/security/test_rbac.py` - RBAC test suite
 
 **Roles:**
-- `admin` - Full access to all endpoints (config, plugins, roles, keys)
-- `user` - Standard access (queries, memory, sessions)
-- `read_only` - Read-only access (queries only)
+- `admin` — Full access to all endpoints (`GET /config`, `PATCH /config`, `/plugins/{name}/load|unload`, `/admin/roles/*`, `/admin/audit/*`, `/admin/api-keys/generate`)
+- `user` — Standard access including queries and write endpoints (`/memory/remember`, `/memory/forget`, `/cache/clear`, `/session/save|load|clear`)
+- `read_only` — Read-only access (queries and read endpoints only)
+
+Managed API keys generated via `/admin/api-keys/generate` act on behalf of the principal (`user_id`) they were issued to — roles, key listing, and revocation follow the owner.
 
 **API Endpoints:**
 ```bash
@@ -96,16 +93,13 @@ Headers: X-API-Key: admin-key, X-CSRF-Token: token
 
 ---
 
-### 3. Session Management
+### 3. Per-Principal Session Management
 
-> **Note:** An earlier "session enhancement" (SQLite-backed timeout, IP
-> tracking/validation, refresh, auto-cleanup) lived in a standalone
-> `core/session_manager.py` that was never wired into a live entry point. It was
-> orphaned by a refactor and has been removed, along with the no-op
-> `POST /session/refresh` endpoint that only pretended to extend a session.
+> **Note:** An earlier standalone `core/session_manager.py` (and no-op `POST /session/refresh`) was never wired into a live entry point and has been removed.
 
-The conversation/agent session state is persisted via the following endpoints
-(see `core/agent/session.py`):
+Since v1.4.12, every authenticated API principal gets its own isolated conversation session (`api/sessions.py`) covering conversation history, search results, and loaded pages. Clients cannot view or continue another principal's results, and follow-up answers are not shared across principals through the response cache.
+
+Session state endpoints (requiring `user` role + CSRF token outside `DEV_MODE`):
 
 ```bash
 POST /session/save   # Persist current session state
@@ -117,9 +111,9 @@ POST /session/clear  # Reset conversation history
 
 ### 4. Comprehensive Audit Logging 
 
-**Files Created:**
-- `core/audit_logger.py` - Structured JSON audit logging
-- Audit middleware in `app.py`
+**Files:**
+- `core/audit_logger.py` — Structured JSON audit logging (`_SecureRotatingFileHandler` re-applies `0o600` on every rotation; searches return newest events first)
+- `api/middleware.py` — Audit, CSRF origin, and security-header middleware
 
 **Features:**
 - Structured JSON log format
@@ -230,42 +224,43 @@ Content-Security-Policy:
 - Warns about insecure settings
 - Optional strict mode (`SECURITY_STRICT_MODE=true`)
 
-**Environment Variables Validated:**
+**Environment Variables Validated / Used:**
 ```bash
-CRAWLLAMA_API_KEY # Required, min 32 chars
-ALLOWED_HOSTS # Required for production
-ALLOWED_ORIGINS # Required for production
-RATE_LIMIT_SECRET # Recommended
-REDIS_URL # Recommended for distributed
-SECURITY_STRICT_MODE # Optional (true/false)
+CRAWLLAMA_API_KEY     # Required outside DEV_MODE, min 32 chars
+ALLOWED_HOSTS         # Required for production
+ALLOWED_ORIGINS       # Required for production (wildcard "*" rejected when allow_credentials=True)
+RATE_LIMIT_SECRET     # Required outside DEV_MODE for HMAC key/rate-limit hashing
+HMAC_KEY              # Optional dedicated HMAC key for utils/secure_hash.py (falls back to .encryption_key)
+REDIS_URL             # Recommended for distributed state (atomic WATCH/MULTI token bucket)
+SECURITY_STRICT_MODE  # Optional (true/false — fail closed on insecure startup config)
 ```
 
 ---
 
 ## Test Coverage
 
-All security features have comprehensive test coverage: | Feature | Test File | Status |
-|---------|-----------|--------|
-| CSRF Protection | `tests/security/test_csrf_protection.py` | Complete |
-| RBAC | `tests/security/test_rbac.py` | Complete |
-| Existing Tests | `tests/security/*` | Maintained |
+All security features are verified by the `tests/security/` suite (18 test modules):
 
-**Existing Tests (Verified Compatible):**
-- `test_ssrf_protection.py` - 464 lines
-- `test_path_traversal.py` - 277 lines
-- `test_xss_protection.py` - 271 lines
-- `test_prompt_injection.py` - 182 lines
-- `test_security_headers.py` - 169 lines
-- `test_api_key_hashing.py` - 199 lines
+| Feature | Test File(s) | Status |
+|---------|--------------|--------|
+| CSRF Protection | `tests/security/test_csrf_protection.py` | Complete |
+| RBAC & Managed Key Principal | `tests/security/test_rbac.py`, `test_managed_key_principal.py` | Complete |
+| Per-Principal Sessions | `tests/security/test_principal_sessions.py` | Complete |
+| Middleware Order & Headers | `tests/security/test_middleware_order.py`, `test_security_headers.py` | Complete |
+| Rate Limiting (App & Redis) | `tests/security/test_app_rate_limiting.py`, `test_redis_rate_limiting.py` | Complete |
+| API Key Hashing | `tests/security/test_api_key_hashing.py` | Complete |
+| SSRF & Redirect Validation | `tests/security/test_ssrf_protection.py`, `test_redirect_validation.py` | Complete |
+| XSS, Sanitization & Path Traversal | `tests/security/test_xss_protection.py`, `test_query_input_sanitization.py`, `test_path_traversal.py` | Complete |
+| Prompt Injection | `tests/security/test_prompt_injection.py`, `test_prompt_injection_bypass.py` | Complete |
+| Memory Exhaustion & Quotas | `tests/security/test_memory_exhaustion.py`, `test_memory_store_limits.py` | Complete |
 
 **Run Tests:**
 ```bash
 # Run all security tests
-pytest tests/security/ -v
+uv run pytest tests/security/ -v
 
 # Run specific feature tests
-pytest tests/security/test_csrf_protection.py -v
-pytest tests/security/test_rbac.py -v
+uv run pytest tests/security/test_csrf_protection.py tests/security/test_rbac.py -v
 ```
 
 ---
@@ -366,70 +361,24 @@ curl -X GET "http://localhost:8000/admin/audit/logs?event_type=authentication&st
 
 ---
 
-## Security Metrics
+## Security Improvements Summary
 
-**Before Enhancement:**
-- Security Rating: 4.0/5
-- CSRF Protection: 
-- RBAC: 
-- Audit Logging: Basic
-- Key Rotation: 
-- Session Security: Basic
-
-**After Enhancement:**
-- Security Rating: 4.8/5 
-- CSRF Protection: Full
-- RBAC: Three-tier
-- Audit Logging: Comprehensive
-- Key Rotation: Graceful
-- Session Security: Enhanced
+| Category | Before | Current (v1.4.12) |
+|----------|--------|-------------------|
+| CSRF Protection | None | Token + Origin/Referer middleware validation |
+| Authorization | Flat (API key) | Role-based (3 levels: `admin`, `user`, `read_only`) + principal-bound managed keys |
+| Audit Logging | Basic request logs | Structured JSON audit trail (`0o600` across rotations) |
+| API Key Management | Static | Dynamic rotation (`0o600` key store) & per-IP auth failure throttling |
+| Session Management | Shared global session | Per-principal isolated sessions (`api/sessions.py`) |
+| Rate Limiting | Local only | Atomic Redis token bucket (`WATCH`/`MULTI`) with in-memory fallback |
+| Security Headers | Good | Strengthened CSP, CORS wildcard guard, preserved on `403`/`429` |
+| Configuration | Manual | Validated on startup + loopback-enforced `DEV_MODE` |
 
 ---
 
-## Security Improvements Summary | Category | Before | After |
-|----------|--------|-------|
-| CSRF Protection | None | Token + Origin validation |
-| Authorization | Flat (API key) | Role-based (3 levels) |
-| Audit Logging | Basic request logs | Structured JSON audit trail |
-| API Key Management | Static | Dynamic rotation |
-| Session Management | Basic | Timeout + IP tracking |
-| Security Headers | Good | Strengthened CSP |
-| Configuration | Manual | Validated on startup |
+## Related Documentation
 
----
-
-## Documentation Updates
-
-**Updated Files:**
-- `SECURITY.md` - Complete rewrite with new features
-- `docs/security/api-security-guide.md` - This guide
-- README (if needed) - Security section
-
-**New Documentation:**
-- CSRF Protection usage guide
-- RBAC configuration guide
-- Audit log querying guide
-- API key rotation workflow
-- Security checklist expanded
-
----
-
-## Conclusion
-
-All acceptance criteria from issue #13 have been successfully implemented. The API now has enterprise-grade security with:
-
-- CSRF protection against cross-site attacks
-- RBAC for fine-grained access control 
-- Comprehensive audit logging for compliance
-- API key rotation for zero-downtime security
-- Enhanced session management
-- Hardened security configuration
-- Complete documentation
-
-**Security Rating:** 4.8/5 (Excellent)
-
----
-
-**Implemented by:** GitHub Copilot (Claude Sonnet 4.5) 
-**Date:** February 10, 2026 
-**Issue:** #13 - API Security Improvements (app.py)
+- [`SECURITY.md`](../../SECURITY.md) — Security policy and vulnerability reporting
+- [`docs/guides/API_USAGE.md`](../guides/API_USAGE.md) — Full REST API reference
+- [`docs/SECURITY_AUDIT_2026-07-23.md`](../SECURITY_AUDIT_2026-07-23.md) — Multi-domain static security audit report
+- [`docs/security/SECRET_LEAK_RESPONSE.md`](SECRET_LEAK_RESPONSE.md) — Secret leak incident runbook

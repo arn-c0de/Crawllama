@@ -1,5 +1,7 @@
 # CrawlLama API Usage Guide
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 Complete guide for using the CrawlLama REST API.
 
 ## Table of Contents
@@ -64,11 +66,15 @@ Include the API key in requests:
 curl -H "X-API-Key: your-secret-key-here" http://localhost:8000/stats
 ```
 
-### CSRF Tokens & Admin Roles
+### CSRF Tokens & RBAC Roles
 
-Outside DEV_MODE, every state-changing request (`POST`/`PATCH`/`DELETE` such as `/memory/remember`, `/memory/forget`, `/cache/clear`, `/session/*`, `/plugins/{name}/load`, `/plugins/{name}/unload`, `/config`) also requires a CSRF token. Fetch one from `POST /csrf-token` and send it in the `X-CSRF-Token` header; missing or invalid tokens return `403`. The curl examples below omit this header for brevity and assume DEV_MODE.
+Outside `CRAWLLAMA_DEV_MODE=true`, every state-changing request (`POST`/`PATCH`/`DELETE` such as `/memory/remember`, `/memory/forget`, `/cache/clear`, `/session/*`, `/plugins/{name}/load`, `/plugins/{name}/unload`, `/config`, and `/admin/*` write routes) requires a CSRF token. Fetch one from `POST /csrf-token` and send it in the `X-CSRF-Token` header; missing or invalid tokens return `403`. The curl examples below omit this header for brevity and assume `DEV_MODE`.
 
-Some endpoints additionally require the **admin** role: `PATCH /config`, `POST /plugins/{name}/load`, and `POST /plugins/{name}/unload`.
+Role requirements enforced via RBAC (`core/rbac_manager.py`):
+- **`admin` role required:** `GET /config`, `PATCH /config`, `POST /plugins/{name}/load`, `POST /plugins/{name}/unload`, `POST /admin/roles/assign`, `GET /admin/roles/list`, `DELETE /admin/roles/revoke`, `GET /admin/roles/stats`, `GET /admin/audit/logs`, `GET /admin/audit/stats`, `POST /admin/api-keys/generate`.
+- **`user` role (or higher) required:** `POST /memory/remember`, `DELETE /memory/forget`, `POST /cache/clear`, `POST /session/clear`, `POST /session/save`, `POST /session/load`.
+- **Per-principal sessions:** Each authenticated API principal gets its own isolated conversation session (history, search results, loaded pages). Clients cannot view or continue another principal's session, and follow-up answers are not shared across principals via the response cache.
+- **Managed API keys:** Keys generated via `/admin/api-keys/generate` act on behalf of the principal (`user_id`) they were issued to — roles, key listing, and revocation follow the owner.
 
 ### Development Mode
 
@@ -122,7 +128,7 @@ curl http://localhost:8000/api
 ```json
 {
  "name": "CrawlLama API",
- "version": "1.4.11",
+ "version": "1.4.12",
  "description": "AI-powered web research agent",
  "docs": "/docs",
  "health": "/health",
@@ -141,8 +147,8 @@ curl http://localhost:8000/health
 ```json
 {
  "status": "healthy",
- "timestamp": "2025-10-26T15:30:00",
- "version": "1.4.11",
+ "timestamp": "2026-12-04T12:00:00",
+ "version": "1.4.12",
  "components": {
  "agent": "healthy",
  "multihop_agent": "healthy",
@@ -271,8 +277,9 @@ curl -X POST http://localhost:8000/memory/remember \
 - `ip` / `ips`
 - `username` / `usernames`
 - `domain` / `domains`
+- `note` / `notes`
 
-> **Note:** `note` / `notes` are supported by `GET /memory/recall/{category}` but cannot currently be stored via `POST /memory/remember` (returns `400 Unsupported category`).
+All categories above (including `note` / `notes`) are supported by `POST /memory/remember`, `GET /memory/recall/{category}`, and `DELETE /memory/forget`.
 
 #### `GET /memory/recall/{category}` - Retrieve Data
 ```bash
@@ -377,33 +384,34 @@ curl -X POST http://localhost:8000/session/clear \
 
 ### Configuration
 
-#### `GET /config` - Get Configuration
+#### `GET /config` - Get Configuration *(Admin only)*
 ```bash
-curl -H "X-API-Key: your-key" \
+curl -H "X-API-Key: your-admin-key" \
  http://localhost:8000/config
 ```
 
-**Response:** (Sensitive values redacted)
+**Response:** (Sensitive values — including secrets inside lists and credentials in URLs — are redacted)
 ```json
 {
- "status": "success",
- "data": {
- "llm": {
- "model": "qwen3:4b",
- "temperature": 0.7
- },
- "search": {
- "brave_api_key": "***REDACTED***"
- }
- },
- "note": "Sensitive values are redacted for security"
+  "status": "success",
+  "data": {
+    "llm": {
+      "model": "qwen3:8b",
+      "temperature": 0.7,
+      "max_tokens": 2048
+    },
+    "search": {
+      "brave_api_key": "***REDACTED***"
+    }
+  },
+  "note": "Sensitive values are redacted for security"
 }
 ```
 
-#### `PATCH /config` - Update Configuration
+#### `PATCH /config` - Update Configuration *(Admin only, CSRF required)*
 ```bash
 curl -X PATCH http://localhost:8000/config \
- -H "X-API-Key: your-key" \
+ -H "X-API-Key: your-admin-key" \
  -H "Content-Type: application/json" \
  -d '{
  "category": "llm",
@@ -412,7 +420,7 @@ curl -X PATCH http://localhost:8000/config \
  }'
 ```
 
- **Note:** API restart required for changes to take effect.
+> **Note:** Value types are validated before writing, and `PATCH /config` refuses to overwrite a `config.json` that failed to load. An API restart is required for changes to take effect.
 
 #### `GET /context/status` - Context Manager Status
 ```bash
@@ -793,8 +801,3 @@ SERPER_API_KEY=your-serper-key
 - **Documentation:** [docs/README.md](../README.md)
 - **Issues:** [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues)
 - **Security:** See [SECURITY.md](../../SECURITY.md)
-
----
-
-**Last Updated:** October 26, 2025 
-**Version:** 1.4.11

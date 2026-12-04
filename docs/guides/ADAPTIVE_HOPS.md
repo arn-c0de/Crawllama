@@ -1,38 +1,53 @@
 # Adaptive Agent Hopping System
-## Overview
-The **Adaptive Agent Hopping System** is an intelligent routing layer for **CrawlLama** that automatically selects the optimal agent based on **query complexity**, **system resources**, and **performance metrics**.
 
-### Version
-**1.0.0** – Initial Release
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+---
+
+**Navigation:**
+[Home](../../README.md) | [Docs](../README.md) | [Adaptive Hops Quickstart](../getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | [API Usage](API_USAGE.md)
+
+---
+
+## Overview
+
+The **Adaptive Agent Hopping System** is an intelligent routing layer for **CrawlLama** that automatically selects the optimal agent based on **query complexity**, **system resources**, and **performance metrics**. It is active by default in both the interactive CLI (`main.py`) and the REST API (`POST /query-adaptive`).
+
 ---
 
 ## Core Functionality
+
 ### Automatic Complexity Detection
-The system analyzes incoming queries and classifies them into **three complexity levels**: | Complexity | Description | Agent | Tools | Hops |
+
+The system analyzes incoming queries and classifies them into **three complexity levels**:
+
+| Complexity | Description | Agent | Tools | Hops |
 |------------|-------------|-------|-------|------|
-| **LOW** | Simple, factual questions<br>"What is the capital of France?" | SearchAgent | No | 0 |
-| **MID** | Questions requiring web search<br>"Latest news about AI" | SearchAgent | Yes | 1 |
-| **HIGH** | Multi-step reasoning, comparisons<br>"Compare X and Y, analyze trends" | MultiHopReasoningAgent | Yes | 1–5 |
+| **LOW** | Simple, factual questions<br>"What is the capital of France?" | `SearchAgent` | No | 0 |
+| **MID** | Questions requiring web search<br>"Latest news about AI" | `SearchAgent` | Yes | 1 |
+| **HIGH** | Multi-step reasoning, comparisons<br>"Compare X and Y, analyze trends" | `MultiHopReasoningAgent` | Yes | 1–5 |
 
 ### Multi-Factor Analysis
-Complexity is determined by multiple factors:
+
+Complexity is determined by multiple factors (keyword matching uses whole-word boundaries so words like `"and"` do not match inside `"Finland"`):
 
 1. **Query Length Heuristic**
- - < 50 characters: Tends to be simple
- - 50–150 characters: Medium
- - > 150 characters: Complex
+   - `< 50` characters: Tends to be simple
+   - `50–150` characters: Medium
+   - `> 150` characters: Complex
 
 2. **Multi-Part Detection**
- - Keywords: `"and"`, `"also"`, `"compare"`, `"versus"`, `"vs"`
- - Indicates complex queries
+   - Whole-word keywords: `"and"`, `"also"`, `"compare"`, `"versus"`, `"vs"`
+   - Indicates complex queries
 
 3. **Temporal/Sequential Indicators**
- - Keywords: `"after"`, `"before"`, `"then"`, `"first"`, `"next"`, `"steps"`
- - Signals multi-step reasoning
+   - Whole-word keywords: `"after"`, `"before"`, `"then"`, `"first"`, `"next"`, `"steps"`
+   - Signals multi-step reasoning
 
-4. **LLM-Based Classification**
- - The LLM semantically analyzes the query
- - Falls back to heuristics on LLM failure
+4. **LLM-Based Classification & Explicit Search-Intent Floor**
+   - Deterministic LLM classification (`temperature=0`) semantically analyzes the query
+   - Falls back to heuristics on LLM failure
+   - Queries with explicit search intent (EN + DE, e.g., `"search for ..."`, `"suche nach ..."`) are floored to at least **MID** so web searches are never routed to the tool-less LOW strategy
 
 ---
 
@@ -222,119 +237,16 @@ class AdaptiveConfig:
 
 ---
 
-## Integration into `app.py`
-### Step 1: Add Imports
-```python
-# In app.py after existing imports:
-from core.adaptive_integration import initialize_adaptive_system
-```
+## Built-In Integration (CLI & REST API)
 
-### Step 2: Initialization
-```python
-# After initializing agent and multihop_agent (~line 295)
-# Initialize adaptive system
-adaptive_manager = None
-adaptive_processor = None
-try:
- adaptive_manager, adaptive_processor = initialize_adaptive_system(
- llm=agent.llm, # Reuse LLM from SearchAgent
- agent=agent,
- multihop_agent=multihop_agent,
- system_monitor=system_monitor,
- performance_tracker=performance_tracker
- )
- logger.info("Adaptive system initialized successfully")
-except Exception as e:
- logger.error(f"Failed to initialize adaptive system: {e}", exc_info=True)
- # Continue without adaptive system
-```
+The Adaptive Hopping System is already wired into CrawlLama — no manual patching is required:
 
-### Step 3: Extend Pydantic Models
-```python
-# After existing QueryRequest (~line 520)
-class AdaptiveQueryRequest(BaseModel):
- """Request model for adaptive query endpoint."""
- query: str = Field(
- ...,
- min_length=1,
- max_length=MAX_QUERY_LENGTH,
- description="User query"
- )
- force_complexity: Optional[str] = Field(
- None,
- description="Force specific complexity: 'low', 'mid', or 'high'"
- )
- enable_escalation: bool = Field(
- True,
- description="Enable confidence-based escalation"
- )
-
- @validator('query')
- def sanitize_query_input(cls, v):
- return sanitize_query(v)
-
-class AdaptiveQueryResponse(BaseModel):
- """Response model for adaptive query endpoint."""
- answer: str
- confidence: Optional[float]
- strategy: Dict[str, Any]
- metadata: Dict[str, Any]
- steps: Optional[int] = None
- search_queries: Optional[List[str]] = None
- reasoning_path: Optional[List[str]] = None
-```
-
-### Step 4: Add Endpoint
-```python
-# New endpoint after /query (~line 768)
-@app.post(
- "/query-adaptive",
- response_model=AdaptiveQueryResponse,
- dependencies=[Depends(check_rate_limit)]
-)
-async def query_adaptive_endpoint(request: AdaptiveQueryRequest):
- """
- Adaptive query endpoint with automatic agent selection.
- This endpoint automatically selects the optimal agent based on:
- - Query complexity analysis
- - System resource constraints
- - Confidence-based escalation
- """
- if not adaptive_processor:
- raise HTTPException(
- status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
- detail="Adaptive system not available"
- )
- try:
- result = adaptive_processor.process_query(
- query=request.query,
- force_complexity=request.force_complexity,
- enable_escalation=request.enable_escalation
- )
- return AdaptiveQueryResponse(**result)
- except Exception as e:
- logger.error(f"Adaptive query processing failed: {e}", exc_info=True)
- raise HTTPException(
- status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
- detail="Adaptive query processing failed"
- )
-```
-
-### Step 5: Extend Stats Endpoint (Optional)
-```python
-# In existing /stats endpoint (~line 770)
-@app.get("/stats", response_model=StatsResponse, dependencies=[Depends(check_rate_limit)])
-async def stats_endpoint():
- """Get system statistics."""
- try:
- agent_stats = agent.get_stats() if agent else {}
- # ... existing code ...
- # Add adaptive system stats
- if adaptive_manager:
- adaptive_stats = adaptive_manager.get_stats()
- # Merge adaptive_stats into response
- # ... rest of code ...
-```
+- **CLI (`main.py`):** Initialized automatically at startup via `initialize_adaptive_system()` and used for every interactive/direct non-OSINT query (OSINT queries and numbered result references route directly to `SearchAgent`).
+- **REST API (`api/startup.py`, `api/models.py`, `api/routers/query.py`):**
+  - Initialized during FastAPI startup and stored on `api.runtime.adaptive_query_processor` (together with `performance_tracker`).
+  - Exposed at `POST /query-adaptive` using Pydantic v2 schemas `AdaptiveQueryRequest` (`query`, `force_complexity`, `enable_escalation`) and `AdaptiveQueryResponse` (`answer`, `confidence`, `strategy`, `metadata`, `steps`, `search_queries`, `reasoning_path`).
+  - Serializes per-principal agent access and runs blocking LLM/web calls via `asyncio.to_thread(...)`.
+  - Uses separate cache keys for tool-less vs. tool-enabled queries so an escalated `LOW → MID` retry always performs web search instead of hitting a tool-less cache entry.
 
 ---
 
@@ -685,16 +597,12 @@ async def process_multiple_queries(queries):
 ---
 
 ## Roadmap
-### Version 1.1 (Planned)
-- [] Query caching
-- [] ML-based complexity detection
-- [] Latency-based agent selection
-- [] A/B testing framework
+### Planned Improvements
+- [ ] ML-based complexity detection
+- [ ] Latency-based agent selection
+- [ ] Reinforcement learning / user-specific routing adaptation
 
-### Version 2.0 (Vision)
-- [] Reinforcement learning for agent routing
-- [] User-specific adaptation
-- [] Distributed agent pooling
+> Note: A/B evaluation and regression gating for adaptive routing are now implemented in the Model Arena (`python -m arena`, see [ARENA.md](ARENA.md)).
 
 ---
 
@@ -702,25 +610,7 @@ async def process_multiple_queries(queries):
 - [CrawlLama Docs](../README.md)
 - [SearchAgent](../../core/agent/agent.py)
 - [MultiHopAgent](../../core/langgraph_agent.py)
-
----
-
-## Contributing
-1. All features require unit tests (>80% coverage)
-2. Document public APIs
-3. Follow PEP 8
-4. Add logging for decisions
-
----
-
-## License
-Part of CrawlLama — same license as main project.
-
----
-
-## Authors
-**CrawlLama Team**
-- Version 1.0.0 – Initial Implementation (2025-10-28)
+- [Model Arena](ARENA.md)
 
 ---
 
@@ -729,13 +619,7 @@ Part of CrawlLama — same license as main project.
 **A:** Yes, set `enable_resource_monitoring=False`.
 
 ### Q: How to skip LLM complexity analysis?
-**A:** Use `force_complexity` or adjust heuristics.
+**A:** Use `force_complexity` (`"low"`, `"mid"`, or `"high"`) or adjust heuristics.
 
 ### Q: Does escalation work with `force_complexity`?
-**A:** No — complexity is fixed.
-
----
-
-**Good luck with the Adaptive Agent Hopping System! **
-
--
+**A:** No — complexity is fixed when `force_complexity` is set.

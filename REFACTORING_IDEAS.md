@@ -1,5 +1,9 @@
 # CrawlLama – Refactoring-Ideen
 
+> **Status:** Historical (Partially Implemented) | **Version:** v1.4.11 (reviewed on v1.4.12) | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+> **Review-Hinweis (2026-12-04):** Ursprüngliche Analyse vom 2026-07-23 (~52k Zeilen Python). Mehrere Top-Prioritäten wurden bis v1.4.12 bereits umgesetzt (u. a. Aufteilung von `app.py` in das `api/`-Package, `http_errors`-Helper, Retry-Scope-Fix, Entfernung des verwaisten `core/session_manager.py`, persistiertes API-Key-Secret, `utils/datetime_utils.py`, `core/prompt_budget.py`, `utils/redis_utils.py`, echte `semantic_weight`-Gewichtung in `hybrid_search`, Tor-geschützter `reverse_dns`-Helper). Die vollständige Analyse bleibt als historische Referenz erhalten.
+
 > Ergebnis einer codebasisweiten Analyse (≈52k Zeilen Python) durch 6 parallele
 > Subagents, aufgeteilt nach Bereichen: Entry-Points, Agent-Core, OSINT, Tools,
 > Utils, Core-Services. Erstellt am 2026-07-23.

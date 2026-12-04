@@ -1,127 +1,98 @@
 # Adaptive Hops – Quick Start Guide
-## What is Adaptive Hops?
-An **intelligent routing system** that **automatically selects the optimal agent** for every query:
-- **LOW Complexity** → `SearchAgent` (no tools, fast)
-- **MID Complexity** → `SearchAgent` with web tools
-- **HIGH Complexity** → `MultiHopReasoningAgent` (1–5 hops)
 
-## Installation
-All files are already in the project:
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+---
+
+**Navigation:**
+[Home](../../README.md) | [Docs](../README.md) | [Adaptive Hops Guide](../guides/ADAPTIVE_HOPS.md) | [API Usage](../guides/API_USAGE.md)
+
+---
+
+## What is Adaptive Hops?
+
+An **intelligent routing system** that **automatically selects the optimal agent** for every query:
+
+- **LOW Complexity** → `SearchAgent` (no tools, fast; explicit search-intent queries are floored to at least `MID`)
+- **MID Complexity** → `SearchAgent` with web tools (`max_hops_mid = 1`)
+- **HIGH Complexity** → `MultiHopReasoningAgent` (`max_hops_high = 5`, reduced to `2` under high resource load)
+
+Adaptive Hops is **built in and enabled by default** in both the CLI (`main.py`) and the REST API (`POST /query-adaptive`).
+
+---
+
+## Project Files
+
 ```
 core/
- ├── adaptive_hops.py # Core logic
- └── adaptive_integration.py # Integration layer
+├── adaptive_hops.py             # Complexity analysis & strategy selection (AdaptiveConfig, AdaptiveHopManager)
+└── adaptive_integration.py      # Execution & escalation layer (AdaptiveQueryProcessor, initialize_adaptive_system)
+api/
+├── startup.py                   # Initializes adaptive system on API startup
+├── models.py                    # AdaptiveQueryRequest / AdaptiveQueryResponse schemas
+└── routers/query.py             # POST /query-adaptive endpoint
 tests/
- ├── unit/test_adaptive_hops.py # Unit tests
- └── integration/test_adaptive_integration.py # Integration tests
-docs/guides/ADAPTIVE_HOPS.md # Full documentation
-```
-
-## Quick Start (3 Steps)
-
-### 1. Add Import
-In `app.py` after line 23:
-```python
-from core.adaptive_integration import initialize_adaptive_system
-```
-
-### 2. Initialize System
-In `app.py` after line 295 (after `multihop_agent` init):
-```python
-# Initialize adaptive system
-adaptive_manager = None
-adaptive_processor = None
-try:
- adaptive_manager, adaptive_processor = initialize_adaptive_system(
- llm=agent.llm,
- agent=agent,
- multihop_agent=multihop_agent,
- system_monitor=system_monitor,
- performance_tracker=performance_tracker
- )
- logger.info("Adaptive system initialized")
-except Exception as e:
- logger.error(f"Failed to initialize adaptive system: {e}")
-```
-
-### 3. Add Endpoint
-In `app.py` after line 768 (after `/query` endpoint):
-```python
-from typing import Dict, Any, List, Optional
-from pydantic import BaseModel, Field, validator
-
-class AdaptiveQueryRequest(BaseModel):
- query: str = Field(..., min_length=1, max_length=MAX_QUERY_LENGTH)
- force_complexity: Optional[str] = None
- enable_escalation: bool = True
-
- @validator('query')
- def sanitize_query_input(cls, v):
- return sanitize_query(v)
-
-class AdaptiveQueryResponse(BaseModel):
- answer: str
- confidence: Optional[float]
- strategy: Dict[str, Any]
- metadata: Dict[str, Any]
- steps: Optional[int] = None
- search_queries: Optional[List[str]] = None
- reasoning_path: Optional[List[str]] = None
-
-@app.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=[Depends(check_rate_limit)])
-async def query_adaptive_endpoint(request: AdaptiveQueryRequest):
- if not adaptive_processor:
- raise HTTPException(status_code=503, detail="Adaptive system not available")
- result = adaptive_processor.process_query(
- query=request.query,
- force_complexity=request.force_complexity,
- enable_escalation=request.enable_escalation
- )
- return AdaptiveQueryResponse(**result)
+├── unit/test_adaptive_hops.py               # Unit tests
+└── integration/test_adaptive_integration.py # Integration tests
+docs/guides/ADAPTIVE_HOPS.md                 # Full documentation
 ```
 
 ---
 
-## Test It
+## Quick Start
 
-### Option A: Run the Adaptive Tests
-```bash
-pytest tests/unit/test_adaptive_hops.py tests/integration/test_adaptive_integration.py
-```
-Exercises all features: complexity analysis, strategy decisions, escalation, etc.
+### Option 1: Interactive CLI (Always On)
 
-### Option B: Test API Endpoint
-1. Start server:
+Start CrawlLama — every non-OSINT query is routed through the Adaptive System automatically:
+
 ```bash
-python app.py
+./run.sh          # Windows: run.bat
 ```
-2. Send request:
+
+To toggle the Adaptive Intelligence Report in the CLI output, set `ui.show_adaptive_report` in `config.json`.
+
+### Option 2: REST API (`/query-adaptive`)
+
+1. Start the FastAPI server:
+   ```bash
+   ./run_api.sh   # Windows: run_api.bat
+   ```
+2. Send an adaptive query:
+   ```bash
+   curl -X POST "http://localhost:8000/query-adaptive" \
+     -H "X-API-Key: your-api-key" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "query": "Compare AI in healthcare vs manufacturing",
+       "enable_escalation": true
+     }'
+   ```
+3. Example response (`AdaptiveQueryResponse`):
+   ```json
+   {
+     "answer": "...",
+     "confidence": 0.85,
+     "strategy": {
+       "complexity": "high",
+       "agent_type": "MultiHopReasoningAgent",
+       "max_hops": 5,
+       "reasoning": ["High complexity: MultiHop with 5 hops"]
+     },
+     "metadata": {
+       "attempts": 1,
+       "elapsed_time": 12.5,
+       "escalation_history": []
+     },
+     "steps": 3,
+     "search_queries": ["..."],
+     "reasoning_path": ["..."]
+   }
+   ```
+
+### Option 3: Run the Adaptive Tests
+
 ```bash
-curl -X POST "http://localhost:8000/query-adaptive" \
- -H "X-API-Key: your-api-key" \
- -H "Content-Type: application/json" \
- -d '{
- "query": "Compare AI in healthcare vs manufacturing",
- "enable_escalation": true
- }'
-```
-3. Check response:
-```json
-{
- "answer": "...",
- "confidence": 0.85,
- "strategy": {
- "complexity": "high",
- "agent_type": "MultiHopReasoningAgent",
- "max_hops": 5,
- "reasoning": ["High complexity: MultiHop with 5 hops"]
- },
- "metadata": {
- "attempts": 1,
- "elapsed_time": 12.5,
- "escalation_history": []
- }
-}
+uv run pytest tests/unit/test_adaptive_hops.py tests/integration/test_adaptive_integration.py
 ```
 
 ---
@@ -130,94 +101,94 @@ curl -X POST "http://localhost:8000/query-adaptive" \
 
 ### Simple Query (LOW)
 ```bash
-curl ... -d '{"query": "What is Python?"}'
-# → SearchAgent, no tools, ~0.8s
+curl -X POST "http://localhost:8000/query-adaptive" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What is Python?"}'
+# → SearchAgent, no tools
 ```
 
 ### Web Search Query (MID)
 ```bash
-curl ... -d '{"query": "Latest AI news 2025"}'
-# → SearchAgent + web tools, ~2.5s
+curl -X POST "http://localhost:8000/query-adaptive" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Latest AI news 2026"}'
+# → SearchAgent + web tools
 ```
 
 ### Complex Query (HIGH)
 ```bash
-curl ... -d '{"query": "Compare X and Y, analyze trends, recommend best option"}'
-# → MultiHopReasoningAgent, 5 hops, ~15s
+curl -X POST "http://localhost:8000/query-adaptive" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Compare X and Y, analyze trends, recommend best option"}'
+# → MultiHopReasoningAgent, up to 5 hops
 ```
 
 ### Force Complexity
 ```bash
-curl ... -d '{"query": "Simple question", "force_complexity": "high"}'
-# → Forces MultiHopAgent even for simple queries
+curl -X POST "http://localhost:8000/query-adaptive" \
+  -H "X-API-Key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Simple question", "force_complexity": "high"}'
+# → Forces MultiHopReasoningAgent (valid values: "low", "mid", "high")
 ```
 
 ---
 
 ## How It Works
+
 ```
 Query → Complexity Analysis → Strategy Decision → Agent Execution
- │ │
- ├─ LLM Classification ├─ Resource Check
- ├─ Length Heuristic ├─ Agent Selection
- └─ Keyword Detection └─ Configuration
- ↓ (if confidence < 0.5)
- Escalation Loop
- LOW → MID → HIGH
+         │                     │
+         ├─ LLM Classification ├─ Resource Check (CPU / Memory)
+         ├─ Length Heuristic   ├─ Agent Selection
+         ├─ Keyword Detection  └─ Hop / Tool Configuration
+         └─ Search-Intent Floor
+               ↓ (if confidence < 0.5)
+         Escalation Loop: LOW → MID → HIGH (max 2 escalations)
 ```
 
 ---
 
 ## Features
-- **Automatic Complexity Detection**
- - LLM-based + heuristics
- - 3 levels: LOW, MID, HIGH
-- **Confidence-Based Escalation**
- - Auto-upgrade on low confidence
- - Max 2 escalation attempts
-- **Resource-Based Degradation**
- - Downgrades complexity under high CPU/memory
- - Reduced hops in degraded mode
-- **Flexible Configuration**
- - All thresholds customizable
- - Feature toggles for monitoring/escalation
-- **Detailed Metrics**
- - Complexity breakdown
- - Strategy reasoning
- - Escalation history
- - Resource status
+
+- **Automatic Complexity Detection:** Deterministic LLM classification (`temperature=0`) combined with length heuristics, whole-word keyword detection, and an explicit search-intent floor (EN + DE)
+- **Confidence-Based Escalation:** Auto-upgrades `LOW → MID → HIGH` when answer confidence falls below `confidence_low` (`0.5`), up to 2 escalation attempts
+- **Resource-Based Degradation:** Reduces hops (`degraded_mode_max_hops = 2`) or downgrades complexity when CPU (`> 80%`) or memory (`> 85%`) is constrained
+- **Flexible Configuration:** All thresholds customizable via `AdaptiveConfig`
+- **Detailed Metrics:** Returns `strategy` and `metadata` (attempts, elapsed time, escalation history)
 
 ---
 
-## Customize Configuration
+## Customize Configuration (Python API)
+
 ```python
 from core.adaptive_hops import AdaptiveConfig
+from core.adaptive_integration import initialize_adaptive_system
 
 custom_config = AdaptiveConfig(
- max_hops_high=3, # Reduce high-complexity hops
- cpu_threshold_high=70.0, # Stricter CPU limit
- confidence_low=0.6, # Higher escalation threshold
- enable_resource_monitoring=False # Disable monitoring
+    max_hops_high=3,                  # Reduce high-complexity hops
+    cpu_threshold_high=70.0,          # Stricter CPU limit (%)
+    confidence_low=0.6,               # Higher escalation threshold
+    enable_resource_monitoring=False, # Disable resource monitoring
 )
-# Pass custom_config during initialization
+
+adaptive_manager, adaptive_processor = initialize_adaptive_system(
+    llm=agent.llm,
+    agent=agent,
+    multihop_agent=multihop_agent,
+    config=custom_config,
+)
 ```
 
 ---
 
-## Next Steps
-1. **Read Full Docs**: `docs/guides/ADAPTIVE_HOPS.md`
- - Architecture
- - API reference
- - Best practices
- - Troubleshooting
-2. **Run Tests**: `pytest tests/unit/test_adaptive_hops.py tests/integration/test_adaptive_integration.py`
-3. **Use the API**: The `/query-adaptive` endpoint is already wired into `app.py`
-4. **Monitor in Production**: Use logs + `/stats` endpoint
+## Benefits
 
----
-
-## Benefits | Feature | Before | With Adaptive Hops |
-|--------|--------|--------------------|
+| Feature | Before | With Adaptive Hops |
+|---------|--------|--------------------|
 | Agent Selection | Manual (`use_multihop=true/false`) | **Automatic** based on complexity |
 | Performance | Fixed strategy | **Optimized per query** |
 | Resources | No adaptation | **Dynamic degradation** |
@@ -226,12 +197,8 @@ custom_config = AdaptiveConfig(
 
 ---
 
-## Support
-- **Full Docs**: `docs/guides/ADAPTIVE_HOPS.md`
-- **Integration Code**: The `/query-adaptive` endpoint in `app.py`
-- **Tests**: `tests/unit/test_adaptive_hops.py`, `tests/integration/test_adaptive_integration.py`
-- **Issues**: GitHub Issues
+## Next Steps
 
----
-
-**Happy Adaptive Hopping!**
+- **Full Documentation:** [`docs/guides/ADAPTIVE_HOPS.md`](../guides/ADAPTIVE_HOPS.md)
+- **API Reference:** [`docs/guides/API_USAGE.md`](../guides/API_USAGE.md)
+- **Tests:** `tests/unit/test_adaptive_hops.py`, `tests/integration/test_adaptive_integration.py`

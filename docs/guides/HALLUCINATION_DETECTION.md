@@ -1,14 +1,24 @@
 # Hallucination Detection & Quality Control
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [Plugins](PLUGIN_TUTORIAL.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [Plugins](PLUGIN_TUTORIAL.md)
 
 ---
 
 ## Overview
 
-The Hallucination Detection module (`core/hallu_detect.py`) provides comprehensive quality control for LLM-generated content through automatic detection of hallucinations, fact-checking, and context alignment analysis.
+The Hallucination Detection subsystem (`core/hallu/` package, re-exported via the compatibility facade `core/hallu_detect.py`) provides quality control for LLM-generated content through automatic detection of hallucinations, fact-checking, and context alignment analysis.
+
+Package layout (`core/hallu/`):
+- `detector.py` — main `HallucinationDetector` and `create_detector` / `get_detector` / `detect_hallucination`
+- `fact_checker.py` — Wikipedia and optional web-search claim verification
+- `context_analyzer.py` — context overlap and contradiction analysis
+- `result.py` — `HallucinationResult` dataclass
+- `cache.py` — thread-safe `LRUCache`
+- `constants.py` — `DEFAULT_CONFIG` and detection patterns
 
 ---
 
@@ -50,28 +60,34 @@ The Hallucination Detection module (`core/hallu_detect.py`) provides comprehensi
  "cache_enabled": true,
  "batch_size": 5,
  "warning_mode": "flag_response",
- "fact_checker": {
- "wikipedia_check": true,
- "web_search_check": false,
- "min_claim_length": 10
- },
- "context_analyzer": {
- "min_context_overlap": 0.3,
- "contradiction_threshold": 0.7
- }
+  "fact_checker": {
+    "wikipedia_check": true,
+    "web_search_check": false,
+    "min_claim_length": 10,
+    "wikipedia_timeout": 5.0,
+    "max_cache_size": 100
+  },
+  "context_analyzer": {
+    "min_context_overlap": 0.3,
+    "contradiction_threshold": 0.7
+  }
  }
 }
 ```
 
-### Parameter Explanation | Parameter | Description | Values | Default |
-|-----------|-------------|-------|----------|
-| `enabled` | Enables/disables detection | `true`/`false` | `false` |
+### Parameter Explanation
+
+| Parameter | Description | Values | Default |
+|-----------|-------------|--------|---------|
+| `enabled` | Enables/disables detection | `true`/`false` | `false` in `config.json.example` & `OllamaClient` (`true` for direct `create_detector()` calls) |
 | `detection_level` | Sensitivity level | `low`/`medium`/`high` | `medium` |
 | `hallucination_threshold` | Threshold for hallucination (0-1) | `0.0-1.0` | `0.7` |
 | `context_alignment_threshold` | Min. context alignment | `0.0-1.0` | `0.4` |
 | `fact_confidence_threshold` | Min. fact confidence | `0.0-1.0` | `0.6` |
 | `warning_mode` | How warnings are displayed | see below | `flag_response` |
 | `max_processing_time` | Max. processing time (seconds) | Number | `10.0` |
+| `fact_checker.wikipedia_timeout` | Timeout per Wikipedia lookup (seconds) | Number | `5.0` |
+| `fact_checker.max_cache_size` | LRU cache size for fact checks | Integer | `100` |
 
 ### Warning Modes
 
@@ -249,13 +265,10 @@ class HallucinationResult:
 
 ```bash
 # Hallucination Detection Tests
-python tests/quality/test_hallucination_detection.py
-
-# Integration in Test Suite
-pytest tests/quality/test_hallucination_detection.py -v
+uv run pytest tests/quality/test_hallucination_detection.py -v
 
 # Performance Tests (show the slowest test durations)
-python -m pytest tests/ -k hallucination --durations=10
+uv run pytest tests/ -k hallucination --durations=10
 ```
 
 ### Test Cases

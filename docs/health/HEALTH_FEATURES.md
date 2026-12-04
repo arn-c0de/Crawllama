@@ -1,8 +1,10 @@
-# Health Monitoring System v1.2 - Feature Overview
+# Health Monitoring System - Feature Overview
+
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Dashboard](HEALTH_DASHBOARD.md) | [Starter](DASHBOARD_STARTER.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Dashboard](HEALTH_DASHBOARD.md) | [Starter](DASHBOARD_STARTER.md)
 
 ---
 
@@ -100,9 +102,9 @@ print(f"P95: {stats.p95_duration_ms}ms")
 ### 4. Alert System (`alert_system.py`)
 **Intelligent Warning System with Rules**
 
- Features:
-- Rule-based alerts
-- 4 priority levels (INFO/WARNING/ERROR/CRITICAL)
+Features:
+- Rule-based alerts (CPU, memory, and disk rules share the `MetricThresholdRule` base class)
+- 4 priority levels (`INFO` / `WARNING` / `ERROR` / `CRITICAL`)
 - Cooldown mechanism (prevents spam)
 - Alert history with acknowledgement
 - Custom alert rules
@@ -366,7 +368,7 @@ No additional installation needed!
 ## Troubleshooting
 
 ### Problem: "No module named 'rich'"
-**Solution:** `pip install rich psutil`
+**Solution:** `uv sync` (both `rich` and `psutil` are core dependencies in `pyproject.toml`)
 
 ### Problem: Dashboard shows no metrics
 **Solution:** Wait 1-2 seconds after start for first metrics
@@ -403,6 +405,10 @@ No additional installation needed!
 
 ## Version History
 
+**v1.4.12**
+- Unified CPU, memory, and disk alert rules under `MetricThresholdRule`
+- Dashboard counts test errors and timeouts as failures
+
 **v1.2.0 (2025-10-24)**
 - System Monitor (CPU, RAM, Disk, Network)
 - Component Health Checker (6 components)
@@ -410,9 +416,4 @@ No additional installation needed!
 - Alert System (8 default rules)
 - Rich Terminal Dashboard
 - Integration Helpers (Decorators, Context Manager)
-- Comprehensive documentation
-- Test suite
-
----
-
-**Made with for CrawlLama v1.2**
+- Comprehensive documentation and test suite

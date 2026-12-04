@@ -1,6 +1,8 @@
 # Contributing to CrawlLama
 
-Thank you for your interest in contributing to **CrawlLama**! 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+Thank you for your interest in contributing to **CrawlLama**!
 We welcome **all types of contributions**—bug fixes, new features, documentation, tests, translations, and design improvements.
 
 ---
@@ -76,11 +78,9 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 ## Development Setup
 
 ### Prerequisites
-- Python 3.10+ (recommended: 3.12) 
-- Git 
-- Ollama (for LLM inference) 
-- Virtual Environment
-Here’s the updated **Quick Start / Setup** section in English, including the alternative `setup.bat` / `setup.sh` option:
+- Python 3.11.5+ (recommended: 3.12; automatically managed by `uv`)
+- Git
+- Ollama (for local LLM inference)
 
 ## Quick Start
 
@@ -93,18 +93,19 @@ Here’s the updated **Quick Start / Setup** section in English, including the a
 git clone https://github.com/arn-c0de/Crawllama.git
 cd Crawllama
 
-# Install dependencies with uv (creates the virtual environment)
-# Add the testing extra to pull in pytest, pytest-cov, pytest-mock, etc.
-uv sync --extra testing
+# Install dependencies with uv (creates .venv)
+# Add extras as needed (testing, api, osint, all)
+uv sync --extra all --extra testing
 
 # Ollama setup
-ollama pull qwen3:4b
+ollama pull qwen3:8b
 
-# Copy environment config
+# Copy configuration templates
 cp .env.example .env
+cp config/config.json.example config.json
 # Edit .env with API keys if needed
 
-# Run tests
+# Run tests (or ./full-screening.sh for pytest + arena)
 uv run pytest tests/ -v
 ```
 
@@ -122,7 +123,7 @@ setup.bat
 ./setup.sh
 ```
 
-> Both scripts automatically create a virtual environment, install dependencies, pull the Ollama model, and copy `.env.example` to `.env`.
+> Both scripts automatically install/use `uv`, create `.venv`, sync selected feature extras, create directories, copy `.env.example` → `.env` (with a generated API key) and `config/config.json.example` → `config.json`, install the `crawllama` launcher, and check Ollama status.
 
 ---
 

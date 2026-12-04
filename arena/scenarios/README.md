@@ -1,5 +1,7 @@
 # Arena scenario format (schema v1)
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 Checked-in fixtures are **JSON** (PyYAML is not yet a direct dependency — plan
 §18). Each file in `cases/` is one `Scenario`; each file in `suites/` is one
 `Suite` (an ordered list of scenario ids). Validation is strict: unknown fields
@@ -12,7 +14,7 @@ are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
   "schema_version": 1,
   "id": "adaptive.low_confidence_escalates.v1",  // stable, unique
   "category": "escalation",                        // free-form grouping
-  "driver": "adaptive",                            // mock | tool | memory | adaptive (Milestone A)
+  "driver": "adaptive",                            // adaptive | agent | compliance | fallback | hallucination | live_agent | memory | mock | multihop | osint | plugin | tool
   "input": { "...": "driver-specific payload" },
   "fixture_mode": "pure",                          // pure | replay | live
   "expect": {
@@ -32,7 +34,7 @@ are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
 }
 ```
 
-## Driver `input` payloads (Milestone A)
+## Driver `input` payloads
 
 | driver | `input` fields |
 |---|---|
@@ -42,6 +44,10 @@ are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
 | `memory` | `email`, `note?` |
 | `adaptive` | `query`, `force_complexity` (low\|mid\|high), `confidence`, `enable_escalation` |
 | `osint` | `module` (email\|ip), `op`, `value`, `expected_fields[]` — pure offline OSINT leaf ops |
+| `hallucination` | `response`, `context`, `config?` — offline hallucination detector guard |
+| `compliance` | `query`, `query_type?` — OSINT compliance allow/deny check |
+| `fallback` | `providers[]`, `fail_first?` — fallback manager chain |
+| `plugin` | `plugin_name` — allowlisted SHA-256 plugin load/invoke/unload |
 | `agent` | `query`, `answer` — real `SearchAgent` (web off) with an injected fake LLM |
 | `multihop` | `query`, `answer`, `max_hops` — real `MultiHopReasoningAgent` (web neutralised) + fake LLM |
 | `live_agent` | `query`, `enable_web?`, `keywords[]`, `forbidden[]?`, `reference?` — real agents, **real model from the profile**, CLI routing |
@@ -56,6 +62,7 @@ suite, not `smoke`.
 
 - **`smoke`** — deterministic, network-/LLM-free; the CI regression gate.
 - **`capabilities`** — deterministic but heavier (constructs the real agents).
+- **`live`** — live tool suite (web search, page read, wiki, RAG). Not run in CI.
 - **`answers`** — live answer quality with a real model (`live_agent`). Stochastic and
   network-bound; never part of CI. See "Answer A/B" below.
 
@@ -77,9 +84,7 @@ no LLM-as-judge.
 The `smoke` suite is fully deterministic and requires **no network and no LLM**,
 so it is safe as a CI regression gate. RAG-over-fixtures is intentionally *not*
 in the smoke suite: Chroma's default embeddings download a model on first use
-(network), which violates the pure-CI contract; RAG arrives with the
-evidence/replay machinery in a later milestone.
-```
+(network), which violates the pure-CI contract.
 
 ## Answer A/B (`answers` suite + `arena judge`)
 

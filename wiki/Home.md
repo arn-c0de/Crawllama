@@ -1,6 +1,8 @@
 # CrawlLama Wiki
 
-CrawlLama is a high-performance, local AI Research Agent engineered for advanced Open Source Intelligence (OSINT) and complex multi-hop reasoning. It utilizes local Large Language Models (LLMs) via Ollama to provide a secure, private, and highly extensible research environment.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+CrawlLama is a high-performance, local AI Research Agent engineered for advanced Open Source Intelligence (OSINT) and complex multi-hop reasoning. It utilizes local Large Language Models (LLMs) via Ollama (plus optional cloud providers) to provide a secure, private, and highly extensible research environment.
 
 ---
 
@@ -53,11 +55,12 @@ Utilizing LangGraph, the agent performs iterative research cycles:
 
 ### OSINT Intelligence Suite
 CrawlLama provides a robust suite of tools for Open Source Intelligence:
-- **Email Intelligence:** Validation, MX record analysis, and breach detection.
-- **Phone Intelligence:** Carrier identification, normalization, and country detection.
-- **IP Intelligence:** Geolocation, ISP verification, and reputation scoring.
-- **Social Intelligence:** Automated profile discovery across 12 platforms.
-- **Advanced Operators:** Support for `site:`, `inurl:`, `filetype:`, and other advanced search parameters.
+- **Email Intelligence:** Validation, MX record analysis (skipped in Tor mode), and modular breach detection (`core/osint/sources/`).
+- **Phone Intelligence:** Carrier identification, E.164 normalization (`+` and `00` prefixes), and 11-country auto-detection.
+- **IP & Domain Intelligence:** Geolocation, ISP/ASN verification, Tor-guarded reverse DNS, cloud-range prefix matching, VPN/proxy hints, DNS/WHOIS/SSL checks.
+- **Social Intelligence:** Automated profile discovery across 12 platforms (via `username:` or `@handle`, plus optional LinkedIn API).
+- **Company Intelligence:** Natural-language company OSINT reports with official domain selection and signal extraction.
+- **Advanced Operators:** Support for `site:`, `inurl:`, `filetype:`, `country:`, `lang:`, `region:`, and more.
 
 ### RAG and Search
 - **Hybrid Search:** Combines semantic vector search with traditional keyword matching.
@@ -74,11 +77,9 @@ Integrate CrawlLama into existing workflows via a robust RESTful interface.
 - **Key Endpoints:** `/query`, `/osint/query`, `/memory`, and `/health`.
 - **Security:** Integrated API key authentication, CSRF protection, role-based access control, and configurable rate limiting.
 
-### Health Monitoring Dashboard
-A live monitoring interface for system-wide visibility:
-- **System Metrics:** Real-time tracking of CPU, RAM, and Disk utilization.
-- **Component Status:** Health checks for Ollama, RAG, Cache, and Tools.
-- **Performance Logs:** Response latency tracking and error diagnostics.
+### Health Monitoring & Model Arena
+- **Health Dashboard:** Live Rich terminal monitor (`--monitor`) and Tkinter GUI test dashboard (`--tests`) tracking CPU, RAM, Disk, component health, and latency percentiles.
+- **Model Arena (`python -m arena`):** Deterministic CI regression suites (`smoke`, `capabilities`) plus live answer A/B evaluation (`answers` suite + `arena judge`).
 
 ## Getting Started
 

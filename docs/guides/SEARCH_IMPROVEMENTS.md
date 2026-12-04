@@ -1,6 +1,8 @@
 # Search Improvements Guide
 
-This document explains the recent search quality improvements in CrawlLama.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+This document explains CrawlLama's search provider fallback, region/language targeting, and relevance re-ranking system.
 
 ## What Was Improved
 
@@ -56,7 +58,7 @@ It also fixes email operator parsing so later operators are no longer swallowed 
 
 ## Configuration
 
-`config.json` / `config.json.example`:
+`config.json` / `config/config.json.example`:
 
 ```json
 {
@@ -112,8 +114,9 @@ Without keys, DuckDuckGo remains the primary source and fallback will skip unava
 ## Relevant Files
 
 - `tools/web_search.py`
+- `tools/search_ranking.py`
 - `core/agent/tools_flow.py`
 - `core/agent/osint_flow.py`
 - `core/osint/query_parser.py`
 - `tools/tool_registry.py`
-- `config.json.example`
+- `config/config.json.example`

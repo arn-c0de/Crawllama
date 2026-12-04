@@ -1,8 +1,10 @@
 # CrawlLama - Quick Start Guide
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** 
+**Navigation:**
 [Home](../../README.md) | [Docs](../README.md) | [Installation](INSTALLATION.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md) | [OSINT](../osint/OSINT_USAGE.md)
 
 ---
@@ -10,15 +12,15 @@
 ## Installation in 5 Minutes
 
 ### Step 1: Check Prerequisites
-- **Python 3.10+** installed 
-- **Ollama** installed and running 
-- **Git** to clone the repository 
+- **Python 3.11.5+** (automatically managed by `uv` during setup)
+- **Ollama** installed and running (or a cloud LLM API key)
+- **Git** to clone the repository
 
 ### Step 2: Clone Repository
 ```bash
 git clone https://github.com/arn-c0de/Crawllama.git
 cd Crawllama
-````
+```
 
 ### Step 3: Run Setup Script
 
@@ -35,11 +37,12 @@ chmod +x setup.sh
 ./setup.sh
 ```
 
-The script automatically installs:
+The script automatically:
 
-* Python dependencies
-* Required directories
-* Copies `.env.example` → `.env`
+* Installs `uv` and syncs Python dependencies into `.venv`
+* Creates required directories (`data/`, `logs/`, `plugins/`)
+* Copies `.env.example` → `.env` (with a generated API key) and `config/config.json.example` → `config.json`
+* Installs the `crawllama` launcher command in `~/.local/bin`
 
  **Note:** Installing dependencies (e.g., `torch`, `sentence-transformers`) may take **5–10 minutes** on first run.
 
@@ -58,13 +61,13 @@ Project + `venv` + optional models: ~1–2 GB (can increase with larger models).
 Approx. model sizes:
 
 * `qwen3:4b` → 2–4 GB
-* `qwen3:8b` → 8–12 GB
-* `deepseek-r1:8b` → 6–10 GB
-* `llama3:7b` → 6–9 GB
+* `qwen3:8b` → 5–12 GB
+* `deepseek-r1:8b` → 5–10 GB
+* `llama3.1:8b` → 5–9 GB
 * `mistral:7b` → 4–8 GB
-* `phi3:14b` → 12–20+ GB
+* `phi3:14b` → 8–20+ GB
 
-> Note: Sizes vary depending on format (FP16, INT8) and extra assets.
+> Note: Sizes vary depending on quantization format (Q4, Q8, FP16) and extra assets.
 
 ---
 
@@ -77,11 +80,11 @@ ollama pull qwen3:8b
 Other options:
 
 ```bash
-ollama pull deepseek-r1:8b # Strong reasoning
-ollama pull qwen3:4b # Smaller, faster
-ollama pull llama3:7b # Larger, more accurate
-ollama pull mistral:7b # Good for reasoning
-ollama pull phi3:14b # High-performance, more RAM
+ollama pull deepseek-r1:8b  # Strong reasoning
+ollama pull qwen3:4b        # Smaller, faster
+ollama pull llama3.1:8b     # Strong general model
+ollama pull mistral:7b      # Fast 7B model
+ollama pull phi3:14b        # High-performance, more RAM
 ```
 
 ---
@@ -143,14 +146,20 @@ Edit `config.json`:
 
 ---
 
-## Common Commands | Windows | Linux/macOS | Description |
+## Common Commands
+
+| Windows | Linux/macOS | Description |
 | ----------------------- | ------------------------ | ---------------- |
 | `run.bat` | `./run.sh` | Interactive mode |
 | `run.bat "Question"` | `./run.sh "Question"` | Direct question |
 | `run.bat --stats` | `./run.sh --stats` | Show stats |
 | `run.bat --clear-cache` | `./run.sh --clear-cache` | Clear cache |
 | `run.bat --no-web` | `./run.sh --no-web` | Offline mode |
+| `run.bat --model <name>` | `./run.sh --model <name>` | Override model |
 | `run.bat --debug` | `./run.sh --debug` | Debug mode |
+| `run.bat --setup-keys` | `./run.sh --setup-keys` | Interactive API key setup |
+
+> Built-in interactive commands are slash-prefixed: `/help`, `/stats`, `/settings`, `/clear`, `/export`, `/export-report md`, `/exit`.
 
 ---
 
@@ -207,18 +216,18 @@ The capital of Germany is **Berlin** (since 1990).
  How many inhabitants does Berlin have?
 Berlin has about **3.7 million** people (2024).
 
- stats
+ /stats
 {
- "tools_available": 3,
- "web_enabled": true,
- "model": "qwen3:4b",
- "cache": {
- "total_files": 2,
- "total_size_mb": 0.05
- }
+  "tools_available": 3,
+  "web_enabled": true,
+  "model": "qwen3:8b",
+  "cache": {
+    "total_files": 2,
+    "total_size_mb": 0.05
+  }
 }
 
- exit
+ /exit
 Goodbye!
 ```
 

@@ -1,9 +1,10 @@
 # Export Report Guide
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 Save any generated OSINT or research report to an encrypted local file for archiving or downstream use.
 
-### Version
-**1.0.0** – Introduced in 1.4.9 (Issue #39)
+> Introduced in v1.4.9 (Issue #39); encrypted at rest with Fernet since v1.4.12.
 
 ---
 
@@ -148,7 +149,7 @@ All information was collected from open internet sources at the time of research
 | Component | Location |
 |---|---|
 | Export logic | `core/report_exporter.py` |
-| CLI command handler | `main.py` — `interactive_mode()` |
+| CLI command handler | `cli/commands.py` — `_cmd_export_report()` |
 | Unit tests | `tests/unit/test_report_exporter.py` |
 
 ### Public API (`core/report_exporter.py`)
@@ -172,6 +173,5 @@ else:
 
 ## Related
 
-- [`/export`](../guides/CLI_PROVIDER_SELECTION.md) — export the memory store (different from reports)
-- [OSINT Usage](../osint/OSINT_USAGE.md) — how reports are generated
+- [OSINT Usage](../osint/OSINT_USAGE.md) — how OSINT reports are generated and `/export` memory exports
 - [Company Intelligence](../osint/COMPANY_INTELLIGENCE.md) — company OSINT report structure

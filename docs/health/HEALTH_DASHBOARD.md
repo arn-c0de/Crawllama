@@ -1,8 +1,10 @@
 # CrawlLama Health Dashboard
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Features](HEALTH_FEATURES.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Features](HEALTH_FEATURES.md)
 
 ---
 
@@ -22,13 +24,13 @@ A comprehensive Tkinter-based test management dashboard for CrawlLama.
 
 ### Requirements
 
-```bash
-# Basic requirements
-pip install pytest pytest-json-report pytest-timeout
+`pyperclip` is installed by default as a core dependency in `pyproject.toml`. Install the testing extra (which includes `pytest`, `pytest-mock`, `pytest-cov`, `pytest-asyncio`, `pytest-timeout`, and `pytest-json-report`) with `uv`:
 
-# Optional for clipboard support
-pip install pyperclip
+```bash
+uv sync --extra testing
 ```
+
+If `pytest-json-report` is ever unavailable, `TestRunner` automatically falls back to text output parsing.
 
 ### Tkinter Installation
 
@@ -51,21 +53,31 @@ sudo pacman -S tk
 ### Starting the Dashboard
 
 ```bash
-python health-dashboard.py
+# Interactive menu (choose Live Monitor or GUI Test Dashboard)
+uv run python health-dashboard.py
+
+# Launch GUI Test Dashboard directly
+uv run python health-dashboard.py --tests
+
+# Or use the starter script
+./health-dashboard.sh      # Windows: health-dashboard.bat
 ```
 
-This opens the Health Dashboard GUI.
+This opens the Health Dashboard GUI. Errors and timeouts during test runs are counted as failures.
 
 ### Controls
 
 #### 1. **Test Overview**
 - Left side: Hierarchical view of all tests
-- Tests are grouped by categories:
- - UNIT - Unit tests
- - INTEGRATION - Integration tests
- - OSINT - OSINT tests
- - ROBUSTNESS - Robustness tests
- - MULTIHOP - Multi-hop reasoning tests
+- Tests are grouped by directory/filename categories:
+  - `UNIT` — Unit tests
+  - `INTEGRATION` — Integration tests
+  - `OSINT` — OSINT tests
+  - `QUALITY` — Quality & hallucination detection tests
+  - `ROBUSTNESS` — Robustness & fallback tests
+  - `MULTIHOP` — Multi-hop reasoning tests
+  - `SECURITY` — Security tests (SSRF, CSRF, XSS, RBAC, rate limiting, prompt injection)
+  - `OTHER` — Health monitoring & miscellaneous tests
 
 #### 2. **Status Cards** (Top)
 - **Passed** - Number of passed tests
@@ -167,13 +179,18 @@ core/health/
 
 ## Categorization
 
-Tests are automatically categorized based on filenames: | Category | Keywords | Examples |
-|-----------|----------|-----------|
-| Unit | cache, llm_client, rate_limiter | test_cache.py |
-| Integration | integration, web_search | test_integration.py |
-| OSINT | osint, ddgs | test_osint.py |
-| Robustness | robustness, error_simulation | test_robustness_simple.py |
-| Multihop | multihop_reasoning | test_multihop_reasoning.py |
+Tests are automatically categorized first by parent subdirectory (`tests/<category>/`) and then by filename keywords:
+
+| Category | Directory / Keywords | Examples |
+|----------|----------------------|----------|
+| Unit | `tests/unit/`, `cache`, `llm_client` | `test_cache.py` |
+| Integration | `tests/integration/`, `integration`, `web_search` | `test_integration.py` |
+| OSINT | `tests/osint/`, `osint` | `test_osint.py` |
+| Quality | `tests/quality/`, `hallucination` | `test_hallucination_detection.py` |
+| Robustness | `tests/robustness/`, `robustness`, `fallback` | `test_fallback_manager.py` |
+| Multihop | `tests/multihop/`, `multihop_reasoning` | `test_multihop_reasoning.py` |
+| Security | `tests/security/`, `ssrf`, `csrf`, `rbac` | `test_ssrf_protection.py` |
+| Other | `tests/other/`, fallback | `test_health_monitoring.py` |
 
 ## Parallel Execution
 
@@ -198,7 +215,7 @@ python -c "from core.health import TestCollector; print(TestCollector().discover
 
 ### "pytest not found"
 ```bash
-pip install pytest pytest-json-report
+uv sync --extra testing
 ```
 
 ### Tkinter ImportError
@@ -270,12 +287,12 @@ The dashboard can be easily extended:
 ## Support
 
 If you have problems:
-1. Check `pytest --version`
-2. Test manual execution: `pytest tests/test_example.py -v`
+1. Check `uv run pytest --version`
+2. Test manual execution: `uv run pytest tests/unit/test_cache.py -v`
 3. Check dashboard logs for errors
 4. **GitHub Issues:** [Crawllama Issues](https://github.com/arn-c0de/Crawllama/issues)
 5. **Support Email:** [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
 
 ## License
 
-Part of the CrawlLama project © 2025
+Part of the CrawlLama project.

@@ -1,10 +1,13 @@
 # Model Arena & Regression Harness
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 The **arena** (`arena/` package, run via `python -m arena`) is CrawlLama's
 reproducible testing, benchmarking and A/B-comparison subsystem. It answers
 questions `pytest` and the health dashboard cannot:
 
 - *Did my refactor make domain analysis better or worse?* → **before/after gate**
+- *Did a prompt, code, or model change improve real answers?* → **live `answers` suite + `arena judge`**
 - *Is `llama3.1:8b` actually better than another model for this suite?* → **tournament**
 - *Which capabilities have no scenario yet?* → **coverage report**
 - *How does the same target drift over time?* → **history / drift**
@@ -14,7 +17,8 @@ adaptive hops) rather than reinventing measurement. The full design lives in
 [`MODEL_ARENA_PLAN.md`](../../MODEL_ARENA_PLAN.md); this guide is the operational
 how-to.
 
-> **Status:** Milestones A–F implemented. The scenario format reference is in
+> **Scope:** Milestones A–F plus the live `answers` A/B suite (`live_agent` driver +
+> `arena judge`) are implemented. The scenario format reference is in
 > [`arena/scenarios/README.md`](../../arena/scenarios/README.md); external
 > scheduling is in [`arena/scenarios/SCHEDULING.md`](../../arena/scenarios/SCHEDULING.md).
 
@@ -39,20 +43,22 @@ how-to.
         compare · tournament · coverage · history · retention
 ```
 
-**Key design fact — the arena is deterministic and offline by design.** Every
-driver injects a **`FakeLLM`** and disables network access, so a run is fully
-reproducible and safe as a CI gate. This means:
+**Two execution modes:**
 
-- The **profile's `provider`/`model` do not drive live inference** today. They are
-  recorded in the run **manifest** as *comparison-identity* dimensions — labels
-  that say *which configuration a result belongs to* so `compare`/`tournament`
-  can group and diff runs correctly. Running "with ollama" means running the
-  deterministic suite under an ollama-labelled manifest, not calling Ollama.
-- The world is frozen (fixtures / disabled web), so any difference between two
-  runs is attributable to **code** or **scenario** changes, not the live web.
-
-This is deliberate (plan §7, §17): comparability is the whole point, and a live
-LLM's non-determinism would swamp the signal.
+1. **Deterministic offline CI suites (`smoke`, `capabilities`):** Every offline
+   driver injects a **`FakeLLM`** and disables network access, so runs are fully
+   reproducible and safe as a CI gate. In these suites, the profile's
+   `provider`/`model` serve as *comparison-identity* labels in the manifest, and
+   the world is frozen so any diff is attributable to **code** or **scenario**
+   changes.
+2. **Live answer A/B (`answers` suite via `live_agent` driver) & live tools (`live` suite):**
+   `live_agent` passes the profile's real `provider`/`model`/`params` (`DriverContext.profile`)
+   to the production `SearchAgent` + `MultiHopReasoningAgent` + Adaptive System,
+   routing queries identically to the CLI (OSINT bypass, adaptive escalation) with
+   isolated per-scenario session/memory/embeddings and cache disabled (`config.json`
+   is read, never written). Stored runs are then compared offline with `arena judge`
+   so the agent model and the judge model never compete for the same GPU. Live suites
+   are stochastic and **not** meant for CI.
 
 ---
 
@@ -96,7 +102,8 @@ All commands are subcommands of `python -m arena` and accept a global
 | `show <run_id>` | Show one run's manifest + per-scenario results. |
 | `compare --before <id> --after <id>` | Before/after diff + regression gate over two existing runs. |
 | `compare-sha --before <ref> --after <ref> --suite S` | Check out two git SHAs into worktrees, run the suite in each, and compare. |
-| `coverage` | Capability coverage report (drivers/tools → scenarios). |
+| `judge --before <id> --after <id>` | Blind A/B + B/A LLM-judged comparison (and reference-based pointwise scores) of two stored `answers` runs. Flags: `--judge-url`, `--judge-model`, `--no-pointwise`, `--min-margin` (default `2`), `--gate`, `--format {md\|json}`. |
+| `coverage` | Capability coverage report (drivers/tools → scenarios). Flag: `--gate`. |
 | `tournament --profiles a,b,c --suite S` | Run one suite across N profiles and rank them. |
 | `history --target T` | Longitudinal timeline for a target. |
 | `retention [--delete <id>] [--rebuild-index]` | Delete a run's artifacts / rebuild the index. |
@@ -127,6 +134,28 @@ uv run python -m arena compare --before <run_a> --after <run_b> \
 The comparator refuses (or flags) mismatched manifests rather than silently
 comparing incomparable runs.
 
+### Live answer A/B & LLM judge
+
+```bash
+# 1. Run the live answers suite against two profiles or code states
+uv run python -m arena run --suite answers \
+    --profile arena/scenarios/profiles/ollama-qwen3-4b.json
+uv run python -m arena run --suite answers \
+    --profile arena/scenarios/profiles/ollama-llama31-8b.json
+
+# 2. Judge the two stored runs offline via an OpenAI-compatible judge endpoint
+uv run python -m arena judge --before <run_a> --after <run_b> \
+    --judge-url http://127.0.0.1:8081/v1 \
+    --min-margin 2 --gate --format md
+```
+
+- Runs blind A/B + B/A pairwise preference plus reference-based pointwise scoring
+  (rubric `v2` scores correctness first and caps fabricated content at `0.2`; pass
+  `--no-pointwise` to halve judge calls).
+- Reports win/tie/loss and paired bootstrap CI. `--gate` fails only when net losses
+  (`losses - wins`) meet or exceed `--min-margin` (default `2`) to absorb single-item
+  live-web variance.
+
 ### Tournament
 
 ```bash
@@ -155,20 +184,21 @@ list of scenario ids. Full format: [`arena/scenarios/README.md`](../../arena/sce
 | `smoke` | Operators, cache, memory, adaptive escalation, offline OSINT, hallucination guard, compliance, fallback, plugin load/invoke/unload. **The CI regression gate.** | none |
 | `capabilities` | The **real** `SearchAgent` (context-only) and `MultiHopReasoningAgent`, built offline with an injected fake LLM. Heavier. | none |
 | `live` | Network-bound tools: web search, page read, wiki, RAG. **Not run in CI.** | requires network/embeddings |
+| `answers` | 12 real end-to-end questions (knowledge, reasoning, hallucination traps, web/wiki, multi-hop, analysis, code, search operators, IP OSINT) scored with keyword groups, forbidden strings, and reference answers for `arena judge`. **Not run in CI.** | live LLM + network |
 
 ### Drivers
 
 Each scenario names a driver that adapts one production capability to the arena:
 
 ```
-adaptive  agent  compliance  fallback  hallucination
-memory    mock   multihop    osint     plugin        tool
+adaptive  agent  compliance  fallback  hallucination  live_agent
+memory    mock   multihop    osint     plugin         tool
 ```
 
-`agent` and `multihop` construct the real production agents but neutralise web
-access, isolate all filesystem state into the scenario workdir, and inject a
-`FakeLLM` that returns a canned answer while emitting `llm.completed` telemetry
-events (token source `estimated`). The rest are pure/offline leaf operations.
+`agent` and `multihop` construct the real production agents offline (neutralised
+web, isolated temp workdir, injected `FakeLLM`). `live_agent` runs the real
+production agents with the profile's live LLM and CLI-equivalent routing for
+answer-quality A/B. The rest are pure/offline leaf operations.
 
 ---
 
@@ -188,28 +218,36 @@ sole gate.
 
 ---
 
-## 6. Profiles (including "with ollama")
+## 6. Profiles (including Ollama)
 
-A **profile** is a JSON file (or the built-in `mock`) describing the
-configuration a run is labelled with:
+A **profile** is a JSON file (or the built-in `mock`) describing the model and
+generation parameters for a run:
 
 ```json
 {
   "id": "ollama-llama31-8b",
   "provider": "ollama",
   "model": "llama3.1:8b",
-  "params": { "temperature": 0.0, "seed": 0, "num_ctx": 16000 },
+  "params": {
+    "temperature": 0.0,
+    "seed": 0,
+    "num_ctx": 16384,
+    "max_tokens": 4096
+  },
   "code_state": "WORKTREE",
   "config_overrides": {}
 }
 ```
 
-Pass it by path: `--profile arena/scenarios/profiles/ollama-llama31-8b.json`.
-Every field lands in the run manifest so `compare --varying model` can A/B two
-model profiles fairly (same code, same scenarios, same scorer). As noted in §1,
-the profile labels the run; it does not (yet) trigger live Ollama inference.
+Checked-in profiles under `arena/scenarios/profiles/`:
+- `ollama-llama31-8b.json` (`llama3.1:8b`, `num_ctx=16384`, `max_tokens=4096`)
+- `ollama-qwen3-4b.json` (`qwen3:4b`, `num_ctx=16384`, `max_tokens=4096`)
+- Built-in: `mock` (`provider=mock, model=mock`)
 
-Built-in: `mock` (`provider=mock, model=mock`).
+Pass a profile by path: `--profile arena/scenarios/profiles/ollama-llama31-8b.json`.
+In offline suites (`smoke`, `capabilities`) the profile labels the manifest for
+comparability; in live suites (`answers` via `live_agent`) it drives actual model
+inference through `DriverContext.profile`.
 
 ---
 

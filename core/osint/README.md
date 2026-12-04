@@ -1,14 +1,12 @@
 # OSINT Module for CrawlLama
 
-**Version:** 1.2.0
-**Status:** Production Ready
-**Last Updated:** 2025-01-24
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
 ---
 
 ## Overview
 
-The OSINT (Open Source Intelligence) module provides advanced search capabilities, email/phone intelligence, and AI-powered query enhancement for investigative research.
+The OSINT (Open Source Intelligence) package (`core/osint/`) provides advanced search operators, email/breach intelligence (`core/osint/sources/`), phone intelligence, IP intelligence, domain intelligence, 12-platform social intelligence, company intelligence, and AI-powered query enhancement for authorized investigative research.
 
 ## Legal & Ethical Use Only
 
@@ -111,9 +109,9 @@ print(result['variations']) # Format variations
 - Number type identification (mobile, fixed, VoIP)
 - Format variations
 
-**Note:** Full phone intelligence requires `phonenumbers` library:
+**Note:** Full phone intelligence requires the OSINT extra (`phonenumbers`, `dnspython`):
 ```bash
-pip install phonenumbers
+uv sync --extra osint
 ```
 
 ### 4. AI Query Enhancement
@@ -279,20 +277,31 @@ username:john_doe site:github.com
 
 ```
 core/osint/
-├── __init__.py # Module exports
-├── query_parser.py # Advanced operator parsing
-├── email_intel.py # Email intelligence
-├── phone_intel.py # Phone intelligence
-├── social_intel.py # Social media intelligence
-├── query_enhancer.py # AI query enhancement
-├── compliance.py # Compliance & rate limiting
-└── README.md # This file
+├── __init__.py           # Module exports
+├── _common.py            # Shared helpers (incl. Tor-guarded reverse_dns)
+├── query_parser.py       # Advanced operator parsing (email:, phone:, ip:, domain:, username:, ...)
+├── email_intel.py        # Email intelligence & breach orchestration
+├── phone_intel.py        # Phone intelligence (E.164, +/00 prefixes, 11-country auto-region)
+├── ip_intel.py           # IPv4/IPv6 geolocation, ASN/ISP, cloud/VPN hints
+├── domain_intel.py       # DNS, WHOIS, SSL & subdomain analysis
+├── social_intel.py       # 12-platform social media intelligence
+├── linkedin_api_intel.py # Optional LinkedIn API client (--extra linkedin)
+├── company_intel.py      # Natural-language company intelligence
+├── query_enhancer.py     # AI query enhancement
+├── compliance.py         # Terms acceptance, whole-word blacklist & rate limits
+├── formatting.py         # Shared report formatters
+├── sources/              # Modular breach sources (HIBP, LeakCheck, IntelX, DeHashed, Snusbase, GitHub, Local DB, Paste)
+└── README.md             # This file
 
 tools/
-└── osint_tool.py # Unified OSINT tool for agent
+├── osint_tool.py         # Unified OSINT tool for agent
+├── osint_formatting.py   # Tool-level formatting helpers
+├── osint_memory_ops.py   # Memory store integration
+└── import_breaches.py    # Local breach database importer (SQLite FTS5)
 
-data/osint_logs/ # Audit logs (auto-created)
+data/osint_logs/          # Audit logs (auto-created, keyed HMAC hashes)
 ├── osint_queries_YYYY-MM.jsonl
+├── breach_queries_YYYY-MM.jsonl
 ├── violations.jsonl
 └── terms_accepted.json
 ```
@@ -460,11 +469,11 @@ Logs are stored in: `data/osint_logs/osint_queries_YYYY-MM.jsonl`
 ## Testing
 
 ```bash
-# Run OSINT tests
-pytest tests/osint/test_osint.py -v
+# Run all OSINT tests
+uv run pytest tests/osint/ -v
 
 # Test specific module
-pytest tests/osint/test_social_intel.py -v
+uv run pytest tests/osint/test_social_intel.py -v
 ```
 
 ---
@@ -472,28 +481,28 @@ pytest tests/osint/test_social_intel.py -v
 ## Dependencies
 
 ```bash
-# Core (required)
-pip install requests beautifulsoup4
+# Core dependencies (requests, beautifulsoup4, aiohttp, pysocks, ...)
+uv sync
 
-# Phone intelligence (optional but recommended)
-pip install phonenumbers
-
-# Full installation (uv-managed; includes the OSINT extra)
+# Full OSINT extra (phonenumbers, dnspython, ...)
 uv sync --extra osint
+
+# Optional LinkedIn API extra
+uv sync --extra linkedin
 ```
 
 ---
 
-## Future Enhancements (v1.3+)
+## Implemented & Planned Enhancements
 
-- [] HaveIBeenPwned API integration
-- [x] Social media profile discovery ( Added in v1.2)
-- [] Advanced social graph visualization
-- [] Breach database search
-- [] Darknet monitoring integration
-- [] Real-time social media monitoring
-- [] ML-based fake account detection
-- [] Export to report formats (PDF, JSON)
+- [x] Modular breach sources (`core/osint/sources/`: HIBP, LeakCheck, IntelX, DeHashed, Snusbase, GitHub, Local DB)
+- [x] Social media profile discovery (12 platforms + optional LinkedIn API)
+- [x] IP, Domain & Company Intelligence
+- [x] Encrypted report exports (`/export-report md|txt`)
+- [ ] Company History Intelligence (Wayback Machine — see `docs/osint/COMPANY_HISTORY_PLAN.md`)
+- [ ] Advanced social graph visualization
+- [ ] Real-time social media monitoring
+- [ ] ML-based fake account detection
 
 ---
 

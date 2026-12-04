@@ -1,17 +1,19 @@
 # API Reference
 
-CrawlLama provides a robust REST API powered by FastAPI, allowing for seamless integration into custom applications and automated workflows.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+CrawlLama provides a robust REST API powered by FastAPI (`api/`), allowing seamless integration into custom applications and automated workflows.
 
 ## Authentication
 
 Authentication is handled via an API Key passed in the `X-API-Key` header.
 
 ```bash
-# Set in .env
+# Set in .env (min 32 characters)
 CRAWLLAMA_API_KEY=your_secure_api_key
 ```
 
-For local testing, `CRAWLLAMA_DEV_MODE=true` can be set to bypass authentication.
+For local testing, `CRAWLLAMA_DEV_MODE=true` bypasses authentication/CSRF **only for loopback clients** (`127.0.0.1` / `::1`). Remote clients always require full authentication. Each authenticated principal gets an isolated conversation session (`api/sessions.py`), and managed API keys act for the principal they were issued to.
 
 ## Core Endpoints
 
@@ -52,11 +54,11 @@ Retrieves stored intelligence (emails, phones, IPs, domains, usernames, notes).
 Returns memory store statistics.
 
 #### POST /memory/remember
-Stores a new piece of intelligence.
+Stores a new piece of intelligence (`email`, `phone`, `ip`, `username`, `domain`, `note`). Requires the **user** role and CSRF token.
 - **Payload:** `{"category": "email", "value": "target@example.com"}`
 
 #### DELETE /memory/forget
-Deletes specific entries or entire categories.
+Deletes specific entries or entire categories. Requires the **user** role and CSRF token.
 
 ### System and Diagnostics
 
@@ -70,10 +72,10 @@ Returns the status of all system components (LLM, Cache, RAG, Agent).
 Returns operational statistics, including token usage and performance metrics.
 
 #### GET /config
-Retrieves the current active configuration (sensitive values are redacted).
+Retrieves the current active configuration (sensitive values, including URL credentials and secrets in lists, are redacted). Requires the **admin** role.
 
 #### PATCH /config
-Updates a single configuration value. Requires the **admin** role.
+Updates a single configuration value (with type validation). Requires the **admin** role and CSRF token.
 - **Payload:** `{"category": "llm", "key": "temperature", "value": 0.8}`
 
 #### GET /context/status
@@ -85,16 +87,16 @@ Returns the active security configuration (rate limits, enabled features).
 ## Cache and Session
 
 - **GET /cache/stats:** Returns cache statistics.
-- **POST /cache/clear:** Flushes the search and reasoning cache.
-- **POST /session/save:** Persists the current session state to the database.
-- **POST /session/load:** Reloads the persisted session state.
-- **POST /session/clear:** Resets the current conversation history.
+- **POST /cache/clear:** Flushes the search and reasoning cache. (User role + CSRF)
+- **POST /session/save:** Persists the principal's current conversation session state. (User role + CSRF)
+- **POST /session/load:** Reloads the principal's persisted session state. (User role + CSRF)
+- **POST /session/clear:** Resets the principal's current conversation history. (User role + CSRF)
 
 ## Plugin Management
 
 - **GET /plugins:** Lists all available and loaded plugins.
-- **POST /plugins/{name}/load:** Dynamically loads a verified plugin. (Admin only)
-- **POST /plugins/{name}/unload:** Safely unloads a plugin. (Admin only)
+- **POST /plugins/{name}/load:** Dynamically loads an allowlisted, SHA-256-verified plugin via `PluginManager`. (Admin only + CSRF)
+- **POST /plugins/{name}/unload:** Safely unloads a plugin. (Admin only + CSRF)
 - **GET /tools:** Lists all available tools.
 
 ## Security and Administration

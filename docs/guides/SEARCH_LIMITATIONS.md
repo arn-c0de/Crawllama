@@ -1,8 +1,10 @@
 # Search Engine Limitations
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [Plugins](PLUGIN_TUTORIAL.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Search Improvements](SEARCH_IMPROVEMENTS.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [Plugins](PLUGIN_TUTORIAL.md)
 
 ---
 
@@ -85,10 +87,8 @@ For OSINT analyses with many results:
 3. Set the environment variable: `BRAVE_API_KEY=your_key_here`
 
 ### Status
-- DuckDuckGo: Free, no API keys, but only ~10 results
-- Brave: Free (with API key), up to 20+ results
-- Serper: Free (with API key), up to 100+ results
+- DuckDuckGo: Free, no API keys, typically capped at ~10 results
+- Brave: Free tier (with API key), up to 20+ results
+- Serper: Free tier (with API key), up to 100+ results
 
----
-
-**Last Updated:** October 24, 2025
+See [Search Improvements Guide](SEARCH_IMPROVEMENTS.md) for automatic provider fallback and ranking profiles.

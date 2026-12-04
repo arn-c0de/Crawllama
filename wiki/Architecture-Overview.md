@@ -1,22 +1,26 @@
 # Architecture Overview
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 CrawlLama is designed as a modular, local-first research platform. Its architecture prioritizes privacy, extensibility, and robust error handling.
 
 ## Directory Structure
 
-- **core/**: The engine of the application. Contains the agent logic, adaptive hopping system, LangGraph orchestrator, OSINT intelligence suite (`core/osint/`), health monitoring system (`core/health/`), and the API security managers (CSRF, RBAC, audit logging, API keys).
-- **tools/**: Individual modules for external interactions (Search, Wikipedia, Page Reading, RAG).
-- **utils/**: Shared utility functions for logging, validation, rate limiting, and resource monitoring.
-- **plugins/**: Directory for user-contributed extensions.
-- **data/**: Persistence layer for caching, embeddings, and session history.
-- **tests/**: Comprehensive test suite covering unit, integration, and security scenarios.
+- **`api/`**: Modular FastAPI REST server (`routers/`, `middleware.py`, `dependencies.py`, `security_config.py`, `sessions.py`, `startup.py`, `models.py`).
+- **`cli/`**: Interactive CLI commands (`/help`, `/settings`, `/export-report`, ...), bootstrap, and settings editor.
+- **`core/`**: Core engine — `agent/` (`SearchAgent`), `adaptive_hops.py`, `langgraph_agent.py`, `hallu/` (hallucination detection), `memory/` (persistent OSINT store), `osint/` (+ `sources/`), `health/` (monitoring & test dashboard), and API security managers (CSRF, RBAC, audit logging, API keys).
+- **`arena/`**: Model Arena & regression harness (`python -m arena`, deterministic suites + live answer A/B with LLM judge).
+- **`tools/`**: External tool modules (Web Search, Search Ranking, Wikipedia, Page Reader, ChromaDB RAG, OSINT tools).
+- **`utils/`**: Shared utilities for logging, validation, SSRF-safe HTTP (`safe_fetch.py`), Tor mode (`tor_mode.py`), rate limiting, and resource monitoring.
+- **`plugins/`**: Directory for allowlisted, SHA-256-verified extensions.
+- **`data/`**: Runtime storage for caches, embeddings, session files, encrypted exports, and audit logs.
+- **`tests/`**: Comprehensive test suite covering unit, integration, OSINT, quality, arena, and security scenarios.
 
 ## Component Stack
 
 ### Large Language Model (LLM)
-- **Provider:** Ollama (Local).
-- **Default Model:** `qwen3:8b` (alternatives: DeepSeek-R1, Llama3).
-- **Integration:** Handled via `core/llm_client.py`.
+- **Local Provider (default):** Ollama (`qwen3:8b`, alternatives: `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`) via `core/llm_client.py`.
+- **Optional Cloud Providers:** OpenAI, Anthropic, and Groq via `core/cloud_llm_client.py` (with Tor SOCKS support via `httpx[socks]`).
 
 ### Agent Orchestration
 - **Adaptive Agent:** Dynamically selects agent complexity based on query intent.
@@ -36,8 +40,10 @@ CrawlLama is designed as a modular, local-first research platform. Its architect
 - **System:** Live dashboard and component checks (`core/health/`) covering Ollama, RAG, cache, and tools.
 
 ### Persistence and Caching
-- **Database:** SQLite (Session management).
-- **Cache:** TTL-based file system cache (with an in-memory LRU tier) for search results and reasoning paths.
+- **Sessions:** JSON persistence (`data/session.json`) in CLI mode; isolated per-principal sessions (`api/sessions.py`) in the REST API.
+- **Memory Store:** Persistent JSON store (`core/memory/`, `data/memory.json`) with atomic writes and corrupt-file recovery.
+- **Cache:** TTL-based JSON cache with atomic sync/async writes and LRU size eviction (`core/cache.py`).
+- **Distributed State (optional):** Redis for atomic `WATCH`/`MULTI` rate limiting, RBAC, and CSRF storage (automatic in-memory fallback).
 
 ## Execution Flow
 

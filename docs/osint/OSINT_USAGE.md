@@ -1,12 +1,10 @@
 # OSINT Features - Quick Guide
 
----
-
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md) | [Health](../health/HEALTH_MONITORING.md)
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
 ---
 
-**Version:** 1.4.1 | **Last Updated:** 2025-10-26
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md) | [Health](../health/HEALTH_MONITORING.md)
 
 ---
 
@@ -20,29 +18,34 @@ uv sync
 uv sync --extra osint
 
 # 3. Run CrawlLama
-python main.py
+./run.sh    # or: uv run python main.py
 
 # 4. Accept OSINT Terms (first time only)
 # Type "accept" when prompted
 ```
 
-### Ready to Use! (5 Intelligence Types)
+### Ready to Use! (Core Intelligence Types)
 
 ```bash
-# Email Intelligence - validates + web search
+# Email Intelligence - validates + modular breach sources + web search
 email:john.doe@company.com
 
-# Phone Intelligence - validates + web search 
+# Phone Intelligence - validates + carrier/region + web search
 phone:"+49 151 12345678"
 
-# IP Intelligence (NEW!) - comprehensive IP analysis
+# IP Intelligence - geolocation, ASN/ISP, reverse DNS (Tor-guarded), VPN/cloud hints
 ip:8.8.8.8
-192.168.1.1 # Auto-detects as IP
+192.168.1.1          # Auto-detects as IP
 
-# Social Intelligence (NEW!) - 12 platforms
+# Domain Intelligence - DNS, WHOIS, SSL, subdomains
+domain:example.com
+
+# Social Intelligence - 12 platforms (use username: or @handle)
 username:elonmusk
 @microsoft
-github # Auto-detects as username
+
+# Company Intelligence - structured company OSINT report
+analyse company Acme Corp
 
 # Advanced search operators
 site:github.com python machine learning
@@ -50,7 +53,9 @@ site:github.com python machine learning
 
 ---
 
-## Search Operators Reference | Operator | Purpose | Example |
+## Search Operators Reference
+
+| Operator | Purpose | Example |
 |----------|---------|---------|
 | `site:` | Search specific domain | `site:github.com python` |
 | `inurl:` | Text in URL | `inurl:profile "software engineer"` |
@@ -60,7 +65,9 @@ site:github.com python machine learning
 | `email:` | Email intelligence | `email:test@example.com` |
 | `phone:` | Phone intelligence | `phone:"+49151234567"` |
 | `ip:` | IP intelligence | `ip:8.8.8.8` |
+| `domain:` | Domain intelligence | `domain:example.com` |
 | `username:` | Social intelligence | `username:elonmusk` |
+| `country:` / `lang:` / `region:` | Regional/language search targeting | `site:example.com country:de` |
 | `-` | Exclude term | `python -java` |
 | `OR` | Either term | `site:linkedin.com OR site:xing.de` |
 
@@ -153,7 +160,7 @@ print(f"Variations: {result['variations']}")
  **Detects** mobile vs landline
  **Shows** up to 10 unique results
 
-**Note:** Install `phonenumbers` for full features: `pip install phonenumbers`
+**Note:** Install the OSINT extra for full phone parsing features: `uv sync --extra osint` (supports both `+` and `00` international dialing prefixes).
 
 ### Usage
 
@@ -209,16 +216,16 @@ print(f"Variations: {result['variations']}")
 
 ---
 
-## IP Intelligence (NEW!)
+## IP Intelligence
 
 ### What It Does
 
- **Validates** IPv4/IPv6 addresses and determines type (public/private/reserved)
- **Geolocation** using multiple free services (no API keys required)
- **ISP & Organization** identification from multiple sources
- **Security Analysis** including reputation scoring and VPN/proxy detection
- **Network Info** including reverse DNS, WHOIS, and routing information
- **Privacy-Compliant** - no external API dependencies
+- **Validates** IPv4/IPv6 addresses and determines type (public/private/reserved)
+- **Geolocation** using multiple free services (no API keys required)
+- **ISP & Organization** identification from multiple sources
+- **Security Analysis** including prefix-based cloud-range matching and VPN/proxy hints
+- **Network Info** including Tor-guarded reverse DNS, WHOIS, and routing information
+- **Privacy-Compliant** - no external API keys required; local reverse DNS is skipped when Tor mode is active to prevent DNS leaks
 
 ### Usage
 
@@ -261,10 +268,10 @@ Confidence: 95.2%
 
  Security Analysis:
  Classifications: cloud_hosting
- Reputation: Good (85/100)
+ VPN/Proxy Hint: No
 
  Data Sources: 3/4 services responded successfully
- Analysis completed at: 2025-10-26 14:30:15
+ Analysis completed at: 2026-12-04 14:30:15
 ```
 
 ### Python API
@@ -293,16 +300,16 @@ asyncio.run(analyze_ip())
 
 ---
 
-## Social Intelligence (Enhanced!)
+## Social Intelligence
 
 ### What It Does
 
- **12 Social Platforms**: GitHub, LinkedIn, Twitter, Instagram, Facebook, YouTube, Reddit, Pinterest, TikTok, Twitch, Telegram, Discord
- **Username Enumeration** across all platforms simultaneously
- **Profile Discovery** with enhanced data extraction
- **Cross-Platform Correlation** to link accounts
- **Free Data Extraction** - no API keys or registration required
- **Ethical Scraping** with robots.txt compliance and rate limiting
+- **12 Social Platforms**: GitHub, LinkedIn, Twitter, Instagram, Facebook, YouTube, Reddit, Pinterest, TikTok, Twitch, Telegram, Discord
+- **Username Enumeration** across all platforms simultaneously
+- **Profile Discovery** with enhanced data extraction
+- **Cross-Platform Correlation** to link accounts
+- **Free Data Extraction** - no API keys or registration required (optional `linkedin-api` extra supported)
+- **Ethical Scraping** with robots.txt compliance and rate limiting
 
 ### Usage
 
@@ -310,17 +317,16 @@ asyncio.run(analyze_ip())
 # Username search across all platforms
 username:elonmusk
 
-# Auto-detection (no operator needed)
-github
-microsoft
+# @handle syntax (also routes to Social Intelligence)
 @openai
 
 # Email-based discovery
-email:example@company.com # Also searches for social profiles
+email:example@company.com    # Also searches for social profiles
 
 # Platform-specific hints
 username:github site:github.com
 ```
+> **Note:** Single plain words without `username:` or `@` are treated as normal queries and do not trigger a 12-platform scan.
 
 ### Example Output
 
@@ -342,7 +348,9 @@ Profiles Found:
 Summary: Searched 12 platforms in 3.2 seconds
 ```
 
-### Supported Platforms | Platform | Check Methods | Data Extracted |
+### Supported Platforms
+
+| Platform | Check Methods | Data Extracted |
 |----------|---------------|----------------|
 | **GitHub** | Profile page, API endpoints | Name, bio, follower count, repos |
 | **LinkedIn** | Profile URLs, search results | Name, title, company, connections |
@@ -388,7 +396,9 @@ asyncio.run(search_username())
 
 **Requires:** Ollama running (`ollama serve`)
 
-### Features | Feature | Description | Example |
+### Features
+
+| Feature | Description | Example |
 |---------|-------------|---------|
 | **Query Variations** | Generate alternative queries | "security researcher" → "cybersecurity expert", "infosec specialist" |
 | **Operator Suggestions** | AI suggests best operators | "find LinkedIn profile" → `site:linkedin.com inurl:profile` |
@@ -461,7 +471,7 @@ site:example.com filetype:pdf
 site:linkedin.com "Example Corp"
 ```
 
-### � Social Media Investigation
+### Social Media Investigation
 
 ```bash
 # Username enumeration across all platforms
@@ -511,7 +521,9 @@ site:example.com filetype:pdf OR filetype:doc
 
 ## Compliance & Limits
 
-### Rate Limits (Per Hour) | Query Type | Limit |
+### Rate Limits (Per Hour)
+
+| Query Type | Limit |
 |------------|-------|
 | Email searches | 50 |
 | Phone searches | 50 |
@@ -521,7 +533,7 @@ site:example.com filetype:pdf OR filetype:doc
 
 ### Prohibited Terms
 
-Queries with these terms are blocked:
+Queries containing these whole words are blocked (partial-word matches such as `"Spyder"` or `"hackathon"` are allowed):
 - `password`, `hack`, `crack`, `exploit`
 - `stalk`, `spy`, `surveillance`
 
@@ -543,16 +555,17 @@ All queries logged in: `data/osint_logs/`
 
 ---
 
-## Troubleshooting | Issue | Solution |
+## Troubleshooting
+
+| Issue | Solution |
 |-------|----------|
-| **Terms not accepted** | Run `python main.py` and type `accept` |
+| **Terms not accepted** | Run `./run.sh` (or `uv run python main.py`) and type `accept` |
 | **Rate limit exceeded** | Wait 1 hour or increase limits in `config.json` |
-| **Phone intelligence basic** | Run `pip install phonenumbers` |
-| **IP/Social features not working** | Run `pip install aiohttp beautifulsoup4` |
+| **Phone intelligence basic** | Run `uv sync --extra osint` |
 | **Ollama not running** | Run `ollama serve` (for AI features) |
-| **Prohibited content** | Remove blacklisted terms (hack, password, stalk, etc.) |
-| **Social platforms timeout** | Check internet connection, some platforms may be blocked |
-| **IP services unavailable** | Normal - system uses multiple services, some may be down |
+| **Prohibited content** | Remove blacklisted whole words (`hack`, `password`, `stalk`, etc.) |
+| **Social platforms timeout** | Check internet connection; some platforms may rate-limit or block requests |
+| **IP services unavailable** | Normal - system uses multiple services, some may be temporarily down |
 
 ### Increase Rate Limits
 
@@ -572,28 +585,26 @@ Edit `config.json`:
 
 ## Resources
 
-- **Test Suite:** `pytest tests/osint/test_osint.py`
+- **Test Suite:** `uv run pytest tests/osint/`
 - **Module Docs:** [core/osint/README.md](../../core/osint/README.md)
+- **Company Intelligence:** [COMPANY_INTELLIGENCE.md](COMPANY_INTELLIGENCE.md)
+- **Social Intelligence:** [SOCIAL_INTELLIGENCE.md](SOCIAL_INTELLIGENCE.md)
+- **Phone Intelligence:** [PHONE_INTELLIGENCE.md](PHONE_INTELLIGENCE.md)
 
 ---
 
-## All Features Summary (5 Intelligence Types) | Feature | Operator | Data Sources | Validation | AI Enhancement |
-|---------|----------|--------------|------------|----------------|
-| **Email Intelligence** | `email:` | LinkedIn, GitHub, Twitter, Facebook + Social Discovery | Syntax, MX, Disposable | Variations |
-| **Phone Intelligence** | `phone:` | Format variations, Web search | Country, Carrier, Type | Formats |
-| **IP Intelligence** | `ip:` | 4 Geolocation services, WHOIS, Security | IPv4/IPv6, Type detection | Auto-detection |
-| **Social Intelligence** | `username:` | 12 Platforms simultaneously | Profile validation, Data extraction | Auto-detection |
-| **Search Operators** | `site:`, `inurl:`, etc. | DuckDuckGo, Multiple engines | N/A | Suggestions |
-| **Query Enhancement** | Auto-detect | N/A | Auto query-type detection | Variations, Entity Detection |
+## All Features Summary
 
-### New in v1.4.1
-
-- **IP Intelligence**: Complete IPv4/IPv6 analysis without API keys
-- **Enhanced Social Intelligence**: 12 platforms with profile data extraction 
-- **Auto-Detection**: Smart query type recognition
-- **Privacy-First**: No external API dependencies
-- **Ethical Scraping**: Robots.txt compliance and rate limiting
+| Feature | Operator / Trigger | Data Sources | Validation | AI Enhancement |
+|---------|--------------------|--------------|------------|----------------|
+| **Email Intelligence** | `email:` | Modular breach sources (HIBP, LeakCheck, IntelX, DeHashed, Snusbase, GitHub, Local DB) + Web & Social | Syntax, MX (skipped in Tor mode), Disposable | Variations |
+| **Phone Intelligence** | `phone:` | Format variations (`+` and `00`), Web search | Country, Carrier, Type | Formats |
+| **IP Intelligence** | `ip:` or IP address | Multiple geolocation services, WHOIS, Reverse DNS (Tor-guarded), Cloud/VPN hints | IPv4/IPv6, Type detection | Auto-detection |
+| **Domain Intelligence** | `domain:` | DNS, WHOIS, SSL, Subdomains | Hostname validation | Web enrichment |
+| **Social Intelligence** | `username:` or `@handle` | 12 Platforms simultaneously (optional LinkedIn API) | Profile validation, Data extraction | Cross-platform correlation |
+| **Company Intelligence** | `analyse company ...` | Official domain, registry, news, LinkedIn/web | Entity & domain matching | Structured report |
+| **Search Operators** | `site:`, `inurl:`, `country:`, etc. | DuckDuckGo + Brave / Serper fallback | N/A | Ranking profiles |
 
 ---
 
-**Remember:** Use OSINT features responsibly and ethically! 
+**Remember:** Use OSINT features responsibly and ethically!

@@ -1,8 +1,10 @@
-# Health Monitoring Dashboard v1.2
+# Health Monitoring Dashboard
+
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Dashboard](HEALTH_DASHBOARD.md) | [OSINT](../osint/OSINT_USAGE.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Dashboard](HEALTH_DASHBOARD.md) | [OSINT](../osint/OSINT_USAGE.md)
 
 ---
 
@@ -234,8 +236,10 @@ results = monitored_search("Python tutorials")
 
 ## Alert Rules
 
-### Default Rules | Rule | Threshold | Level | Description |
-|-------|-------------|-------|--------------|
+### Default Rules
+
+| Rule | Threshold | Level | Description |
+|------|-----------|-------|-------------|
 | CPU Warning | 85% | WARNING | High CPU usage |
 | CPU Error | 95% | ERROR | Critical CPU usage |
 | Memory Warning | 85% | WARNING | High RAM usage |
@@ -290,20 +294,12 @@ alerts.add_rule(CustomAlertRule())
 
 ### Dashboard Won't Start
 
-**Problem**: `ModuleNotFoundError: No module named 'rich'`
+**Problem**: `ModuleNotFoundError: No module named 'rich'` or `psutil`
 
-**Solution**:
+**Solution**: Sync the managed environment (`rich` and `psutil` are core dependencies in `pyproject.toml`):
 ```bash
-pip install rich psutil
-```
-
-### No System Metrics
-
-**Problem**: Metrics not displayed
-
-**Solution**: Ensure `psutil` is installed:
-```bash
-pip install psutil
+uv sync
+uv run python health-dashboard.py --monitor
 ```
 
 ### Component Checks Fail

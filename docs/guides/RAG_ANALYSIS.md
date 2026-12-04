@@ -1,10 +1,13 @@
 # RAG Implementation - Complete Analysis
 
-[Back to Overview](../README.md)
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
 ---
 
-# RAG Implementation - Complete Analysis
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Search Improvements](SEARCH_IMPROVEMENTS.md) | [OSINT Usage](../osint/OSINT_USAGE.md)
+
+---
+
 ## Table of Contents
 1. [Overview](#overview)
 2. [Architecture](#architecture)
@@ -112,16 +115,16 @@ self.collection = self.client.get_or_create_collection(
 - **Automatic saving** on every `.add()` or `.upsert()`
 - **Collection Name:** `web_documents` (configurable)
 ### Fallback Mode
-**File:** `tools/rag.py:46-76, 94-96`
-If ChromaDB is unavailable:
+**File:** `tools/rag.py`
+If ChromaDB is unavailable during startup:
 ```python
 except Exception as e:
- logger.warning(f"RAG system initialization failed: {e}")
- logger.warning("RAG functionality will be disabled")
- self.client = None
- self.collection = None
+    logger.warning(f"RAG system initialization failed: {e}")
+    logger.warning("RAG functionality will be disabled")
+    self.client = None
+    self.collection = None
 ```
-→ System continues without RAG capability
+→ System continues without RAG capability. Since v1.4.12, transient runtime errors do not permanently switch RAG off.
 ---
 ## Memory Systems
 ### Two Separate Systems!
@@ -134,10 +137,10 @@ except Exception as e:
 | Content | Crawled web pages, search results |
 | Access | Semantic similarity search |
 #### 2. Memory Store (JSON)
-**Purpose:** OSINT data (emails, phones, IPs, usernames)
+**Purpose:** OSINT data (emails, phones, IPs, usernames, domains, notes)
 | Property | Value |
 |----------|-------|
-| File | `core/memory_store.py` |
+| Package | `core/memory/` (facade: `core/memory_store.py`) |
 | Storage | `data/memory.json` |
 | Content | Structured intelligence data with metadata |
 | Access | Direct JSON access |
@@ -178,7 +181,7 @@ def add_documents(texts: List[str],
 INPUT: texts, metadatas, ids
  ↓
 1. ID GENERATION (if not provided)
- - HMAC-SHA3 hash of text (hmac_sha256_hex)
+ - HMAC-SHA3-256 hash of text (`hmac_sha256_hex`, defaults to `sha3_256`)
  - Prevents duplicates
  ↓
 2. METADATA PREPARATION
@@ -207,13 +210,13 @@ OUTPUT: Documents indexed & searchable
  )
  ```
 ### 3. Deduplication
-**File:** `tools/rag.py:103-104`
+**File:** `tools/rag.py`
 ```python
-# Generate HMAC-SHA3 hash as ID
+# Generate HMAC-SHA3-256 hash as ID (`hmac_sha256_hex` defaults to `sha3_256`)
 from utils.secure_hash import hmac_sha256_hex
 doc_id = hmac_sha256_hex(text)
 ```
-→ Same text = same ID → Automatic deduplication by ChromaDB
+→ Same text = same ID → Automatic deduplication (`_dedupe_by_id` + ChromaDB)
 ---
 ## Retrieval Mechanisms
 ### 1. Standard Search
@@ -273,12 +276,9 @@ def hybrid_search(query: str,
 ```
 **Combination:** Semantic + keyword search
 **Process:**
-1. Generate query variants:
- - Original query
- - Lowercase version
- - First 3 words
-2. Multi-query search with all variants
-3. Weighting: `semantic_weight` (0.0 - 1.0) — *note: this parameter is currently accepted but not yet applied; ranking is produced by the query-variant expansion in step 2.*
+1. Generate query variants (original, lowercase, first 3 words) and retrieve candidate documents via `multi_query_search`
+2. Score each candidate's lexical keyword overlap (plus exact-phrase bonus) against the query tokens
+3. Blend `hybrid_score = w * semantic_score + (1 - w) * keyword_score` (with `w = clamp(semantic_weight, 0.0, 1.0)`) and sort descending by `hybrid_score`
 ---
 ## Complete Workflow
 ### Scenario: User asks "What is RAG in AI?"
@@ -359,9 +359,9 @@ if context_tokens > max_context_tokens:
 **File:** `core/agent/agent.py` + `core/llm_client.py`
 ```python
 response = ollama_client.generate(
- prompt=final_prompt,
- model="llama2", # or configured model
- temperature=0.7
+    prompt=final_prompt,
+    model="qwen3:8b",  # or configured model
+    temperature=0.7
 )
 ```
 #### Step 7: Response to User
@@ -377,41 +377,38 @@ Sources:
 ---
 ## Configuration
 ### config.json RAG Settings
-**File:** `config.json:24-30`
+**File:** `config/config.json.example` (`"rag"` section)
 ```json
 {
- "rag": {
- "enabled": true,
- "embedding_model": "nomic-embed-text",
- "chunk_size": 500,
- "chunk_overlap": 50,
- "top_k": 10
- }
+  "rag": {
+    "enabled": true,
+    "embedding_model": "nomic-embed-text",
+    "chunk_size": 500,
+    "chunk_overlap": 50,
+    "top_k": 10
+  }
 }
 ```
 ### Path Configuration
 ```json
 {
- "paths": {
- "embeddings_dir": "data/embeddings"
- }
+  "paths": {
+    "embeddings_dir": "data/embeddings"
+  }
 }
 ```
-### Context Limits
+### Context Limits (Defaults in `config/config.json.example`)
 ```json
 {
- "context_limits": {
- "small": 4000,
- "medium": 6000,
- "large": 8000,
- "xlarge": 12000,
- "max_storage": 8000
- }
+  "context_limits": {
+    "small": 1500,
+    "medium": 2500,
+    "large": 3500,
+    "xlarge": 5000,
+    "max_storage": 3000
+  }
 }
 ```
-**Optimized for RTX 3080:**
-- Max Context Window: 16000 Tokens
-- Default: 4000 Tokens for RAG Context
 ### Runtime Parameters
 | Parameter | Value | Description |
 |-----------|-------|-------------|
@@ -422,34 +419,29 @@ Sources:
 ---
 ## Code References
 ### Main Implementations
-| File | Lines | Description |
-|------|-------|-------------|
-| `tools/rag.py` | 1-413 | **Complete RAG Implementation** |
-| | 49-63 | ChromaDB Initialization |
-| | 78-127 | `add_documents()` - Document Indexing |
-| | 167-226 | `search()` - Standard Search |
-| | 227-279 | `multi_query_search()` - Parallel Multi-Query |
-| | 281-318 | `hybrid_search()` - Hybrid Semantic+Keyword |
-| | 380-413 | `format_rag_results()` - Result Formatting |
+| File | Symbol | Description |
+|------|--------|-------------|
+| `tools/rag.py` | `RAGManager.__init__` | ChromaDB `PersistentClient` & collection setup |
+| | `RAGManager.add_documents` | Document indexing & batching |
+| | `RAGManager.search` | Standard semantic search |
+| | `RAGManager.multi_query_search` | Parallel multi-query search |
+| | `RAGManager.hybrid_search` | Weighted semantic + lexical keyword overlap (`semantic_weight` in `0.0..1.0`) |
+| | `format_rag_results` | Result formatting |
 ### Integration
-| File | Lines | Description |
-|------|-------|-------------|
-| `tools/tool_registry.py` | 8, 34-42 | RAG Import & Lazy Loading |
-| | 79-89 | RAG Tool Definition |
-| | 144-178 | `add_documents_to_rag()` API |
-| `core/agent/agent.py` | | RAG Tool Initialization |
-| | 1681 | `add_to_knowledge_base()` Public API |
+| File | Symbol | Description |
+|------|--------|-------------|
+| `tools/tool_registry.py` | `ToolRegistry` | Lazy RAG loading, `rag_search` tool & `add_documents_to_rag()` |
+| `core/agent/agent.py` | `SearchAgent.add_to_knowledge_base` | Public agent API for indexing documents |
 ### Context Management
-| File | Lines | Description |
-|------|-------|-------------|
-| `core/context_manager.py` | 105-153 | `split_into_chunks()` - Chunking |
-| | 223-269 | `build_prompt()` - Prompt Construction |
-| | 89-103 | `truncate()` - Token-based Truncation |
+| File | Symbol | Description |
+|------|--------|-------------|
+| `core/context_manager.py` | `split_into_chunks`, `build_prompt`, `truncate` | Chunking, prompt construction, token truncation |
+| `core/prompt_budget.py` | Pre-flight truncation | Shared LLM prompt budget guard |
 ### Configuration
-| File | Lines | Description |
-|------|-------|-------------|
-| `config.json` | 24-30 | RAG Settings |
-| `core/unified_loader.py` | 54-58 | Lazy-Loading Config |
+| File | Section | Description |
+|------|---------|-------------|
+| `config/config.json.example` | `"rag"`, `"paths"`, `"context_limits"` | Default RAG & context settings |
+| `core/unified_loader.py` | Lazy-loading config | On-demand loading of heavy tools |
 ---
 ## Key Insights
 ### Strengths
@@ -458,7 +450,7 @@ Sources:
 3. **Smart Chunking:** Sentence-based splitting with overlap
 4. **Flexible Search:** Standard, multi-query, hybrid modes
 5. **Lazy Loading:** RAG as "heavy" tool loaded on-demand
-6. **Deduplication:** HMAC-SHA3 hashing prevents duplicates
+6. **Deduplication:** HMAC-SHA3-256 hashing (`hmac_sha256_hex`) prevents duplicates
 ### Limitations
 1. **No Auto-Indexing:** Web search results NOT automatically added to RAG
 2. **Manual Population:** User must explicitly index documents

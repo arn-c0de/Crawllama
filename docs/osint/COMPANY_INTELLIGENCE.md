@@ -1,7 +1,8 @@
 # Company Intelligence Module - Developer Documentation
 
-**Module:** `core/osint/company_intel.py`  
-**Last Updated:** 2026-02-27
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+**Module:** `core/osint/company_intel.py`
 
 ---
 
@@ -73,7 +74,7 @@ Detects whether a query likely targets company intelligence.
 
 Current heuristics:
 - Action patterns in German/English (e.g. `analyze company ...`, `analysiere firma ...`)
-- Corporate suffixes (`AG`, `GmbH`, `Inc`, `LLC`, ...)
+- Corporate suffixes (`AG`, `GmbH`, `Inc`, `LLC`, ...) — short ambiguous words such as `ab`, `se`, or `spa` are guarded against false positives
 - Combined company + structure keywords (`company` + `board/ownership/holding/...`)
 
 ### `extract_company_name(query: str) -> str`
@@ -172,7 +173,7 @@ Candidate domains are extracted from all result URLs and scored:
 - `+1` if domain base length is at least 4
 - `+1` if the TLD is a common official one (`com`, `de`, `net`, `org`, `eu`, `io`)
 
-Best-scoring domain is selected as `official_domain` (only when its score is positive; otherwise no domain is returned).
+Best-scoring domain is selected as `official_domain` (only when its score is positive; otherwise no domain is returned). File names are excluded from domain extraction, and short subdomains do not count as official company domain matches.
 
 ---
 
@@ -215,7 +216,7 @@ Current tests are in:
 Run only this test file:
 
 ```bash
-pytest tests/osint/test_company_intel.py -q
+uv run pytest tests/osint/test_company_intel.py -q
 ```
 
 Covered behaviors:

@@ -2,14 +2,16 @@
  <h1> <img src="logo.ico" alt="CrawlLama Logo" width="64" height="64"> CrawlLama</h1>
 </div>
 
-![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+![Python Version](https://img.shields.io/badge/python-3.11.5%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightblue)
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 ![License](https://img.shields.io/badge/license-Non--Commercial-orange)
 ![Status](https://img.shields.io/badge/status-Active-success)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/arn-c0de/Crawllama)
 
-[Documentation](docs/README.md) | [Quickstart](docs/getting-started/QUICKSTART.md) | [API Guide](docs/guides/API_USAGE.md) | [Adaptive Hops](docs/getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
+[Documentation](docs/README.md) | [Quickstart](docs/getting-started/QUICKSTART.md) | [API Guide](docs/guides/API_USAGE.md) | [Tor Mode](docs/guides/TOR_MODE.md) | [Config Reference](docs/guides/CONFIG_REFERENCE.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
 
 [Project Website](https://arn-c0de.github.io/Crawllama/)
 
@@ -90,7 +92,7 @@ A locally-capable AI research agent with advanced intelligence features (local p
 - **Persistent memory store** – Survives `/clear`; stores emails, phones, IPs, usernames, domains and notes
 - **Memory store CRUD** – Full CRUD functionality with `forget` command
 - **Batch processing** – Analyze multiple emails or phones simultaneously with summary statistics
-- **IP intelligence** – IPv4/IPv6 analysis, geolocation, ISP info, security reputation and VPN detection
+- **IP intelligence** – IPv4/IPv6 analysis, geolocation, ISP/ASN info, Tor-guarded reverse DNS, cloud-range prefix matching and VPN/proxy hints
 - **Social intelligence** – Supports 12 platforms (GitHub, LinkedIn, Twitter, Instagram, Facebook, YouTube, Reddit, Pinterest, TikTok, Twitch, Telegram, Discord)
 - **AI query enhancement** – Query variations, operator suggestions, entity detection and auto-type detection
 - **Compliance module** – Rate limiting, terms of use, audit logging and robots.txt compliance
@@ -212,11 +214,11 @@ Note on disk space: After installation (including `venv`), the project typically
 Model download sizes (approximate):
 
 - `qwen3:4b` — ~**2–4 GB** (depending on format/quantization)
-- `qwen3:8b` — ~**8–12 GB**
-- `deepseek-r1:8b` — ~**6–10 GB**
-- `llama3:7b` — ~**6–9 GB**
+- `qwen3:8b` — ~**5–12 GB**
+- `deepseek-r1:8b` — ~**5–10 GB**
+- `llama3.1:8b` — ~**5–9 GB**
 - `mistral:7b` — ~**4–8 GB**
-- `phi3:14b` — ~**12–20+ GB**
+- `phi3:14b` — ~**8–20+ GB**
 
 Note: Model sizes vary significantly depending on the provider, format (FP16, INT8 quantization, etc.), and additional assets. Quantized models (e.g., INT8) can significantly reduce size, while FP32/FP16 or models with additional tokenizer/vocab files require more space. Plan for sufficient additional storage if using larger models or multiple models simultaneously.
 
@@ -286,12 +288,12 @@ uv run python main.py
 
 | Problem | Solution |
 |---------|--------|
-| `python not found` | Install Python 3.11+: [python.org](https://www.python.org/downloads/) |
-| `pip install` fails | Run `python -m pip install --upgrade pip` |
+| `python not found` | Install `uv` (manages Python 3.11.5+ automatically) or install Python 3.11.5+: [python.org](https://www.python.org/downloads/) |
+| `uv sync` fails | Check network access and run `uv sync` again (or `./setup.sh` / `setup.bat`) |
 | `ollama: command not found` | Install Ollama: [ollama.ai/download](https://ollama.ai/download) |
 | `Connection refused` (Ollama) | Start Ollama: `ollama serve` |
-| `ModuleNotFoundError` | Activate virtual environment: `venv\Scripts\activate` (Win) or `source venv/bin/activate` (Linux) |
-| Disk space full | Ensure at least 5 GB free for venv + model |
+| `ModuleNotFoundError` | Run via `uv run python main.py` or activate `.venv` (`.venv\Scripts\activate` on Win / `source .venv/bin/activate` on Linux) |
+| Disk space full | Ensure at least 5 GB free for `.venv` + model |
 
 ---
 
@@ -324,7 +326,7 @@ ollama serve
 
 # Load model
 ollama pull qwen3:8b
-# Alternative: qwen3:4b, deepseek-r1:8b, llama3:7b, mistral
+# Alternative: qwen3:4b, deepseek-r1:8b, llama3.1:8b, mistral:7b
 ```
 
 ## Usage
@@ -462,10 +464,9 @@ The agent automatically decides **when and how** to search:
  ip:8.8.8.8
  192.168.1.1 # Auto-detects as IP
 
-# Social Media Intelligence (12 Platforms)
+# Social Media Intelligence (12 Platforms; use username: or @handle)
  username:elonmusk
  @microsoft
- github # Auto-detects as username
 
 # File format search
  site:example.com filetype:pdf
@@ -508,7 +509,7 @@ python main.py "site:github.com python projects"
 python main.py "email:contact@example.com"
 
 # With specific model
-python main.py --model llama3:7b "Who discovered Einstein?"
+python main.py --model llama3.1:8b "Who discovered Einstein?"
 ```
 
 ### 5. FastAPI Server
@@ -537,29 +538,29 @@ uvicorn app:app --host 0.0.0.0 --port 8000
 
 **Memory Store (CRUD):**
 - `GET /memory` - Retrieve all stored entries
-- `POST /memory/remember` - Store value (email, phone, ip, username, domain; notes are CLI-only)
-- `GET /memory/recall/{category}` - Retrieve category (emails, phones, ips, etc.)
-- `DELETE /memory/forget` - Delete individual values, categories, or everything
+- `POST /memory/remember` - Store value (`email`, `phone`, `ip`, `username`, `domain`, `note`; requires `user` role + CSRF)
+- `GET /memory/recall/{category}` - Retrieve category (`emails`, `phones`, `ips`, `notes`, etc.)
+- `DELETE /memory/forget` - Delete individual values, categories, or everything (requires `user` role + CSRF)
 - `GET /memory/stats` - Memory store statistics
 
-**Session Management:**
-- `POST /session/clear` - Reset session
-- `POST /session/save` - Save session
-- `POST /session/load` - Load session
+**Session Management (Per-Principal Isolated):**
+- `POST /session/clear` - Reset principal session (`user` role + CSRF)
+- `POST /session/save` - Save principal session (`user` role + CSRF)
+- `POST /session/load` - Load principal session (`user` role + CSRF)
 
 **Cache:**
-- `POST /cache/clear` - Clear cache
+- `POST /cache/clear` - Clear cache (`user` role + CSRF)
 - `GET /cache/stats` - Cache statistics
 
 **Configuration:**
-- `GET /config` - Retrieve current configuration
-- `PATCH /config` - Modify configuration (llm, search, rag, cache, osint)
+- `GET /config` - Retrieve current configuration (redacted; `admin` role required)
+- `PATCH /config` - Modify configuration (`admin` role + CSRF required)
 - `GET /context/status` - Token usage & context status
 
 **Plugins & Tools:**
 - `GET /plugins` - List available plugins
-- `POST /plugins/{name}/load` - Load plugin
-- `POST /plugins/{name}/unload` - Unload plugin
+- `POST /plugins/{name}/load` - Load allowlisted, SHA-256-verified plugin (`admin` role + CSRF)
+- `POST /plugins/{name}/unload` - Unload plugin (`admin` role + CSRF)
 - `GET /tools` - List available tools
 
 **System:**
@@ -666,7 +667,7 @@ curl -X POST http://localhost:8000/plugins/example_plugin/load
 |--------|--------------|
 | `--no-web` | Offline mode (no web search) |
 | `--debug` | Enable debug mode |
-| `--model MODEL` | Override LLM model (e.g. qwen2.5:3b, gpt-4o-mini) |
+| `--model MODEL` | Override LLM model (e.g. `qwen3:8b`, `gpt-4o-mini`) |
 | `--config PATH` | Path to configuration file (default: config.json) |
 | `--stats` | Show agent statistics and exit |
 | `--clear-cache` | Clear cache and exit |
@@ -828,7 +829,7 @@ CRAWLLAMA_DEV_MODE=true
 | GPU/Hardware | Recommended max_tokens | Model |
 |-------------|----------------------|--------|
 | RTX 3080+ (10GB+) | 10,000 - 16,000 | qwen3:8b, deepseek-r1:8b |
-| RTX 3060/3070 (8GB) | 6,000 - 8,000 | qwen3:4b, llama3:7b |
+| RTX 3060/3070 (8GB) | 6,000 - 8,000 | qwen3:4b, llama3.1:8b |
 | CPU Only | 2,000 - 4,000 | qwen3:4b |
 
 **Tip:** Use the `/status` command to monitor your token usage in real-time!
@@ -881,7 +882,7 @@ Behavior and guarantees:
 - With Tor mode off, behavior is completely unchanged.
 
 > Note: Tor adds noticeable latency and some sites block Tor exit nodes —
-> expect slower fetches and occasional refusals.
+> expect slower fetches and occasional refusals. See [Tor Mode Guide](docs/guides/TOR_MODE.md) for full setup, API and troubleshooting details.
 
 ## Testing
 
@@ -947,26 +948,26 @@ class MyPlugin(Plugin):
 ## Technology Stack
 
 ### Core
-- **LLM**: Ollama (qwen3:4b, deepseek-r1:8b, llama3, mistral)
-- **Orchestration**: LangGraph (Multi-Hop Reasoning)
-- **Web Search**: duckduckgo-search, Brave API, Serper API
-- **RAG**: ChromaDB + Sentence Transformers
+- **LLM**: Ollama (`qwen3:8b`, `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`, `mistral:7b`) + optional OpenAI / Anthropic / Groq
+- **Orchestration**: LangGraph (Multi-Hop Reasoning) + Adaptive Hopping System
+- **Web Search**: `ddgs` (DuckDuckGo), Brave Search API, Serper API
+- **RAG**: Embedded ChromaDB (`PersistentClient`)
 
 ### Backend
-- **API**: FastAPI + Uvicorn
-- **Database**: SQLite (Sessions)
-- **Async**: aiohttp, asyncio
-- **Monitoring**: psutil
+- **API**: FastAPI + Uvicorn (modular `api/` package)
+- **Sessions & State**: Per-principal isolated API sessions (`api/sessions.py`), JSON CLI session (`data/session.json`), optional Redis for distributed rate limiting / RBAC / CSRF
+- **Async**: `aiohttp`, `aiohttp-socks`, `asyncio`
+- **Monitoring**: `psutil`, `rich`
 
 ### Utils
-- **HTML Parsing**: BeautifulSoup4
-- **CLI**: Rich (Formatting)
-- **Retry**: Tenacity
-- **Security**: cryptography
+- **HTML Parsing**: `beautifulsoup4`, `html5lib`
+- **CLI**: `rich`
+- **Retry**: `tenacity`
+- **Security**: `cryptography` (Fernet), keyed HMAC (`utils/secure_hash.py`), `pysocks` (Tor)
 
 ### Development
-- **Tests**: pytest, pytest-mock, pytest-cov
-- **CI/CD**: GitHub Actions (planned)
+- **Tests**: `pytest`, `pytest-mock`, `pytest-cov`, `pytest-asyncio`, `pytest-timeout`, `pytest-json-report` + Model Arena (`python -m arena`)
+- **CI/CD**: GitHub Actions (`.github/workflows/`)
 
 ## Documentation
 
@@ -1077,7 +1078,7 @@ Contributions are welcome!
 - When using cloud-based LLM APIs (e.g., Claude, OpenAI, Gemini), your queries are sent to external servers — **local processing is not guaranteed in this case**
 - No cloud services used by default
 - Full control over logs/cache
-- Session data stored locally in SQLite (`data/history/`); API keys stored encrypted
+- Session data stored locally (`data/session.json` in CLI; per-principal isolated sessions in the API); API keys and report exports stored encrypted with Fernet
 
 ### API Keys
 - Brave Search API: [brave.com/search/api](https://brave.com/search/api)
@@ -1163,24 +1164,27 @@ Built with:
  - [QUICKSTART.md](docs/getting-started/QUICKSTART.md) – 5-minute quickstart
  - [INSTALLATION.md](docs/getting-started/INSTALLATION.md) – Detailed installation
 - **Feature Guides**
- - [LANGGRAPH_GUIDE.md](docs/guides/LANGGRAPH_GUIDE.md) – Multi-Hop Reasoning
- - [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md) – OSINT Features
- - [OSINT_CONTEXT_USAGE.md](docs/osint/OSINT_CONTEXT_USAGE.md) – OSINT Context Usage
- - [SOCIAL_INTELLIGENCE.md](docs/osint/SOCIAL_INTELLIGENCE.md) – Social Intelligence
- - [PLUGIN_TUTORIAL.md](docs/guides/PLUGIN_TUTORIAL.md) – Plugin Development
- - [HALLUCINATION_DETECTION.md](docs/guides/HALLUCINATION_DETECTION.md) – Hallucination Detection
- - [SEARCH_LIMITATIONS.md](docs/guides/SEARCH_LIMITATIONS.md) – Search Limitations
+  - [ADAPTIVE_HOPS.md](docs/guides/ADAPTIVE_HOPS.md) – Adaptive Agent Hopping
+  - [API_USAGE.md](docs/guides/API_USAGE.md) – REST API Reference
+  - [ARENA.md](docs/guides/ARENA.md) – Model Arena & Live Answer A/B
+  - [CONFIG_REFERENCE.md](docs/guides/CONFIG_REFERENCE.md) – Full `config.json` & `.env` Reference
+  - [TOR_MODE.md](docs/guides/TOR_MODE.md) – Global Tor SOCKS5 Mode
+  - [LANGGRAPH_GUIDE.md](docs/guides/LANGGRAPH_GUIDE.md) – Multi-Hop Reasoning
+  - [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md) – OSINT Features
+  - [OSINT_CONTEXT_USAGE.md](docs/osint/OSINT_CONTEXT_USAGE.md) – OSINT Context Usage
+  - [SOCIAL_INTELLIGENCE.md](docs/osint/SOCIAL_INTELLIGENCE.md) – Social Intelligence
+  - [COMPANY_INTELLIGENCE.md](docs/osint/COMPANY_INTELLIGENCE.md) – Company Intelligence
+  - [PLUGIN_TUTORIAL.md](docs/guides/PLUGIN_TUTORIAL.md) – Plugin Development
+  - [HALLUCINATION_DETECTION.md](docs/guides/HALLUCINATION_DETECTION.md) – Hallucination Detection
+  - [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md) – Search Fallback & Ranking
+  - [SEARCH_LIMITATIONS.md](docs/guides/SEARCH_LIMITATIONS.md) – Search Limitations
 - **Health Monitoring**
- - [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md) – Health System
- - [HEALTH_DASHBOARD.md](docs/health/HEALTH_DASHBOARD.md) – Dashboard Usage
- - [HEALTH_FEATURES.md](docs/health/HEALTH_FEATURES.md) – Available Features
- - [DASHBOARD_STARTER.md](docs/health/DASHBOARD_STARTER.md) – Dashboard Starter
-- **Maintainer Docs**
- - `docs/development/RELEASE_PROCESS.md` – Release workflow (planned/maintainer note)
- - [SECRET_LEAK_RESPONSE.md](docs/security/SECRET_LEAK_RESPONSE.md) – Secret Leak Response Plan
- - `docs/development/PRE_RELEASE_CHECK.md` – Pre-release checklist (planned/maintainer note)
- - [PROJECT_STRUCTURE.md](docs/development/PROJECT_STRUCTURE.md) – Project Structure
-
----
-
-*Last Updated: 2026-03-18*
+  - [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md) – Health System
+  - [HEALTH_DASHBOARD.md](docs/health/HEALTH_DASHBOARD.md) – Dashboard Usage
+  - [HEALTH_FEATURES.md](docs/health/HEALTH_FEATURES.md) – Available Features
+  - [DASHBOARD_STARTER.md](docs/health/DASHBOARD_STARTER.md) – Dashboard Starter
+- **Development & Security**
+  - [PROJECT_STRUCTURE.md](docs/development/PROJECT_STRUCTURE.md) – Project Structure
+  - [api-security-guide.md](docs/security/api-security-guide.md) – API Security Hardening
+  - [SECRET_LEAK_RESPONSE.md](docs/security/SECRET_LEAK_RESPONSE.md) – Secret Leak Response Plan
+  - [SECURITY_AUDIT_2026-07-23.md](docs/SECURITY_AUDIT_2026-07-23.md) – Security Audit Report

@@ -1,8 +1,10 @@
 # LangGraph Multi-Hop Reasoning Guide
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Plugins](PLUGIN_TUTORIAL.md) | [OSINT](../osint/OSINT_USAGE.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Plugins](PLUGIN_TUTORIAL.md) | [OSINT](../osint/OSINT_USAGE.md)
 
 ---
 
@@ -170,23 +172,25 @@ print(result["reasoning_path"]) # Step-by-step reasoning
 ### Via CLI
 
 ```bash
-# There is no dedicated multi-hop CLI flag. In interactive mode (run
-# `python main.py` without a query), the adaptive processor automatically
-# routes sufficiently complex queries through the multi-hop reasoning agent.
-python main.py
+# There is no dedicated multi-hop CLI flag. In interactive and direct CLI modes
+# (`./run.sh` or `uv run python main.py`), the Adaptive System automatically
+# routes HIGH-complexity queries through MultiHopReasoningAgent.
+./run.sh
 ```
 
 ### Via API
 
 ```bash
 curl -X POST http://localhost:8000/query \
- -H "Content-Type: application/json" \
- -d '{
- "query": "Compare Python and JavaScript",
- "use_multihop": true,
- "max_hops": 3
- }'
+  -H "X-API-Key: your-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "Compare Python and JavaScript",
+    "use_multihop": true,
+    "max_hops": 3
+  }'
 ```
+You can also call `POST /query-adaptive` (optionally with `"force_complexity": "high"`) to let the Adaptive Hopping System manage routing and escalation automatically.
 
 ## Configuration
 
@@ -194,17 +198,18 @@ The LLM used for multi-hop reasoning is configured in the shared `llm` section o
 
 ```json
 {
- "llm": {
- "model": "qwen3:4b",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "ollama",
+    "model": "qwen3:8b",
+    "temperature": 0.7,
+    "max_tokens": 2048
+  }
 }
 ```
 
-Multi-hop reasoning itself is controlled **per request**, not via a `config.json` section.
+Multi-hop reasoning itself is controlled **per request** (or automatically by the Adaptive Hopping System), not via a `config.json` section.
 Enable it and bound the number of reasoning steps with the `use_multihop` and `max_hops`
-fields on the `/query` request body (see the example above).
+fields on the `/query` request body (see the example above). Confidence and quality scores returned by the LLM are parsed across common formats (`85`, `85/100`, `8.5/10`).
 
 ### Parameter Tuning
 

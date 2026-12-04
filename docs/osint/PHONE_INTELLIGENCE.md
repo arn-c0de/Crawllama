@@ -1,8 +1,8 @@
 # Phone Intelligence System - Developer Documentation
 
-**Version:** 1.4.5
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 **Module:** `core/osint/phone_intel.py`
-**Last Updated:** 2025-10-30
 
 ---
 
@@ -27,9 +27,9 @@ The Phone Intelligence system provides comprehensive phone number analysis with 
 
 ### Key Features
 
-- **International Support:** 11 countries (DE, GB, US, PL, FR, IT, ES, AT, CH, NL, BE)
+- **International Support:** 11 countries (DE, GB, US, PL, FR, IT, ES, AT, CH, NL, BE), including both `+` and `00` international dialing prefixes
 - **Auto-Detection:** Automatically detects country from national format numbers
-- **Smart Parsing:** Handles formats with/without quotes, spaces, slashes, dashes
+- **Smart Parsing:** Handles formats with/without quotes, spaces, slashes, dashes without swallowing subsequent query operators
 - **Duplicate Prevention:** E.164 normalization prevents storing the same number multiple times
 - **AI Suggestions:** Context-aware alternative queries based on phone analysis
 - **Type Detection:** Identifies landline, mobile, VoIP, toll-free, etc.
@@ -173,7 +173,9 @@ The system tries regions in priority order based on usage patterns:
 3. **Poland (PL)** - Growing usage
 4. **France, Italy, Spain, Austria, Switzerland, Netherlands, Belgium**
 
-### Examples | Input | Auto-Detected Region | Reasoning |
+### Examples
+
+| Input | Auto-Detected Region | Reasoning |
 |-------|---------------------|-----------|
 | `030 12345678` | DE | German area code (Berlin) |
 | `020 7946 0958` | GB | UK area code (London) |
@@ -420,7 +422,9 @@ def generate_variations(self, phone: str) -> List[str]:
  return variations
 ```
 
-### Supported Formats by Country | Country | Formats Generated |
+### Supported Formats by Country
+
+| Country | Formats Generated |
 |---------|------------------|
 | **Germany (DE)** | `+49 151 12345678`, `0151 12345678`, `015112345678` |
 | **UK (GB)** | `+44 20 7946 0958`, `020 7946 0958` |
@@ -492,43 +496,33 @@ class MemoryStore:
 
 ## Testing
 
-### Unit Tests
+### Automated Tests
 
-**File:** `tests/unit/test_cloud_llm_client.py`
+Run the OSINT test suite (includes phone intelligence and query parser coverage):
 
-OpenAI tests are automatically skipped if the package is not installed:
-
-```python
-try:
- import openai
- HAS_OPENAI = True
-except ImportError:
- HAS_OPENAI = False
-
-@pytest.mark.skipif(not HAS_OPENAI, reason="openai package not installed")
-class TestOpenAIClient:
- # Tests only run if openai is installed
- pass
+```bash
+uv run pytest tests/osint/test_osint.py -v
+uv run pytest tests/unit/test_regressions_1_4_12.py -k phone -v
 ```
 
 ### Manual Testing
 
 ```bash
 # Test various formats
-phone:04321/99 00 000 # German with slash
-phone:"555 123 4567" # US with quotes
-phone:+44 20 7946 0958 # UK international
-phonenumber:022 123 4567 # Poland alternative keyword
+phone:04321/99 00 000        # German with slash
+phone:"555 123 4567"         # US with quotes
+phone:+44 20 7946 0958       # UK international (+ prefix)
+phone:0049 151 12345678      # German international (00 prefix)
+phonenumber:022 123 4567     # Poland alternative keyword
 
 # Test memory storage
 phone:04321/99 00 000
-<merke dir die phone number
-status # Should show Phones: 1
+remember phone:04321/99 00 000
+/status                      # Should show Phones: 1
 
 # Test duplicate detection
-phone:043219900000
-<merke phone
-status # Should still show Phones: 1 (duplicate!)
+remember phone:043219900000
+/status                      # Should still show Phones: 1 (duplicate!)
 ```
 
 ### Expected Behavior
@@ -597,12 +591,12 @@ Normalization prevents memory bloat:
 
 ## Future Enhancements
 
-- [] Add more countries (Asia, South America, Africa)
-- [] Implement phone number reputation checking
-- [] Add SIM card type detection (prepaid/postpaid)
-- [] Support for number portability detection
-- [] Integration with phone lookup APIs
-- [] Batch phone validation endpoint
+- [ ] Add more countries (Asia, South America, Africa)
+- [ ] Implement phone number reputation checking
+- [ ] Add SIM card type detection (prepaid/postpaid)
+- [ ] Support for number portability detection
+- [ ] Integration with phone lookup APIs
+- [ ] Batch phone validation endpoint
 
 ---
 
@@ -611,9 +605,3 @@ Normalization prevents memory bloat:
 - **phonenumbers library:** https://github.com/daviddrysdale/python-phonenumbers
 - **E.164 Format:** https://en.wikipedia.org/wiki/E.164
 - **libphonenumber:** https://github.com/google/libphonenumber
-
----
-
-**Last Updated:** 2025-10-30
-**Maintainer:** Development Team
-**Version:** 1.4.5

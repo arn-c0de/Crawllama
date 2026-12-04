@@ -1,5 +1,7 @@
 # External scheduling for longitudinal arena runs (plan §16)
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 Scheduling is **external** — the arena does not own a scheduler. Re-run a
 `domain_history` scenario on a cadence and store an immutable snapshot per date;
 `arena` then builds the timeline and attributes drift (behaviour vs acquisition).

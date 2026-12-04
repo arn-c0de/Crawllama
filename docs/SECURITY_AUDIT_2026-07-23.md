@@ -1,7 +1,9 @@
 # Security Audit — CrawlLama
 
-**Date:** 2026-07-23
-**Branch:** 1.4.11
+> **Status:** Historical (Partially Resolved) | **Version:** v1.4.11 (reviewed on v1.4.12) | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+**Original Date:** 2026-07-23
+**Original Branch:** 1.4.11
 **Method:** Multi-agent static review across 5 domains (API/web layer, AI-agent core, OSINT sources & crawling, crypto/secrets/config, dependencies/CI/infra). Top findings manually verified against source.
 
 ## Executive Summary
@@ -39,9 +41,11 @@ CrawlLama is a **notably well-hardened** codebase. The classic high-impact sinks
 - **#8** `app.py` — per-IP failed-auth throttle (`AUTH_FAILURE_LIMIT`, default 20/min) checked *before* the storage-backed `validate_key()` lookup; records failures on missing/invalid keys, returns 429 when exhausted. Verified: `[401×5 → 429]` at limit 5, and a valid key from a different IP is unaffected (per-IP, not global).
 - **#14** `.github/workflows/bandit.yml` — push/PR triggers moved from stale `v1.4.2` to `main` so SAST runs on current code.
 
-**Verification:** `app.py` imports cleanly (45 routes); full `tests/security/` suite — **232 passed**.
+- **#10** `scripts/secret_scanner.py` (fixed 2026-09-04, commit `c2c1dc03`) — findings carry only a redacted SHA-256 fingerprint, report writing is opt-in (`--report`) with `0o600` permissions.
 
-Remaining open items (#4, #5, #10, #11, #12, #13) are bounded/lower-risk hardening; see details below.
+**Verification:** `app.py` imports cleanly; full `tests/security/` suite passes (expanded to 18 test modules in v1.4.12).
+
+Remaining open items (#4, #5, #11, #12, #13) are bounded/lower-risk hardening; see details below. (Note: following the v1.4.12 API refactor, former `app.py` middleware/dependencies/security-config helpers now live under `api/`.)
 
 ---
 

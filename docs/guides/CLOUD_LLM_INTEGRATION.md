@@ -1,13 +1,17 @@
 # Cloud LLM Integration Guide
 
-CrawLlama now supports cloud-based LLM providers in addition to local Ollama models.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
 
-## Supported Providers | Provider | Models | Speed | Cost | API Key Required |
-|----------|--------|-------|------|------------------|
-| **Ollama** (default) | Qwen, Llama, Mistral, etc. | Fast (local) | Free | No |
-| **OpenAI** | GPT-3.5, GPT-4, GPT-4-Turbo | Fast | Paid | Yes |
-| **Anthropic** | Claude 3 (Opus, Sonnet, Haiku) | Fast | Paid | Yes |
-| **Groq** | Mixtral, LLaMA 2, Gemma | Very Fast | Free tier available | Yes |
+CrawlLama supports cloud-based LLM providers in addition to local Ollama models. All cloud provider extras include `httpx[socks]`, so outbound cloud LLM calls automatically route through Tor when Tor mode (`TOR_MODE=1` or `tor.enabled=true`) is active.
+
+## Supported Providers
+
+| Provider | Default Model | Other Common Models | Speed | Cost | API Key Required |
+|----------|---------------|---------------------|-------|------|------------------|
+| **Ollama** (default) | `qwen3:8b` | `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`, `mistral:7b` | Fast (local) | Free | No |
+| **OpenAI** | `gpt-4o-mini` | `gpt-4o`, `gpt-4.1`, `gpt-4.1-mini` | Fast | Paid | Yes (`OPENAI_API_KEY`) |
+| **Anthropic** | `claude-opus-4-8` | `claude-sonnet-4-6`, `claude-haiku-4-5` | Fast | Paid | Yes (`ANTHROPIC_API_KEY`) |
+| **Groq** | `llama-3.3-70b-versatile` | `llama-3.1-8b-instant`, `openai/gpt-oss-20b` | Very Fast | Free tier available | Yes (`GROQ_API_KEY`) |
 
 ---
 
@@ -56,16 +60,16 @@ GROQ_API_KEY=gsk_your_key_here
 
 ### 3. Configure Provider in `config.json`
 
-Edit the `llm` section in `config.json`:
+Edit the `llm` section in `config.json` (or use `/settings` in the CLI):
 
 ```json
 {
- "llm": {
- "provider": "openai",
- "model": "gpt-4-turbo",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "temperature": 0.7,
+    "max_tokens": 4096
+  }
 }
 ```
 
@@ -77,20 +81,19 @@ Edit the `llm` section in `config.json`:
 
 ```json
 {
- "llm": {
- "provider": "openai",
- "model": "gpt-4-turbo",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "temperature": 0.7,
+    "max_tokens": 4096
+  }
 }
 ```
 
-**Available Models:**
-- `gpt-3.5-turbo` - Fast, cost-effective
-- `gpt-4` - Most capable (slower, expensive)
-- `gpt-4-turbo` - Fast GPT-4 variant
-- `gpt-4-turbo-preview` - Latest preview
+**Recommended Models:**
+- `gpt-4o-mini` - Fast, cost-effective (default)
+- `gpt-4o` - Balanced general-purpose
+- `gpt-4.1` / `gpt-4.1-mini` - Strong coding and instruction following
 
 **Pricing:** See [OpenAI Pricing](https://openai.com/pricing)
 
@@ -100,19 +103,21 @@ Edit the `llm` section in `config.json`:
 
 ```json
 {
- "llm": {
- "provider": "anthropic",
- "model": "claude-3-sonnet-20240229",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "temperature": 0.7,
+    "max_tokens": 4096
+  }
 }
 ```
 
-**Available Models:**
-- `claude-3-opus-20240229` - Most capable (expensive)
-- `claude-3-sonnet-20240229` - Balanced (recommended)
-- `claude-3-haiku-20240307` - Fast, cost-effective
+**Recommended Models:**
+- `claude-opus-4-8` - Most capable (default in `AnthropicClient`)
+- `claude-sonnet-4-6` - Balanced quality and cost
+- `claude-haiku-4-5` - Fast, cost-effective
+
+> **Note:** For newer Claude Opus/Fable/Mythos models that reject custom sampling parameters, `AnthropicClient` automatically omits `temperature` from the API payload.
 
 **Pricing:** See [Anthropic Pricing](https://www.anthropic.com/pricing)
 
@@ -122,19 +127,19 @@ Edit the `llm` section in `config.json`:
 
 ```json
 {
- "llm": {
- "provider": "groq",
- "model": "mixtral-8x7b-32768",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "groq",
+    "model": "llama-3.3-70b-versatile",
+    "temperature": 0.7,
+    "max_tokens": 4096
+  }
 }
 ```
 
-**Available Models:**
-- `mixtral-8x7b-32768` - Mixtral 8x7B (32K context)
-- `llama2-70b-4096` - LLaMA 2 70B (4K context)
-- `gemma-7b-it` - Google Gemma 7B
+**Recommended Models:**
+- `llama-3.3-70b-versatile` - Capable general-purpose model (default)
+- `llama-3.1-8b-instant` - Ultra-low latency
+- `openai/gpt-oss-20b` - Open-weight reasoning model
 
 **Pricing:** Free tier available! See [Groq Console](https://console.groq.com/)
 
@@ -144,13 +149,13 @@ Edit the `llm` section in `config.json`:
 
 ```json
 {
- "llm": {
- "provider": "ollama",
- "base_url": "http://127.0.0.1:11434",
- "model": "qwen2.5:3b",
- "temperature": 0.7,
- "max_tokens": 4096
- }
+  "llm": {
+    "provider": "ollama",
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen3:8b",
+    "temperature": 0.7,
+    "max_tokens": 2048
+  }
 }
 ```
 
@@ -160,27 +165,30 @@ Edit the `llm` section in `config.json`:
 
 ## Programmatic Usage
 
-### Using the Factory Function
+### Using the Factory Functions
 
 ```python
-from core.cloud_llm_client import get_llm_client
+from core.cloud_llm_client import create_llm_client_from_config, get_llm_client
 
 # Get OpenAI client
-client = get_llm_client("openai", model="gpt-4")
+client = get_llm_client("openai", model="gpt-4o-mini")
 response = client.generate("What is the capital of France?")
 print(response)
 
 # Get Anthropic client
-client = get_llm_client("anthropic", model="claude-3-sonnet-20240229")
+client = get_llm_client("anthropic", model="claude-sonnet-4-6")
 response = client.chat([
- {"role": "user", "content": "Hello, Claude!"}
+    {"role": "user", "content": "Hello, Claude!"}
 ])
 print(response)
 
 # Get Groq client
-client = get_llm_client("groq", model="mixtral-8x7b-32768")
+client = get_llm_client("groq", model="llama-3.3-70b-versatile")
 response = client.generate("Explain quantum computing")
 print(response)
+
+# Or construct directly from config.json's "llm" section
+client = create_llm_client_from_config(config["llm"])
 ```
 
 ### Direct Client Initialization
@@ -190,23 +198,23 @@ from core.cloud_llm_client import OpenAIClient, AnthropicClient, GroqClient
 
 # OpenAI
 openai_client = OpenAIClient(
- api_key="sk-proj-...", # Or from .env
- model="gpt-4",
- temperature=0.7
+    api_key="sk-proj-...",  # Or loaded automatically from .env
+    model="gpt-4o-mini",
+    temperature=0.7
 )
 
 # Anthropic
 anthropic_client = AnthropicClient(
- api_key="sk-ant-...",
- model="claude-3-opus-20240229",
- temperature=0.7
+    api_key="sk-ant-...",
+    model="claude-sonnet-4-6",
+    temperature=0.7
 )
 
 # Groq
 groq_client = GroqClient(
- api_key="gsk_...",
- model="mixtral-8x7b-32768",
- temperature=0.7
+    api_key="gsk_...",
+    model="llama-3.3-70b-versatile",
+    temperature=0.7
 )
 ```
 
@@ -240,11 +248,11 @@ Controls randomness in responses:
 }
 ```
 
-**Note:** Different models have different context windows:
-- GPT-3.5: 4K tokens
-- GPT-4: 8K-32K tokens
-- Claude 3: 200K tokens
-- Mixtral: 32K tokens
+**Note:** Different models have different context windows (CrawlLama auto-selects context window sizes using longest-prefix matching in `core/model_registry.py`, and pre-flight truncation in `core/prompt_budget.py` keeps the system prompt and trailing user question intact):
+- Ollama models: 4K–128K+ tokens (model dependent)
+- OpenAI (`gpt-4o` / `gpt-4.1`): 128K–1M tokens
+- Anthropic Claude 4.x: 200K tokens
+- Groq (`llama-3.3-70b-versatile`): 128K tokens
 
 ---
 
@@ -290,18 +298,20 @@ python -m pytest tests/unit/test_cloud_llm_client.py::TestGroqClient -v
 
 ---
 
-## Performance Comparison | Provider | Avg Response Time | Cost (1M tokens) | Context Window |
-|----------|-------------------|------------------|----------------|
-| **Ollama** | 1-5s (local) | Free | 4K-128K (model dependent) |
-| **OpenAI GPT-4** | 2-10s | $30 (input) / $60 (output) | 8K-128K |
-| **Anthropic Claude 3** | 2-8s | $15 (Sonnet) | 200K |
-| **Groq Mixtral** | 0.5-2s | Free tier | 32K |
+## Performance Comparison
+
+| Provider | Typical Latency | Cost | Context Window |
+|----------|-----------------|------|----------------|
+| **Ollama** | 1–5s (local) | Free | 4K–128K+ (model dependent) |
+| **OpenAI** | 1–8s | Pay-per-token | 128K–1M |
+| **Anthropic** | 2–8s | Pay-per-token | 200K |
+| **Groq** | 0.5–2s | Free tier / pay-per-token | 128K |
 
 **Recommendation:**
-- **Development/Testing**: Ollama (free, fast)
-- **Production (speed)**: Groq (free tier, very fast)
-- **Production (quality)**: Claude 3 Sonnet (balanced)
-- **Production (complex tasks)**: GPT-4 or Claude 3 Opus
+- **Development/Testing**: Ollama (`qwen3:8b`, free & private)
+- **Production (speed)**: Groq (`llama-3.3-70b-versatile` / `llama-3.1-8b-instant`)
+- **Production (quality)**: Anthropic (`claude-sonnet-4-6` / `claude-opus-4-8`)
+- **Production (general/coding)**: OpenAI (`gpt-4o-mini` / `gpt-4.1`)
 
 ---
 
@@ -320,8 +330,8 @@ python -c "from dotenv import load_dotenv; load_dotenv(); import os; print(os.ge
 ### "Module not found" error
 
 ```bash
-# Install missing provider library
-pip install openai anthropic groq
+# Install missing provider extra with uv
+uv sync --extra openai --extra anthropic --extra groq
 ```
 
 ### "Invalid API key" error

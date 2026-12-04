@@ -1,8 +1,10 @@
 # Social Media Intelligence (OSINT)
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Health](../health/HEALTH_MONITORING.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Health](../health/HEALTH_MONITORING.md)
 
 ---
 
@@ -33,20 +35,22 @@ The Social Intelligence module extends CrawlLama's OSINT capabilities with compr
 - **Fake Account Detection**: Indicators of potential fake accounts
 - **Privacy Scoring**: Assessment of privacy settings
 
-## Supported Platforms | Platform | Status | API Integration | Username Pattern |
-|-----------|--------|----------------|------------------|
-| Twitter | | Optional | 1-15 characters, A-Z, 0-9, _ |
-| Instagram | | Optional | 1-30 characters, A-Z, 0-9, _, . |
-| LinkedIn | | Optional (API available) | 3-100 characters, A-Z, 0-9, - |
-| Facebook | | Optional | 5-50 characters, A-Z, 0-9, . |
-| GitHub | | | 1-39 characters, A-Z, 0-9, - |
-| Reddit | | | 3-20 characters, A-Z, 0-9, _, - |
-| YouTube | | Optional | 1-100 characters, A-Z, 0-9, _, - |
-| TikTok | | Optional | 1-24 characters, A-Z, 0-9, _, . |
-| Twitch | | | 4-25 characters, A-Z, 0-9, _ |
-| Telegram | | | 5-32 characters, A-Z, 0-9, _ |
-| Discord | | | 2-32 characters, A-Z, 0-9, _ |
-| Pinterest | | | 3-30 characters, A-Z, 0-9, _ |
+## Supported Platforms
+
+| Platform | Public Web Check | API Integration | Username Pattern |
+|----------|------------------|-----------------|------------------|
+| Twitter | Supported | Planned | 1-15 characters, A-Z, 0-9, _ |
+| Instagram | Supported | Planned | 1-30 characters, A-Z, 0-9, _, . |
+| LinkedIn | Supported | Optional (`--extra linkedin`) | 3-100 characters, A-Z, 0-9, - |
+| Facebook | Supported | Planned | 5-50 characters, A-Z, 0-9, . |
+| GitHub | Supported | Public API | 1-39 characters, A-Z, 0-9, - |
+| Reddit | Supported | Public endpoints | 3-20 characters, A-Z, 0-9, _, - |
+| YouTube | Supported | Public endpoints | 1-100 characters, A-Z, 0-9, _, - |
+| TikTok | Supported | Public endpoints | 1-24 characters, A-Z, 0-9, _, . |
+| Twitch | Supported | Public endpoints | 4-25 characters, A-Z, 0-9, _ |
+| Telegram | Supported | Public endpoints | 5-32 characters, A-Z, 0-9, _ |
+| Discord | Pattern validation | None | 2-32 characters, A-Z, 0-9, _ |
+| Pinterest | Supported | Public endpoints | 3-30 characters, A-Z, 0-9, _ |
 
 ## Usage
 
@@ -103,40 +107,23 @@ async def monitor_activity():
 
 ## CLI Integration
 
-The Social Intelligence module is integrated into the CrawlLama interactive prompt via OSINT operators (run `python main.py` and enter):
+The Social Intelligence module is integrated into the CrawlLama interactive prompt via OSINT operators (run `./run.sh` or `uv run python main.py` and enter):
 
 ```bash
 # Analyze username
 username:john_doe
 
-# Auto-detection (no operator needed)
+# Handle shorthand (routes to Social Intelligence)
 @john_doe
 
 # Email-based search (also discovers social profiles)
 email:john@example.com
 ```
+> **Note:** Single plain words without `username:` or `@` do not trigger a 12-platform social scan.
 
-## API Configuration (Optional)
+## Credentialed API Access
 
-> **Note:** The `social_apis` block below is **not yet consumed by the code** — social lookups currently use public endpoints only. API-backed lookups are planned (see Roadmap). Configuring these keys has no effect today.
-
-For advanced features, API keys can be configured:
-
-```json
-{
- "social_apis": {
- "twitter": {
- "api_key": "your_twitter_api_key",
- "api_secret": "your_twitter_api_secret",
- "access_token": "your_access_token",
- "access_secret": "your_access_secret"
- },
- "instagram": {
- "access_token": "your_instagram_token"
- }
- }
-}
-```
+Social lookups currently use **public endpoints** only — no Twitter or Instagram API keys are required or read from `config.json`. The sole optional credentialed integration today is the **LinkedIn API** below (configured via `LINKEDIN_EMAIL` and `LINKEDIN_PASSWORD` in `.env`). Official API integrations for other platforms are listed on the [Roadmap](#roadmap).
 
 ## LinkedIn API (Optional)
 
@@ -261,13 +248,10 @@ USERNAME VARIATIONS FOUND:
 
 ```bash
 # Run social intelligence tests
-python tests/osint/test_social_intel.py
-
-# Unit tests
-pytest tests/osint/test_social_intel.py -v
+uv run pytest tests/osint/test_social_intel.py -v
 
 # Coverage report
-pytest tests/osint/test_social_intel.py --cov=core.osint.social_intel
+uv run pytest tests/osint/test_social_intel.py --cov=core.osint.social_intel
 ```
 
 ## Troubleshooting

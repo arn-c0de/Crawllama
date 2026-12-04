@@ -1,8 +1,10 @@
 # Using OSINT Results as Context
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Social Intel](SOCIAL_INTELLIGENCE.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Social Intel](SOCIAL_INTELLIGENCE.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md)
 
 ---
 
@@ -32,6 +34,8 @@ After an OSINT search, you can use the results as a **context source** for furth
 ```
 
 ### 2. Use Results as Context
+
+Both German (`quelle 1 2 3`, `ergebnis 2`) and English (`source 1 2 3`, `result 2`) result references are supported.
 
 #### Option A: With LLM Analysis
 ```
@@ -205,7 +209,7 @@ INFO: Session saved to data\session.json
 
 Or clear the cache:
 ```
-: /cache clear
+: /clear-cache
 ```
 
 ## Example Workflows
@@ -268,5 +272,3 @@ Or clear the cache:
 **Further Documentation:**
 - [OSINT_USAGE.md](OSINT_USAGE.md) - OSINT operators
 - [QUICKSTART.md](../getting-started/QUICKSTART.md) - Getting started
-
-**Last Updated:** October 25, 2025

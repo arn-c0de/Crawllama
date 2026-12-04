@@ -1,8 +1,10 @@
 # Health Dashboard - Quick Start Guide
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Dashboard](HEALTH_DASHBOARD.md) | [Features](HEALTH_FEATURES.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Dashboard](HEALTH_DASHBOARD.md) | [Features](HEALTH_FEATURES.md)
 
 ---
 
@@ -72,16 +74,21 @@ uv run python health-dashboard.py
 
 ---
 
-## Available Dashboard Versions
+## Available Dashboard Modes
 
-### Standard Dashboard
 ```bash
-python health-dashboard.py
+# Interactive launcher menu
+uv run python health-dashboard.py
+
+# Live Rich terminal monitor directly
+uv run python health-dashboard.py --monitor   # or -m
+
+# Tkinter GUI test dashboard directly
+uv run python health-dashboard.py --tests     # or -t
 ```
-- Automatic detection of pytest-json-report
-- Fallback to text parsing if plugin missing
+- Automatic detection of `pytest-json-report` (with fallback to text parsing if not installed)
 - Dark mode
-- All features
+- All monitoring and test-runner features
 
 ---
 
@@ -116,15 +123,12 @@ sudo pacman -S tk
 
 ### Dashboard won't start
 ```bash
-# Check dependencies
-# Windows (PowerShell)
-pip show pytest
+# Ensure testing dependencies are synced
+uv sync --extra testing
 
-# Linux/Mac
-pip list | grep pytest
-
-# Test tkinter
-python -c "import tkinter; print('tkinter OK')"
+# Check pytest and tkinter inside the managed venv
+uv run pytest --version
+uv run python -c "import tkinter; print('tkinter OK')"
 ```
 
 ### Tests not found
@@ -211,11 +215,11 @@ The scripts automatically sync the `.venv` via `uv`!
 ## Checklist
 
 After project setup:
-- [] venv created and activated
-- [] pytest installed (`pip install pytest`)
-- [] health-dashboard.bat/.sh executable
-- [] Dashboard starts without errors
-- [] Tests are found
-- [] Tests run successfully
+- [ ] `.venv` provisioned with `uv` (`./setup.sh` or `setup.bat`)
+- [ ] Testing extra installed (`uv sync --extra testing`)
+- [ ] `health-dashboard.sh` / `health-dashboard.bat` runnable
+- [ ] Dashboard starts without errors
+- [ ] Tests are discovered under `tests/`
+- [ ] Tests run successfully
 
-Everything green? Then you're ready! 
+Everything green? Then you're ready!

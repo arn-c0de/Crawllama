@@ -1,8 +1,10 @@
 # Plugin Development Tutorial
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [OSINT](../osint/OSINT_USAGE.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [LangGraph](LANGGRAPH_GUIDE.md) | [OSINT](../osint/OSINT_USAGE.md)
 
 ---
 
@@ -334,18 +336,24 @@ Profile: {data['html_url']}
 ### List Plugins
 
 ```bash
-# Via API
-curl http://localhost:8000/plugins
+# Via API (requires X-API-Key outside DEV_MODE)
+curl -H "X-API-Key: your-key" http://localhost:8000/plugins
 ```
 
-### Load Plugin
+### Load / Unload Plugin (Admin only, CSRF required)
 
 ```bash
-# Via API
-curl -X POST http://localhost:8000/plugins/github_plugin/load
+# Via API (admin role + X-CSRF-Token required outside DEV_MODE)
+curl -X POST http://localhost:8000/plugins/github_plugin/load \
+  -H "X-API-Key: your-admin-key" \
+  -H "X-CSRF-Token: your-csrf-token"
+
+curl -X POST http://localhost:8000/plugins/github_plugin/unload \
+  -H "X-API-Key: your-admin-key" \
+  -H "X-CSRF-Token: your-csrf-token"
 ```
 
-### Unload Plugin
+### Unload Plugin (Python API)
 
 ```python
 plugin_manager = get_plugin_manager()
@@ -354,14 +362,15 @@ plugin_manager.unload_plugin("github_plugin")
 
 ## Security Requirements (Mandatory)
 
-Plugins are now **allowlisted** and **hash‑verified**.
+All plugins loaded through `PluginManager` (`core/plugin_manager.py`) — including dynamic loads via `POST /plugins/{name}/load` — are **allowlisted** and **SHA-256 hash-verified** (executing the exact file bytes whose hash was checked, and caching only after initialization succeeds):
 
 Rules:
 1. A plugin **must** be present in `config.json` under `plugins`.
 2. `enabled` must be `true`.
 3. `sha256` must match the plugin file on disk.
+4. Plugin names are additionally validated against path traversal (`api/validation.py`) and REST API load/unload require the **admin** role + CSRF token.
 
-If any of these checks fail, the plugin will not load.
+If any of these checks fail, loading is refused (`400 Bad Request` on the REST API).
 
 ## Best Practices
 

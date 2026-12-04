@@ -1,8 +1,10 @@
 # Cloud LLM Provider Selection in CLI Settings
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ## Overview
 
-Starting with v1.4.4, you can switch between local (Ollama) and cloud LLM providers from the interactive CLI settings menu.
+You can switch between local (Ollama) and cloud LLM providers directly from the interactive CLI `/settings` menu (`cli/settings_editor.py`).
 
 ## Usage
 
@@ -32,9 +34,9 @@ Which category do you want to change?
 
 Available providers:
  • ollama - Local models (no API key required)
- • openai - GPT-3.5 / GPT-4 (API key required)
- • anthropic - Claude 3 (API key required)
- • groq - Mixtral / LLaMA (API key required, free tier available)
+ • openai - OpenAI GPT models (API key required)
+ • anthropic - Anthropic Claude models (API key required)
+ • groq - Groq fast inference (API key required, free tier available)
 
 LLM Provider [ollama]: groq
 [OK] Provider changed: groq
@@ -49,7 +51,7 @@ The CLI automatically suggests provider-specific models.
 Ollama:
 
 ```text
-Ollama models: qwen2.5:3b, qwen3:8b, deepseek-r1:8b, llama3:7b
+Ollama models: qwen3:8b, qwen3:4b, deepseek-r1:8b, llama3.1:8b
 LLM Model [qwen3:8b]: deepseek-r1:8b
 ```
 
@@ -110,21 +112,23 @@ python main.py --setup-keys
 
 Then follow the prompts for secure API key setup.
 
-## Provider Comparison | Provider | Speed | Cost | Setup | Recommended For |
+## Provider Comparison
+
+| Provider | Speed | Cost | Setup | Recommended For |
 |----------|-------|------|-------|-----------------|
 | Ollama | Fast (local) | Free | Simple | Development, privacy-focused workflows |
 | Groq | Very fast | Free tier available | API key | Production workloads focused on latency |
-| Claude 3 | Fast | Paid | API key | Production workloads focused on output quality |
-| GPT-4 | Medium | Paid (higher cost) | API key | Complex reasoning and high-accuracy tasks |
+| Anthropic (Claude) | Fast | Paid | API key | Production workloads focused on output quality |
+| OpenAI (GPT) | Fast–Medium | Paid | API key | General & complex reasoning tasks |
 
 ## Best Practices
 
 ### Choose provider by use case
 
-- Development and testing: Ollama
-- Production with speed priority: Groq
-- Production with quality priority: Claude 3 Sonnet
-- Complex tasks: GPT-4 or Claude 3 Opus
+- Development and testing: Ollama (`qwen3:8b`, `qwen3:4b`)
+- Production with speed priority: Groq (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`)
+- Production with quality priority: Anthropic (`claude-sonnet-4-6`, `claude-opus-4-8`)
+- Complex tasks: OpenAI (`gpt-4o`, `gpt-4.1`) or Anthropic (`claude-opus-4-8`)
 
 ### Temperature settings
 
@@ -185,10 +189,10 @@ GROQ_API_KEY=gsk_...
 ### Provider switch does not apply
 
 1. Restart the agent after changing provider.
-2. For cloud providers, install required SDKs:
+2. For cloud providers, install required SDK extras with `uv`:
 
 ```bash
-pip install openai anthropic groq
+uv sync --extra openai --extra anthropic --extra groq
 ```
 
 ## Additional Resources

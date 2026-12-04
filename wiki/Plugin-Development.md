@@ -1,6 +1,8 @@
 # Plugin Development
 
-CrawlLama features a flexible plugin system that allows extending functionality through custom plugins. All plugins are hash-verified and allowlisted for security.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+CrawlLama features a flexible plugin system that allows extending functionality through custom plugins. All plugins loaded through `PluginManager` and the REST API are allowlisted and SHA-256 hash-verified for security.
 
 ## Plugin Architecture
 
@@ -95,7 +97,7 @@ Add the plugin to your `config.json`:
 To protect the local environment, CrawlLama enforces the following:
 1. **Allowlisting:** Plugins must be explicitly defined in `config.json`.
 2. **Hash Verification:** The `sha256` in the config must match the file on disk.
-3. **Explicit Loading:** Plugins can be loaded or unloaded dynamically via the REST API (`POST /plugins/{name}/load` and `POST /plugins/{name}/unload`, admin role required).
+3. **Explicit Loading:** Plugins can be loaded or unloaded dynamically via the REST API (`POST /plugins/{name}/load` and `POST /plugins/{name}/unload`, requiring the **admin** role and a CSRF token). Both endpoints route through `PluginManager` so allowlist and SHA-256 verification are always enforced on the exact bytes executed.
 
 ## Best Practices
 

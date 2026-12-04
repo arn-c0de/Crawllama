@@ -1,6 +1,13 @@
 # CrawlLama Documentation Overview
 
-Welcome to the CrawlLama documentation! This guide organizes all tutorials, references, and guides into clear categories for easier navigation.
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
+Welcome to the CrawlLama documentation! Every document in `docs/` carries a standardized metadata header right below its title showing:
+
+- **Status:** `Current` (verified against the codebase), `Planned (Not Implemented)`, or `Historical (...)` (point-in-time plan/audit snapshot)
+- **Version:** Release version the document applies to
+- **Last Updated:** Date of the last content edit
+- **Last Reviewed:** Date the document was last audited for accuracy
 
 ---
 
@@ -8,144 +15,151 @@ Welcome to the CrawlLama documentation! This guide organizes all tutorials, refe
 
 ### [Getting Started](getting-started/)
 First steps with CrawlLama:
-- **[INSTALLATION.md](getting-started/INSTALLATION.md)** – Detailed installation guide
+- **[INSTALLATION.md](getting-started/INSTALLATION.md)** – Detailed installation guide (`uv`, Python ≥ 3.11.5, Ollama)
 - **[QUICKSTART.md](getting-started/QUICKSTART.md)** – Quick start in 5 minutes
-- **[CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md)** – Configuration file setup and usage
-- **[ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md)** – Adaptive Hops quick start
+- **[CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md)** – `config.json` vs `.env` setup
+- **[ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md)** – Adaptive Hops quick start (CLI & REST API)
 
 ### [Guides & Tutorials](guides/)
 Feature-specific guides:
+- **[ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md)** – Adaptive Agent Hopping architecture & configuration
+- **[API_USAGE.md](guides/API_USAGE.md)** – FastAPI REST API reference, RBAC, CSRF & examples
+- **[ARENA.md](guides/ARENA.md)** – Model Arena, regression harness & live answer A/B (`python -m arena`)
+- **[CLI_PROVIDER_SELECTION.md](guides/CLI_PROVIDER_SELECTION.md)** – Switching local & cloud LLM providers via `/settings`
+- **[CLOUD_LLM_INTEGRATION.md](guides/CLOUD_LLM_INTEGRATION.md)** – OpenAI, Anthropic, Groq & Ollama integration
+- **[CONFIG_REFERENCE.md](guides/CONFIG_REFERENCE.md)** – Complete `config.json` & `.env` schema reference
+- **[EXPORT_REPORT.md](guides/EXPORT_REPORT.md)** – Encrypted report export (`/export-report md|txt`)
+- **[HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md)** – Hallucination detection & quality control (`core/hallu/`)
 - **[LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md)** – Multi-hop reasoning with LangGraph
-- **[PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md)** – Developing and using plugins
-- **[SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md)** – Web search limitations
-- **[HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md)** – Hallucination detection
-- **[RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md)** – RAG implementation and architecture
-- **[API_USAGE.md](guides/API_USAGE.md)** – API usage guide
-- **[EXPORT_REPORT.md](guides/EXPORT_REPORT.md)** – Export generated reports as Markdown or plain text
-- **[ARENA.md](guides/ARENA.md)** – Model arena & regression harness (`python -m arena`)
+- **[PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md)** – Developing and securing plugins
+- **[RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md)** – ChromaDB RAG implementation and architecture
+- **[SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md)** – Search provider fallback, regional targeting & ranking profiles
+- **[SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md)** – DuckDuckGo result limits & alternatives
+- **[TOR_MODE.md](guides/TOR_MODE.md)** – Global Tor SOCKS5 routing, DNS-leak prevention & troubleshooting
 
 ### [OSINT Features](osint/)
-Open Source Intelligence Module:
-- **[OSINT_USAGE.md](osint/OSINT_USAGE.md)** – OSINT modules (Email, Phone, Advanced Operators)
-- **[PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md)** – Phone intelligence developer documentation (parsing, normalization, auto-detection)
-- **[OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md)** – OSINT in context
-- **[SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md)** – Social intelligence features
+Open Source Intelligence modules:
+- **[OSINT_USAGE.md](osint/OSINT_USAGE.md)** – OSINT quick guide & search operators reference
+- **[OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md)** – Using OSINT results as session context
+- **[SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md)** – 12-platform social media intelligence & optional LinkedIn API
+- **[PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md)** – Phone parsing, auto-region detection & E.164 normalization
+- **[COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md)** – Natural-language company intelligence
+- **[COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md)** – *(Planned)* Wayback Machine company history implementation plan
 
 ### [Health Monitoring](health/)
-System monitoring and dashboard:
-- **[HEALTH_MONITORING.md](health/HEALTH_MONITORING.md)** – Health monitoring
-- **[HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md)** – Dashboard usage
-- **[HEALTH_FEATURES.md](health/HEALTH_FEATURES.md)** – Available features
-- **[DASHBOARD_STARTER.md](health/DASHBOARD_STARTER.md)** – Starting the dashboard
-
-### Adaptive Agent Hopping
-- **[ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md)** – Intelligent agent selection and complexity management
+System monitoring and test dashboard:
+- **[HEALTH_MONITORING.md](health/HEALTH_MONITORING.md)** – Health monitoring system guide
+- **[HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md)** – Tkinter GUI test dashboard guide
+- **[HEALTH_FEATURES.md](health/HEALTH_FEATURES.md)** – Health monitoring feature overview
+- **[DASHBOARD_STARTER.md](health/DASHBOARD_STARTER.md)** – Quick start via starter scripts
 
 ### [Development](development/)
-- **[PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md)** – Project structure overview
-- **[1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md)** – Open code findings from the v1.4.11 documentation audit
-- **[bugs/delete_null_file.md](development/bugs/delete_null_file.md)** – Bug examples
+Architecture, maintenance & audit notes:
+- **[PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md)** – Complete repository & module overview
+- **[bugs/delete_null_file.md](development/bugs/delete_null_file.md)** – Deleting reserved `NUL` files on Windows
+- **[1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md)** – *(Historical / Implemented)* Modular breach detection architecture plan
+- **[1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md)** – *(Historical / All Resolved)* Code-side findings from the v1.4.11 doc audit
 
 ### [Security](security/)
-- **[SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md)** – Secret leak response and incident plan
+Hardening, incident response & audit reports:
+- **[api-security-guide.md](security/api-security-guide.md)** – API security hardening guide (CSRF, RBAC, audit logging, key rotation)
+- **[SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md)** – Emergency plan for accidental secret leaks
+- **[SECURITY_AUDIT_2026-07-23.md](SECURITY_AUDIT_2026-07-23.md)** – *(Historical / Partially Resolved)* Multi-domain static security audit report
+- **[1.4.7-security_analysis_report.md](security/1.4.7-security_analysis_report.md)** – *(Historical / Snapshot)* Security analysis report for v1.4.7
 
 ---
 
-## Community & Contributing
+## Community & Project Root
 
 - **[README.md](../README.md)** – Main project documentation
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** – How to contribute
 - **[CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)** – Community code of conduct
-- **[SECURITY.md](../SECURITY.md)** – Report vulnerabilities
+- **[SECURITY.md](../SECURITY.md)** – Vulnerability reporting policy
 - **[CHANGELOG.md](../CHANGELOG.md)** – Release history
+- **[MODEL_ARENA_PLAN.md](../MODEL_ARENA_PLAN.md)** – Full Model Arena design specification
+- **[config/config.json.example](../config/config.json.example)** – Configuration template
+- **[.env.example](../.env.example)** – Environment variables template
+- **[pytest.ini](../pytest.ini)** – Test configuration
 
 ---
 
 ## Directory Structure
 
 ```
-
 docs/
 ├── README.md
+├── SECURITY_AUDIT_2026-07-23.md
 ├── getting-started/
-│ ├── INSTALLATION.md
-│ ├── QUICKSTART.md
-│ ├── CONFIG_SETUP.md
-│ └── ADAPTIVE_HOPS_QUICKSTART.md
+│   ├── INSTALLATION.md
+│   ├── QUICKSTART.md
+│   ├── CONFIG_SETUP.md
+│   └── ADAPTIVE_HOPS_QUICKSTART.md
 ├── guides/
-│ ├── LANGGRAPH_GUIDE.md
-│ ├── PLUGIN_TUTORIAL.md
-│ ├── SEARCH_LIMITATIONS.md
-│ ├── SEARCH_IMPROVEMENTS.md
-│ ├── HALLUCINATION_DETECTION.md
-│ ├── RAG_ANALYSIS.md
-│ ├── API_USAGE.md
-│ ├── ADAPTIVE_HOPS.md
-│ ├── CLI_PROVIDER_SELECTION.md
-│ ├── CLOUD_LLM_INTEGRATION.md
-│ └── EXPORT_REPORT.md
+│   ├── ADAPTIVE_HOPS.md
+│   ├── API_USAGE.md
+│   ├── ARENA.md
+│   ├── CLI_PROVIDER_SELECTION.md
+│   ├── CLOUD_LLM_INTEGRATION.md
+│   ├── CONFIG_REFERENCE.md
+│   ├── EXPORT_REPORT.md
+│   ├── HALLUCINATION_DETECTION.md
+│   ├── LANGGRAPH_GUIDE.md
+│   ├── PLUGIN_TUTORIAL.md
+│   ├── RAG_ANALYSIS.md
+│   ├── SEARCH_IMPROVEMENTS.md
+│   ├── SEARCH_LIMITATIONS.md
+│   └── TOR_MODE.md
 ├── osint/
-│ ├── OSINT_USAGE.md
-│ ├── PHONE_INTELLIGENCE.md
-│ ├── OSINT_CONTEXT_USAGE.md
-│ ├── SOCIAL_INTELLIGENCE.md
-│ └── COMPANY_INTELLIGENCE.md
+│   ├── OSINT_USAGE.md
+│   ├── OSINT_CONTEXT_USAGE.md
+│   ├── SOCIAL_INTELLIGENCE.md
+│   ├── PHONE_INTELLIGENCE.md
+│   ├── COMPANY_INTELLIGENCE.md
+│   └── COMPANY_HISTORY_PLAN.md
 ├── health/
-│ ├── HEALTH_MONITORING.md
-│ ├── HEALTH_DASHBOARD.md
-│ ├── HEALTH_FEATURES.md
-│ └── DASHBOARD_STARTER.md
+│   ├── HEALTH_MONITORING.md
+│   ├── HEALTH_DASHBOARD.md
+│   ├── HEALTH_FEATURES.md
+│   └── DASHBOARD_STARTER.md
 ├── development/
-│ ├── PROJECT_STRUCTURE.md
-│ ├── 1.4.7-Breachdata-update-plan.md
-│ ├── 1.4.11-doc-audit-code-findings.md
-│ └── bugs/
-│ └── delete_null_file.md
+│   ├── PROJECT_STRUCTURE.md
+│   ├── 1.4.7-Breachdata-update-plan.md
+│   ├── 1.4.11-doc-audit-code-findings.md
+│   └── bugs/
+│       └── delete_null_file.md
 └── security/
-├── SECRET_LEAK_RESPONSE.md
-├── api-security-guide.md
-├── 1.4.7-security_analysis_report.md
-└── CODEQL_Sec-Volun-test.txt
-
+    ├── api-security-guide.md
+    ├── SECRET_LEAK_RESPONSE.md
+    └── 1.4.7-security_analysis_report.md
 ```
-
-### Root Project Files
-- **[config.json](../config.json)** – Main configuration
-- **[.env.example](../.env.example)** – Environment variables template
-- **[pytest.ini](../pytest.ini)** – Test configuration
-
----
-
-## External Links
-
-- **GitHub Repository**: [github.com/arn-c0de/Crawllama](https://github.com/arn-c0de/Crawllama)
-- **Issues**: [github.com/arn-c0de/Crawllama/issues](https://github.com/arn-c0de/Crawllama/issues)
-- **Security Advisories**: [github.com/arn-c0de/Crawllama/security](https://github.com/arn-c0de/Crawllama/security/advisories)
 
 ---
 
 ## Recommended Learning Path
 
-### 1. Getting Started 
+### 1. Getting Started
 1. [README.md](../README.md) – Project overview
 2. [INSTALLATION.md](getting-started/INSTALLATION.md) – Detailed installation
 3. [QUICKSTART.md](getting-started/QUICKSTART.md) – Quick start
+4. [CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) – Configuration & secrets
 
-### 2. Using Core Features 
-1. [LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) – Multi-hop reasoning
-2. [PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md) – Plugin system
-3. [EXPORT_REPORT.md](guides/EXPORT_REPORT.md) – Export reports to file
-4. [HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) – Health dashboard
+### 2. Core Features
+1. [ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) – Adaptive routing
+2. [LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) – Multi-hop reasoning
+3. [API_USAGE.md](guides/API_USAGE.md) – REST API usage
+4. [EXPORT_REPORT.md](guides/EXPORT_REPORT.md) – Encrypted report export
+5. [HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) – Health monitoring & test dashboard
 
-### 3. Advanced Features 
-1. [OSINT_USAGE.md](osint/OSINT_USAGE.md) – OSINT features
-2. [PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md) – Phone intelligence internals
+### 3. Advanced Features
+1. [OSINT_USAGE.md](osint/OSINT_USAGE.md) – OSINT operators & modules
+2. [COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) – Company intelligence
 3. [HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) – Quality control
-4. [SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md) – Search limitations
+4. [ARENA.md](guides/ARENA.md) – Model Arena & regression gating
 
-### 4. Development & Security 
-1. [CONTRIBUTING.md](../CONTRIBUTING.md) – Contribution guidelines
-2. [SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) – Incident response
+### 4. Development & Security
+1. [PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) – Codebase structure
+2. [api-security-guide.md](security/api-security-guide.md) – API security hardening
+3. [SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) – Incident response
 
 ---
 
@@ -158,4 +172,3 @@ docs/
 ---
 
 **Back to [Main Page](../README.md)** | **[License](../LICENSE)** | **[Contributing](../CONTRIBUTING.md)** | **[RAG Analysis](guides/RAG_ANALYSIS.md)**
-

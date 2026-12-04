@@ -1,8 +1,10 @@
 # Emergency Plan for Secret Leaks
 
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 ---
 
- **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Security](../../SECURITY.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Security](../../SECURITY.md)
 
 ---
 
@@ -14,17 +16,18 @@ This guide describes immediate actions for accidental commits of secrets or API 
 
 Determine **what** was leaked:
 
-- [] API keys (Brave, Serper, etc.) 
-- [] Ollama credentials 
-- [] Database credentials 
-- [] Private keys (SSH, GPG) 
-- [] Tokens (GitHub, OAuth) 
-- [] Passwords 
-- [] Other sensitive data 
+- [ ] API keys (Brave, Serper, OpenAI, Anthropic, Groq, HIBP, etc.)
+- [ ] `CRAWLLAMA_API_KEY` / `RATE_LIMIT_SECRET` / `HMAC_KEY`
+- [ ] Local `.encryption_key` or Fernet keys
+- [ ] Database / Redis credentials
+- [ ] Private keys (SSH, GPG)
+- [ ] Tokens (GitHub, OAuth)
+- [ ] Passwords
+- [ ] Other sensitive data
 
 ### 2. Revoke Affected Secrets IMMEDIATELY
 
-**API Keys:** 
+**API Keys:**
 
 ```bash
 # Brave Search API
@@ -35,7 +38,10 @@ Determine **what** was leaked:
 
 # GitHub Tokens
 # https://github.com/settings/tokens → Delete Token
-````
+
+# CrawlLama managed API keys
+# DELETE /admin/api-keys/revoke/{key_id}
+```
 
 **Passwords:**
 
@@ -210,6 +216,21 @@ grep -r "password" .
 grep -r "BEGIN.*PRIVATE KEY" .
 ```
 
+### Built-In Secret Scanner & Hooks
+
+CrawlLama includes a local secret scanner (`scripts/secret_scanner.py`) and Git hook installers (`scripts/install-hooks.sh` / `scripts/install-hooks.bat`). Matched values are always redacted to non-reversible SHA-256 fingerprints (`<redacted len=N sha256:...>`), and optional report files are written with `0o600` permissions:
+
+```bash
+# Scan the repository (stdout only, redacted)
+uv run python scripts/secret_scanner.py
+
+# Optional: write a 0o600 redacted report
+uv run python scripts/secret_scanner.py --report secret_scan_report.txt
+
+# Install local git hooks
+./scripts/install-hooks.sh   # Windows: scripts\install-hooks.bat
+```
+
 ### Gitleaks (local)
 
 ```bash
@@ -219,7 +240,9 @@ gitleaks detect --source . --report-path gitleaks-report.json
 
 ---
 
-## Incident Response Team | Role | Responsibility | Contact |
+## Incident Response Team
+
+| Role | Responsibility | Contact |
 | ------------- | --------------- | --------------------------------------------------------------------------- |
 | Security Lead | Coordination | [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com) |
 | DevOps | History cleanup | [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com) |
@@ -274,15 +297,17 @@ API Key accidentally committed.
 
 ### 3. Prevention Measures
 
-* [] Pre-commit hooks
-* [] CI/CD secret scanning
-* [] Regular security reviews
-* [] Developer training
-* [] Keep `.env.example` current
+- [ ] Pre-commit hooks (`./scripts/install-hooks.sh`)
+- [ ] CI/CD secret scanning
+- [ ] Regular security reviews
+- [ ] Developer training
+- [ ] Keep `.env.example` current
 
 ---
 
-## Useful Tools | Tool | Purpose | Link |
+## Useful Tools
+
+| Tool | Purpose | Link |
 | ---------------- | ------------------------ | ------------------------------------------------------- |
 | BFG Repo-Cleaner | Git history cleanup | [GitHub](https://rtyley.github.io/bfg-repo-cleaner/) |
 | git-filter-repo | Advanced history rewrite | [GitHub](https://github.com/newren/git-filter-repo) |

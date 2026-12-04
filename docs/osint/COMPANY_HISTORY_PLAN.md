@@ -1,6 +1,7 @@
 # Company History Intelligence — Implementation Plan
 
-**Status:** Approved / not yet implemented
+> **Status:** Planned (Not Implemented) | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+
 **Target module:** `core/osint/company_history.py`
 **Related:** [`COMPANY_INTELLIGENCE.md`](COMPANY_INTELLIGENCE.md)
 
@@ -48,7 +49,7 @@ Layering already in the repo (reuse, don't reinvent):
 | Company/domain helpers | `core/osint/company_intel.py`: `_pick_likely_company_domain`, `_extract_leadership`, `_extract_host`, `_url_matches_domain`, `extract_company_name`, `_extract_inline_operator` |
 | Operator parsing | `core/osint/query_parser.py` → `SearchQuery` + `OSINTQueryParser` |
 | Routing seam | `core/agent/tools_flow.py` (`check_company_osint_intent` → `handle_company_query`), `core/agent/osint_flow.py` (`handle_company_query`, `_save_company_session`) |
-| REST pattern | `app.py` `CompanyOSINTRequest` + `/osint/company` (validators, `sanitize_query`, `asyncio.to_thread`, sanitized errors) |
+| REST pattern | `api/models.py` (`CompanyOSINTRequest`) + `api/routers/osint.py` (`/osint/company`) (validators, `sanitize_query`, `asyncio.to_thread`, sanitized errors) |
 | Test pattern | `tests/osint/test_company_intel.py` (monkeypatch search/fetch — no live net) |
 
 ---
@@ -149,12 +150,12 @@ operators, config keys, safety notes.
 - Add the thin `agent._handle_company_history_query` delegator where `_handle_company_osint_query`
   lives (grep `_handle_company_osint_query` in `core/agent/agent.py`).
 
-### `app.py`
-- `class CompanyHistoryRequest(BaseModel)`: `company_name`, optional `domain`, `from_year`,
+### `api/models.py` & `api/routers/osint.py`
+- `class CompanyHistoryRequest(BaseModel)` (in `api/models.py`): `company_name`, optional `domain`, `from_year`,
   `to_year`, `region`, `lang` — reuse the `CompanyOSINTRequest` validators; add year validators
   (int, 1996 ≤ y ≤ current year).
-- `POST /osint/company/history` (with `Depends(check_rate_limit)`): synthesize a
-  `company-history:"…" from:… to:…` query, run via `asyncio.to_thread(agent.query, …)`, return
+- `POST /osint/company/history` (in `api/routers/osint.py`, with `Depends(check_rate_limit)`): synthesize a
+  `company-history:"…" from:… to:…` query, run via `asyncio.to_thread(...)`, return
   `{status, company_name, domain, timeline:[…structured…], report, elapsed_time}`. Sanitized error
   handling identical to `osint_company`.
 - `GET /osint/company/history/coverage` (query params `company_name`, optional `domain`): the
@@ -162,9 +163,9 @@ operators, config keys, safety notes.
   `{status, domain, first_snapshot, last_snapshot, total_snapshots, years:{…}, report}` so a
   client can see which years exist before requesting the full diff. Cheap (one CDX call, no HTML).
 
-### `main.py`
-- History + coverage natural-language queries already flow through `is_osint_query` → agent routing
-  once `tools_flow` handles them; add help/usage lines for the `company-history:` and
+### `cli/commands.py` & `main.py`
+- History + coverage natural-language queries already flow through `_is_osint_query` → agent routing
+  once `tools_flow` handles them; add help/usage lines in `cli/commands.py` for the `company-history:` and
   `archive-coverage:` operators next to the existing OSINT operator help (show that
   `archive-coverage:"X"` lists which years have snapshots).
 
