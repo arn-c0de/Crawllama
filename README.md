@@ -13,6 +13,8 @@
 
 **Local-first AI research agent combining Adaptive Multi-Hop Reasoning, OSINT intelligence, ChromaDB RAG, Tor mode, and a hardened FastAPI REST server.**
 
+> **Active development:** CrawlLama is under active development. Features, configuration options, APIs and defaults change regularly, and work from a private development repository is merged into this repository at regular intervals. Check the [Changelog](CHANGELOG.md) after updating, and pin a release or commit if you need a stable state.
+
 [Documentation](docs/README.md) · [Quickstart](docs/getting-started/QUICKSTART.md) · [API Guide](docs/guides/API_USAGE.md) · [Tor Mode](docs/guides/TOR_MODE.md) · [Config Reference](docs/guides/CONFIG_REFERENCE.md) · [Model Arena](docs/guides/ARENA.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
