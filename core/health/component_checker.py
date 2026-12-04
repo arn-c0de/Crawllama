@@ -8,6 +8,7 @@ This module performs health checks on:
 """
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -95,8 +96,7 @@ class ComponentHealthChecker:
         start = time.time()
         
         try:
-            # Import and check LLM client
-            from core.llm_client import OllamaClient
+            from core.cloud_llm_client import create_llm_client_from_config
             
             config_path = self.project_root / "config.json"
             if not config_path.exists():
@@ -108,8 +108,9 @@ class ComponentHealthChecker:
                     last_checked=datetime.now()
                 )
             
-            # Try to initialize client
-            client = OllamaClient(str(config_path))
+            with config_path.open(encoding="utf-8") as stream:
+                config = json.load(stream)
+            client = create_llm_client_from_config(config.get("llm", config))
             
             # Check if model is configured
             if not hasattr(client, 'model') or not client.model:
@@ -136,7 +137,7 @@ class ComponentHealthChecker:
             return ComponentHealth(
                 name="LLM Client",
                 status=HealthStatus.UNHEALTHY,
-                message=f"Error: {e}",
+                message=f"LLM client initialization failed ({type(e).__name__})",
                 response_time_ms=(time.time() - start) * 1000,
                 last_checked=datetime.now()
             )
@@ -344,8 +345,6 @@ class ComponentHealthChecker:
         start = time.time()
         
         try:
-            import json
-            
             config_path = self.project_root / "config.json"
             
             if not config_path.exists():

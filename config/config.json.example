@@ -8,6 +8,8 @@
     "context_window": 0,
     "stream": true,
     "timeout": 120,
+    "keep_alive": "10m",
+    "unload_on_exit": false,
     "max_requests_per_minute": 60,
     "comment": "GPT-4 has 8192 total tokens. max_tokens=4000 leaves room for input. For larger context, use gpt-4-turbo (128k) or gpt-4-32k (32k)."
   },

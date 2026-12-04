@@ -14,6 +14,21 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+_SUMMARY_LINE = re.compile(r'^=+ (.*\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?).*) in [\d.]+s', re.MULTILINE)
+_SUMMARY_PART = re.compile(r'(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)\b')
+
+
+def _summary_counts(stdout: str) -> dict[str, int] | None:
+    """Outcome counts from pytest's final summary line, or None if absent."""
+    lines = _SUMMARY_LINE.findall(stdout)
+    if not lines:
+        return None
+    counts: dict[str, int] = {}
+    for number, outcome in _SUMMARY_PART.findall(lines[-1]):
+        key = 'error' if outcome.startswith('error') else outcome
+        counts[key] = counts.get(key, 0) + int(number)
+    return counts
+
 
 class TestRunner:
     """Executes tests using pytest and provides real-time results."""
@@ -423,6 +438,13 @@ class TestRunner:
     @staticmethod
     def _count_text_outcomes(stdout: str) -> tuple:
         """Count passed/failed/skipped/error outcomes in pytest text output."""
+        # pytest's final line ("== 3 passed, 1 failed, 2 errors in 1.2s ==")
+        # is authoritative; counting " FAILED" etc. also hit those words in
+        # captured output and assertion messages
+        summary = _summary_counts(stdout)
+        if summary is not None:
+            return (summary.get('passed', 0), summary.get('failed', 0),
+                    summary.get('skipped', 0), summary.get('error', 0))
         passed = stdout.count(' PASSED')
         failed = stdout.count(' FAILED')
         skipped = stdout.count(' SKIPPED')

@@ -16,6 +16,7 @@ from filelock import FileLock
 
 from api.security_config import API_KEY, hash_api_key_for_logging
 from core.memory.store import MemoryStore, use_memory_store
+from core.osint.compliance import use_osint_principal
 from utils.secure_hash import hmac_sha256_hex
 
 if TYPE_CHECKING:
@@ -54,7 +55,13 @@ sessions: Any | None = None
 
 @contextmanager
 def principal_memory(principal_id: str):
-    """Bind all memory accesses in an operation to the authenticated owner."""
+    """Bind memory and OSINT usage throughout an authenticated operation."""
+    with use_osint_principal(principal_id), _principal_memory_store(principal_id):
+        yield
+
+
+@contextmanager
+def _principal_memory_store(principal_id: str):
     if principal_id in {"dev", hash_api_key_for_logging(API_KEY)}:
         with legacy_memory_lock:
             store = memory_store
@@ -77,15 +84,18 @@ def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
 
     Use via ``asyncio.to_thread`` so the event loop is never blocked.
     """
-    with agent_lock:
-        if principal_id is None:
+    if principal_id is None:
+        with agent_lock:
             return func(*args, **kwargs)
-        with principal_memory(principal_id):
-            if sessions is None or agent is None:
-                return func(*args, **kwargs)
-            default_session = agent.session
-            agent.session = sessions.get(principal_id)
-            try:
-                return func(*args, **kwargs)
-            finally:
-                agent.session = default_session
+    # Lock order: the principal's memory lock first, then agent_lock. A
+    # multi-hop query holds the memory lock for its whole run; waiting for it
+    # while holding agent_lock stalled every other principal's queries.
+    with principal_memory(principal_id), agent_lock:
+        if sessions is None or agent is None:
+            return func(*args, **kwargs)
+        default_session = agent.session
+        agent.session = sessions.get(principal_id)
+        try:
+            return func(*args, **kwargs)
+        finally:
+            agent.session = default_session

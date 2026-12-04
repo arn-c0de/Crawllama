@@ -1,4 +1,5 @@
 """Ollama LLM client with streaming support, retry logic, and hallucination detection."""
+import atexit
 import json
 import logging
 import re
@@ -21,9 +22,35 @@ _THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
 
 logger = logging.getLogger("crawllama")
 
+#: endpoints that load the model into memory and therefore honour keep_alive
+_MODEL_ENDPOINTS = frozenset({"generate", "chat", "embeddings", "embed"})
+#: how long Ollama keeps the model loaded after the last request (Ollama default: 5m)
+DEFAULT_KEEP_ALIVE = "10m"
+
+# Retain one client per used model until it is unloaded, including after a CLI restart.
+_pending_unloads: dict[tuple[str, str], "OllamaClient"] = {}
+
+
+@atexit.register
+def _unload_models_at_exit() -> None:
+    """Free the VRAM/RAM of models this process used, instead of waiting for keep_alive.
+
+    Opt-in (``unload_on_exit``): another process (e.g. the API server) may be
+    using the same model, and unloading would cost it a cold load. Never done
+    when keep_alive asks to keep the model (negative) or defers to Ollama (None).
+    """
+    for client in _pending_unloads.copy().values():
+        client.unload()
+
+
 
 class OllamaClient:
     """Client for interacting with Ollama LLM."""
+
+    # class-level defaults so instances built without __init__ (tests) still work
+    keep_alive: str | int | None = DEFAULT_KEEP_ALIVE
+    unload_on_exit = False
+    _model_used = False
 
     @staticmethod
     def _validate_base_url(base_url: str) -> str:
@@ -55,6 +82,8 @@ class OllamaClient:
         max_requests_per_minute: int = 60,
         num_ctx: int = 0,
         think: bool | None = None,
+        keep_alive: str | int | None = DEFAULT_KEEP_ALIVE,
+        unload_on_exit: bool = False,
     ):
         """
         Initialize Ollama client with retry capabilities.
@@ -74,6 +103,12 @@ class OllamaClient:
             think: reasoning for final answers on thinking models (qwen3, ...):
                 None = model default, True/False = force. Internal decision
                 calls (``purpose="decision"``) never think.
+            keep_alive: how long Ollama keeps the model loaded after the last
+                request ("10m", "30s", seconds as int; 0 = unload right after
+                each request, -1 = never). None = Ollama's own setting.
+            unload_on_exit: unload the model when the process exits. Ignored
+                for a negative or None keep_alive. Off by default because
+                other processes may share the loaded model.
         """
         self.base_url = self._validate_base_url(base_url).rstrip("/")
         self.model = model
@@ -86,6 +121,9 @@ class OllamaClient:
         self.num_ctx = num_ctx if num_ctx > 0 else 0
         self.think = think
         self._thinking_capable: str | None = None  # "yes" | "no" | "unknown", via /api/show
+        self.keep_alive = keep_alive
+        self.unload_on_exit = bool(unload_on_exit)
+        self._model_used = False
 
         # Connection pooling: all Ollama calls go through this session
         self.session = requests.Session()
@@ -178,6 +216,9 @@ class OllamaClient:
         timeout: float | None = None,
     ) -> requests.Response:
         """POST *payload* to ``/api/<endpoint>`` and raise on an HTTP error status."""
+        if endpoint in _MODEL_ENDPOINTS:
+            if self.keep_alive is not None and "keep_alive" not in payload:
+                payload = {**payload, "keep_alive": self.keep_alive}
         response = self.session.post(
             f"{self.base_url}/api/{endpoint}",
             json=payload,
@@ -185,7 +226,37 @@ class OllamaClient:
             timeout=self.timeout if timeout is None else timeout,
         )
         response.raise_for_status()
+        if endpoint in _MODEL_ENDPOINTS:
+            self._model_used = True
+            model_key = (self.base_url, self.model)
+            if self._should_unload_at_exit():
+                _pending_unloads[model_key] = self
+            else:
+                _pending_unloads.pop(model_key, None)
         return response
+
+    def _should_unload_at_exit(self) -> bool:
+        """Unload at exit only if asked to and keep_alive is finite."""
+        if not (self.unload_on_exit and self._model_used) or self.keep_alive is None:
+            return False
+        keep_alive = str(self.keep_alive).strip()
+        return not keep_alive.startswith("-")
+
+    def unload(self) -> bool:
+        """Ask Ollama to drop this client's model from memory now. Never raises."""
+        try:
+            self.session.post(
+                f"{self.base_url}/api/generate",
+                json={"model": self.model, "keep_alive": 0},
+                timeout=5,
+            ).raise_for_status()
+        except Exception as e:  # noqa: BLE001 - unloading is best effort
+            logger.debug("Unloading Ollama model %s failed: %s", self.model, e)
+            return False
+        _pending_unloads.pop((self.base_url, self.model), None)
+        self._model_used = False
+        logger.debug("Unloaded Ollama model %s", self.model)
+        return True
 
     def _thinking_capability(self) -> str:
         """Can reasoning be switched off for this model? Asked once.
@@ -463,7 +534,9 @@ class OllamaClient:
         payload = {
             "model": self.model,
             "messages": messages,
-            "stream": stream,
+            # Always one JSON reply: chat() returns the whole text anyway, and
+            # with stream=True Ollama answers NDJSON lines that .json() rejects.
+            "stream": False,
             "options": self._build_options(**kwargs),
         }
 

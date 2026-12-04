@@ -158,7 +158,11 @@ class _OpenAICompatibleClient(_CloudSDKClient):
                 max_tokens=kwargs.get("max_tokens", self.max_tokens)
             )
             _emit_openai_style_usage(response, self.provider, self.model, started_ns)
-            return response.choices[0].message.content
+            # content is None for refusals/tool calls; callers .strip() the text.
+            # Some compatible providers answer a filtered prompt with no choices.
+            if not response.choices:
+                return ""
+            return response.choices[0].message.content or ""
         except Exception as e:
             logger.error(f"{self.display_name} API error: {e}")
             raise
@@ -224,15 +228,21 @@ class AnthropicClient(_CloudSDKClient):
             request: dict = {
                 "model": self.model,
                 "messages": messages,
-                "system": system_prompt or "",
                 "max_tokens": kwargs.get("max_tokens", self.max_tokens),
             }
+            if system_prompt:
+                request["system"] = system_prompt
             if _accepts_sampling_params(self.model):
                 request["temperature"] = kwargs.get("temperature", self.temperature)
             started_ns = time.monotonic_ns()
             response = self.client.messages.create(**request)
             _emit_anthropic_usage(response, self.model, started_ns)
-            return response.content[0].text
+            # All text blocks: content can be empty, or start with a non-text
+            # block (e.g. thinking), where content[0].text raised.
+            return "".join(
+                getattr(block, "text", None) or "" for block in (response.content or [])
+                if getattr(block, "type", "text") == "text"
+            )
         except Exception as e:
             logger.error(f"{self.display_name} API error: {e}")
             raise
@@ -302,6 +312,10 @@ def create_llm_client_from_config(
             kwargs["num_ctx"] = context_window
         if llm_config.get("think") is not None:
             kwargs["think"] = bool(llm_config["think"])
+        if "keep_alive" in llm_config:
+            kwargs["keep_alive"] = llm_config["keep_alive"]
+        if "unload_on_exit" in llm_config:
+            kwargs["unload_on_exit"] = bool(llm_config["unload_on_exit"])
         return get_llm_client("ollama", **kwargs)
 
     kwargs = {

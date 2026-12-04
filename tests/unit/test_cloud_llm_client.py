@@ -107,7 +107,7 @@ class TestAnthropicClient:
         """Test text generation."""
         # Mock response
         mock_response = Mock()
-        mock_response.content = [Mock(text="Generated text")]
+        mock_response.content = [Mock(type="text", text="Generated text")]
         mock_client = Mock()
         mock_client.messages.create.return_value = mock_response
         mock_anthropic_class.return_value = mock_client
@@ -124,7 +124,7 @@ class TestAnthropicClient:
         """Test chat completion."""
         # Mock response
         mock_response = Mock()
-        mock_response.content = [Mock(text="Chat response")]
+        mock_response.content = [Mock(type="text", text="Chat response")]
         mock_client = Mock()
         mock_client.messages.create.return_value = mock_response
         mock_anthropic_class.return_value = mock_client

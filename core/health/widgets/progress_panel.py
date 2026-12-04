@@ -144,13 +144,16 @@ class DetailedProgressPanel(ttk.Frame):
         """
         super().__init__(parent)
 
+        self._reset_counters()
+        self._create_widgets()
+
+    def _reset_counters(self, total: int = 0) -> None:
+        """Zero the run counters for a run of ``total`` tests."""
+        self.total = total
         self.current = 0
-        self.total = 0
         self.passed = 0
         self.failed = 0
         self.skipped = 0
-
-        self._create_widgets()
 
     def _create_widgets(self):
         """Create detailed progress widgets."""
@@ -234,11 +237,7 @@ class DetailedProgressPanel(ttk.Frame):
         Args:
             total: Total number of tests
         """
-        self.total = total
-        self.current = 0
-        self.passed = 0
-        self.failed = 0
-        self.skipped = 0
+        self._reset_counters(total)
 
         self.progressbar['maximum'] = total
         self.progressbar['value'] = 0
@@ -300,11 +299,7 @@ class DetailedProgressPanel(ttk.Frame):
 
     def reset(self):
         """Reset progress to initial state."""
-        self.current = 0
-        self.total = 0
-        self.passed = 0
-        self.failed = 0
-        self.skipped = 0
+        self._reset_counters()
 
         self.progressbar['value'] = 0
         self.current_label.config(text="Waiting to start...", fg='#111827')

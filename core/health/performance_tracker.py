@@ -7,6 +7,7 @@ This module tracks:
 - Request throughput
 """
 
+import math
 import statistics
 import threading
 import time
@@ -174,9 +175,11 @@ class PerformanceTracker:
         sorted_durations = sorted(durations)
         count = len(sorted_durations)
         
-        p50_idx = int(count * 0.50)
-        p95_idx = int(count * 0.95)
-        p99_idx = int(count * 0.99)
+        # Nearest rank (ceil(p*n) - 1): int(p*n) was one rank too high, so the
+        # median of [100, 900] was 900 and P95 of 20 samples was the maximum
+        p50_idx = max(0, math.ceil(count * 0.50) - 1)
+        p95_idx = max(0, math.ceil(count * 0.95) - 1)
+        p99_idx = max(0, math.ceil(count * 0.99) - 1)
         
         # Calculate throughput (operations in last N minutes)
         cutoff_time = datetime.now() - timedelta(minutes=self.window_minutes)

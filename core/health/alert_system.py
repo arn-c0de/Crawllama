@@ -21,6 +21,9 @@ class AlertLevel(Enum):
     CRITICAL = "critical"
 
 
+_SEVERITY = {AlertLevel.INFO: 0, AlertLevel.WARNING: 1, AlertLevel.ERROR: 2, AlertLevel.CRITICAL: 3}
+
+
 @dataclass
 class Alert:
     """System alert."""
@@ -135,6 +138,9 @@ class DiskSpaceAlertRule(MetricThresholdRule):
         return self.threshold
 
     def metric_value(self, metrics) -> float:
+        free = getattr(metrics, 'disk_free_gb', None)
+        if free is not None:
+            return free
         return metrics.disk_total_gb - metrics.disk_used_gb
 
     def format_message(self, value: float) -> str:
@@ -250,17 +256,20 @@ class AlertSystem:
         Args:
             data: Current system data to check
         """
+        # Tiered rules share a name (CPU 85 % WARNING / 95 % ERROR): at 97 %
+        # both fired, two alerts for one condition. Keep the most severe.
+        triggered: dict[str, tuple[AlertRule, str]] = {}
         for rule in self.rules:
             try:
                 message = rule.check(data)
                 if message:
-                    self._create_alert(
-                        level=rule.level,
-                        component=rule.name,
-                        message=message
-                    )
+                    kept = triggered.get(rule.name)
+                    if kept is None or _SEVERITY[rule.level] > _SEVERITY[kept[0].level]:
+                        triggered[rule.name] = (rule, message)
             except Exception as e:
                 print(f"[AlertSystem] Error checking rule {rule.name}: {e}")
+        for rule, message in triggered.values():
+            self._create_alert(level=rule.level, component=rule.name, message=message)
 
     def _create_alert(self, level: AlertLevel, component: str, message: str,
                      details: dict | None = None):
