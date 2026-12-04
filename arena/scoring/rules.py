@@ -39,34 +39,30 @@ def _metric_values(metrics: MetricBundle) -> dict[str, float]:
     return values
 
 
-def score_scenario(
-    scenario: Scenario,
-    metrics: MetricBundle,
-    raw_output: str,
-    structured_output: dict[str, Any],
-) -> ScenarioScore:
-    gates: list[GateResult] = []
-    exp = scenario.expect
-
-    # -- hard gate: execution success ---------------------------------- #
-    if exp.hard.success is not None:
-        ok = metrics.success == exp.hard.success
-        gates.append(
-            GateResult(
-                name="success",
-                passed=ok,
-                detail=f"expected success={exp.hard.success}, got {metrics.success}"
-                + (f" ({metrics.error})" if metrics.error else ""),
-            )
+def _success_gates(exp, metrics: MetricBundle) -> list[GateResult]:
+    """Hard gate: execution success."""
+    if exp.hard.success is None:
+        return []
+    return [
+        GateResult(
+            name="success",
+            passed=metrics.success == exp.hard.success,
+            detail=f"expected success={exp.hard.success}, got {metrics.success}"
+            + (f" ({metrics.error})" if metrics.error else ""),
         )
+    ]
 
-    # -- hard gate: substring inclusion/exclusion ---------------------- #
+
+def _substring_gates(exp, raw_output: str) -> list[GateResult]:
+    """Hard gates: substring inclusion/exclusion."""
+    gates = []
     for needle in exp.hard.must_include:
+        found = needle in raw_output
         gates.append(
             GateResult(
                 name=f"must_include:{needle}",
-                passed=needle in raw_output,
-                detail=f"'{needle}' {'found' if needle in raw_output else 'missing'} in output",
+                passed=found,
+                detail=f"'{needle}' {'found' if found else 'missing'} in output",
             )
         )
     for needle in exp.hard.must_not_include:
@@ -78,8 +74,12 @@ def score_scenario(
                 detail=f"'{needle}' {'present' if present else 'absent'}",
             )
         )
+    return gates
 
-    # -- hard gate: required structured fields ------------------------- #
+
+def _field_gates(exp, structured_output: dict[str, Any]) -> list[GateResult]:
+    """Hard gates: required structured fields."""
+    gates = []
     for field_name, required in exp.hard.expected_fields.items():
         if not required:
             continue
@@ -91,65 +91,79 @@ def score_scenario(
                 detail=f"structured field '{field_name}' {'present' if present else 'missing/falsy'}",
             )
         )
+    return gates
 
-    # -- hard gate: escalation behaviour ------------------------------- #
-    if exp.escalation is not None:
-        esc = exp.escalation
-        if esc.happened is not None:
-            got = bool(metrics.escalated)
-            gates.append(
-                GateResult(
-                    name="escalation.happened",
-                    passed=got == esc.happened,
-                    detail=f"expected escalated={esc.happened}, got {got}",
-                )
-            )
-        if esc.final_complexity is not None:
-            got_c = metrics.final_complexity
-            gates.append(
-                GateResult(
-                    name="escalation.final_complexity",
-                    passed=got_c == esc.final_complexity,
-                    detail=f"expected final_complexity={esc.final_complexity}, got {got_c}",
-                )
-            )
-        if esc.min_attempts is not None:
-            got_a = metrics.escalation_attempts or 0
-            gates.append(
-                GateResult(
-                    name="escalation.min_attempts",
-                    passed=got_a >= esc.min_attempts,
-                    detail=f"expected >= {esc.min_attempts} attempts, got {got_a}",
-                )
-            )
 
-    # -- hard gate: cache behaviour ------------------------------------ #
-    if exp.cache is not None:
-        if exp.cache.hit is not None:
-            got_h = bool(metrics.cache_hit)
-            gates.append(
-                GateResult(
-                    name="cache.hit",
-                    passed=got_h == exp.cache.hit,
-                    detail=f"expected cache hit={exp.cache.hit}, got {got_h}",
-                )
+def _escalation_gates(exp, metrics: MetricBundle) -> list[GateResult]:
+    """Hard gates: escalation behaviour."""
+    esc = exp.escalation
+    if esc is None:
+        return []
+    gates = []
+    if esc.happened is not None:
+        got = bool(metrics.escalated)
+        gates.append(
+            GateResult(
+                name="escalation.happened",
+                passed=got == esc.happened,
+                detail=f"expected escalated={esc.happened}, got {got}",
             )
-        if exp.cache.miss is not None:
-            got_m = metrics.cache_hit is False
-            gates.append(
-                GateResult(
-                    name="cache.miss",
-                    passed=got_m == exp.cache.miss,
-                    detail=f"expected cache miss={exp.cache.miss}, got {got_m}",
-                )
+        )
+    if esc.final_complexity is not None:
+        got_c = metrics.final_complexity
+        gates.append(
+            GateResult(
+                name="escalation.final_complexity",
+                passed=got_c == esc.final_complexity,
+                detail=f"expected final_complexity={esc.final_complexity}, got {got_c}",
             )
+        )
+    if esc.min_attempts is not None:
+        got_a = metrics.escalation_attempts or 0
+        gates.append(
+            GateResult(
+                name="escalation.min_attempts",
+                passed=got_a >= esc.min_attempts,
+                detail=f"expected >= {esc.min_attempts} attempts, got {got_a}",
+            )
+        )
+    return gates
 
-    # -- metric bounds -------------------------------------------------- #
-    metric_checks: list[GateResult] = []
+
+def _cache_gates(exp, metrics: MetricBundle) -> list[GateResult]:
+    """Hard gates: cache behaviour."""
+    cache = exp.cache
+    if cache is None:
+        return []
+    gates = []
+    if cache.hit is not None:
+        got_h = bool(metrics.cache_hit)
+        gates.append(
+            GateResult(
+                name="cache.hit",
+                passed=got_h == cache.hit,
+                detail=f"expected cache hit={cache.hit}, got {got_h}",
+            )
+        )
+    if cache.miss is not None:
+        got_m = metrics.cache_hit is False
+        gates.append(
+            GateResult(
+                name="cache.miss",
+                passed=got_m == cache.miss,
+                detail=f"expected cache miss={cache.miss}, got {got_m}",
+            )
+        )
+    return gates
+
+
+def _metric_bound_checks(exp, metrics: MetricBundle) -> list[GateResult]:
+    """Metric bounds (min/max per named metric); unmeasured metrics fail."""
+    checks = []
     values = _metric_values(metrics)
     for name, bound in exp.metrics.items():
         if name not in values:
-            metric_checks.append(
+            checks.append(
                 GateResult(name=f"metric:{name}", passed=False, detail=f"metric '{name}' not measured")
             )
             continue
@@ -162,9 +176,27 @@ def score_scenario(
         if bound.max is not None:
             ok = ok and v <= bound.max
             parts.append(f"<= {bound.max}")
-        metric_checks.append(
+        checks.append(
             GateResult(name=f"metric:{name}", passed=ok, detail=f"{name}={v:g} (need {' and '.join(parts) or 'any'})")
         )
+    return checks
+
+
+def score_scenario(
+    scenario: Scenario,
+    metrics: MetricBundle,
+    raw_output: str,
+    structured_output: dict[str, Any],
+) -> ScenarioScore:
+    exp = scenario.expect
+    gates = [
+        *_success_gates(exp, metrics),
+        *_substring_gates(exp, raw_output),
+        *_field_gates(exp, structured_output),
+        *_escalation_gates(exp, metrics),
+        *_cache_gates(exp, metrics),
+    ]
+    metric_checks = _metric_bound_checks(exp, metrics)
 
     passed = all(g.passed for g in gates) and all(m.passed for m in metric_checks)
     return ScenarioScore(passed=passed, gates=gates, metric_checks=metric_checks)
