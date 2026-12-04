@@ -128,3 +128,17 @@ def test_risk_category_filters_irrelevant_results(monkeypatch):
 
     result = intel.analyze_company("analyse company examplecorp systems")
     assert result["sources_by_category"]["risk"] == []
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.mark.parametrize("query,name", [
+    ("Unternehmensanalyse: Siemens AG", "Siemens AG"),
+    ("Firmeninformationen zu SAP SE", "SAP SE"),
+    ("Company profile: Tesla", "Tesla"),
+    ("Firma Bosch GmbH", "Bosch GmbH"),
+])
+def test_extract_company_name_compound_labels(query, name):
+    from core.osint.company_intel import CompanyIntelligence
+    assert CompanyIntelligence.extract_company_name(query) == name

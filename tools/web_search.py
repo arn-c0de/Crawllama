@@ -180,6 +180,15 @@ def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float 
     return None
 
 
+#: ddgs >= 9 only knows on/moderate/off; config.json documents off/moderate/strict
+_DDGS_SAFESEARCH = {"strict": "on", "on": "on", "moderate": "moderate", "off": "off"}
+
+
+def _ddgs_safesearch(value: str | None) -> str:
+    """Map a configured safesearch level onto the values ddgs accepts."""
+    return _DDGS_SAFESEARCH.get(str(value or "moderate").strip().lower(), "moderate")
+
+
 def _collect_text_results(
     query: str,
     max_results: int,
@@ -193,7 +202,7 @@ def _collect_text_results(
             query,
             max_results=max_results,
             region=region,
-            safesearch=safesearch
+            safesearch=_ddgs_safesearch(safesearch),
         )
 
         for r in search_results:

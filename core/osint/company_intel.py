@@ -149,7 +149,16 @@ class CompanyIntelligence:
         # Strip German/English prepositions left after action verbs (e.g. "suche nach X").
         text = re.sub(r"^(?:nach|über|zu|für|von|über|an|bei|about|for|on)\s+", "", text, flags=re.IGNORECASE)
         text = re.sub(r"^(?:die|das|den|der|dem|the)\s+", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"^(?:firma|unternehmen|company)\s*:?\s*", "", text, flags=re.IGNORECASE)
+        # Compound labels first ("Unternehmensanalyse: X", "Firmeninformationen zu X",
+        # "Company profile: X"), then the bare words - with a word boundary, so
+        # "Unternehmensanalyse" is never cut to "sanalyse".
+        text = re.sub(
+            r"^(?:firmen|firma|unternehmens|company)\w*(?:\s+\w+)?\s*:\s*", "", text, flags=re.IGNORECASE
+        )
+        text = re.sub(
+            r"^(?:firmen|unternehmens)\w+\s+(?:zu|über|von|für|zur|zum)\s+", "", text, flags=re.IGNORECASE
+        )
+        text = re.sub(r"^(?:firma|unternehmen|company)\b\s*:?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\b(?:country|region|lang):[^\s]+", "", text, flags=re.IGNORECASE)
 
         split_pattern = (

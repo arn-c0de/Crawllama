@@ -63,11 +63,15 @@ class AdaptiveConfig:
 MULTI_PART_INDICATORS = ["and", "also", "additionally", "compare", "versus", "vs"]
 # Temporal/sequential indicators
 TEMPORAL_INDICATORS = ["after", "before", "then", "first", "next", "finally", "steps"]
-# Explicit search/lookup intent (EN + DE)
+# Explicit lookup intent (EN + DE): web, current information, sources, Wikipedia,
+# local documents. Any of these floors LOW to MID so the tools stay on.
 SEARCH_INTENT_INDICATORS = [
     "search", "google", "look up", "lookup", "find", "web", "internet", "online",
-    "latest", "current", "news",
-    "suche", "suchen", "finde", "finden", "recherche", "recherchier", "im netz",
+    "latest", "current", "news", "today", "source", "sources", "wikipedia", "wiki",
+    "documents", "my files",
+    "suche", "suchen", "finde", "finden", "recherche", "recherchier", "im netz", "durchsuche",
+    "aktuell", "aktuelle", "aktuellen", "neueste", "neuesten", "heute", "derzeit", "nachrichten",
+    "quelle", "quellen", "nachschlagen", "schlag", "dokumente", "dokumenten",
 ]
 
 COMPLEXITY_PROMPT_TEMPLATE = """Analyze this query and classify its complexity:
