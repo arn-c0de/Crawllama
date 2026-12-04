@@ -175,7 +175,9 @@ case("operators", "site_bundestag", "site:bundestag.de Mindestlohn",
 # wiki                                                                         #
 # --------------------------------------------------------------------------- #
 case("wiki", "turing", "Laut Wikipedia: Wer war Alan Turing?",
-     keywords=[["mathematiker", "informatiker", "logiker"], ["enigma", "turingmaschine", "turing-maschine"]],
+     keywords=[["mathematiker", "informatiker", "logiker"], ["enigma", "turingmaschine", "turing-maschine", "kryptoanalytiker",
+                                                           "kryptoanalyse", "codeknacker", "computerentwicklung",
+                                                           "bletchley"]],
      reference="Britischer Mathematiker und Informatiker; Turingmaschine, Entschlüsselung der Enigma.",
      tools={"must_use": ["wiki_lookup"]}, capability="wiki_lookup")
 case("wiki", "berlin_wall", "Schlag in der Wikipedia nach: Wann fiel die Berliner Mauer?",
