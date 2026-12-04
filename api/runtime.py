@@ -1,6 +1,6 @@
 """Mutable runtime singletons shared between app startup and the routers.
 
-These are populated by ``app.startup_event`` and read by endpoints. Keeping
+These are populated by ``api.startup.startup`` and read by endpoints. Keeping
 them on a dedicated module (rather than as ``app`` globals) lets the extracted
 routers reach the same live objects without importing the app module. Tests
 set the relevant attributes directly, e.g. ``runtime.agent = mock_agent``.

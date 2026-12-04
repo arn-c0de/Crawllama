@@ -389,40 +389,23 @@ def _create_multihop_agent(config: dict) -> MultiHopReasoningAgent | None:
         return None
 
 
-def _create_llm_client(config: dict):
-    """Create the LLM client used for complexity detection (local or cloud)."""
-    from core.cloud_llm_client import create_llm_client_from_config
-
-    return create_llm_client_from_config(config.get("llm", {}))
-
-
 def _build_adaptive_processor(config: dict, agent: SearchAgent, multihop_agent):
     """Build the adaptive query processor (shared by create/restart paths).
 
-    Wires the complexity-detection LLM, optional system monitoring and the
-    adaptive manager. Raises on hard failure; callers decide how to surface it.
+    System monitoring is optional and degrades quietly. Raises on hard
+    failure; callers decide how to surface it.
     """
-    from core.adaptive_integration import initialize_adaptive_system
-    from core.health import get_performance_tracker, get_system_monitor
+    from core.bootstrap import build_adaptive_system, get_health_monitoring
 
-    # LLM client for complexity detection (supports both local and cloud).
-    llm = _create_llm_client(config)
-
-    # System monitoring is optional - degrade quietly if it is unavailable.
     system_monitor = None
     performance_tracker = None
     try:
-        system_monitor = get_system_monitor()
-        performance_tracker = get_performance_tracker()
+        system_monitor, performance_tracker = get_health_monitoring()
     except Exception:
         console.print("[yellow]⚠ System monitoring unavailable (optional)[/yellow]")
 
-    _adaptive_manager, adaptive_processor = initialize_adaptive_system(
-        llm=llm,
-        agent=agent,
-        multihop_agent=multihop_agent,
-        system_monitor=system_monitor,
-        performance_tracker=performance_tracker
+    _adaptive_manager, adaptive_processor = build_adaptive_system(
+        config, agent, multihop_agent, system_monitor, performance_tracker
     )
     return adaptive_processor
 
