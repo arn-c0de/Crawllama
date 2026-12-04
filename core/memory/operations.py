@@ -71,6 +71,21 @@ class OperationsMixin:
         self.data[category].append(entry)
         self._save()
 
+    def _store_if_new(self, category: str, entry: dict, user_id: str, is_duplicate=None) -> bool:
+        """Store *entry* unless *category* already holds it; True if stored.
+
+        Duplicates are detected by ``is_duplicate(existing)`` (default: equal
+        ``value``). Quotas are enforced only for new entries and may raise.
+        """
+        if is_duplicate is None:
+            def is_duplicate(existing):
+                return existing['value'] == entry['value']
+        if any(is_duplicate(e) for e in self.data[category]):
+            return False
+        self._enforce_quotas(category, user_id)
+        self._store_entry(category, entry)
+        return True
+
     def remember_email(self, email: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
         """
         Remember an email address.
@@ -143,14 +158,13 @@ class OperationsMixin:
         # Sanitize phone for logging
         sanitized_phone = self._sanitize_phone_for_logging(phone)
 
-        # Check if already exists (compare normalized values)
-        if any(self._normalize_phone(p['value']) == normalized_phone for p in self.data['phones']):
+        # Compare normalized values to detect duplicates
+        if not self._store_if_new(
+            'phones', entry, user_id,
+            lambda p: self._normalize_phone(p['value']) == normalized_phone,
+        ):
             logger.info(f"Phone {sanitized_phone} already in memory")
             return False
-
-        self._enforce_quotas('phones', user_id)
-
-        self._store_entry('phones', entry)
         logger.info(f"Remembered phone: {sanitized_phone} (user: {user_id})")
         return True
 
@@ -174,14 +188,9 @@ class OperationsMixin:
 
         entry = self._new_entry(ip.strip(), user_id, metadata)
 
-        # Check if already exists
-        if any(i['value'] == entry['value'] for i in self.data['ips']):
+        if not self._store_if_new('ips', entry, user_id):
             logger.info(f"IP {ip} already in memory")
             return False
-
-        self._enforce_quotas('ips', user_id)
-
-        self._store_entry('ips', entry)
         logger.info(f"Remembered IP: {ip} (user: {user_id})")
         return True
 
@@ -204,14 +213,9 @@ class OperationsMixin:
 
         entry = self._new_entry(username.strip(), user_id, metadata)
 
-        # Check if already exists
-        if any(u['value'] == entry['value'] for u in self.data['usernames']):
+        if not self._store_if_new('usernames', entry, user_id):
             logger.info(f"Username {username} already in memory")
             return False
-
-        self._enforce_quotas('usernames', user_id)
-
-        self._store_entry('usernames', entry)
         logger.info(f"Remembered username: {username} (user: {user_id})")
         return True
 
@@ -236,14 +240,9 @@ class OperationsMixin:
 
         entry = self._new_entry(domain.lower().strip(), user_id, metadata)
 
-        # Check if already exists
-        if any(d['value'] == entry['value'] for d in self.data['domains']):
+        if not self._store_if_new('domains', entry, user_id):
             logger.info("Domain already in memory")  # lgtm[py/clear-text-logging-sensitive-data] - Domain content is not logged to avoid leaking data
             return False
-
-        self._enforce_quotas('domains', user_id)
-
-        self._store_entry('domains', entry)
         logger.info("Remembered domain (user redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - User identifiers are not logged
         return True
 

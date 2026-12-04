@@ -15,11 +15,8 @@ logger = logging.getLogger("crawllama")
 
 
 class EmailOSINTMixin:
-    def _sanitize_email_for_logging(self, email: str) -> str:
-        return pii_log_id(email, "email")
-
     def _process_email_intelligence(self, email: str, email_intel) -> list:
-        logger.info(f"Processing email intelligence: {self._sanitize_email_for_logging(email)}")
+        logger.info(f"Processing email intelligence: {pii_log_id(email, 'email')}")
         response_parts = []
 
         success, email_result = safe_execute(
@@ -49,7 +46,7 @@ class EmailOSINTMixin:
         from core.osint.social_intel import SocialIntelligence
 
         response_parts = ["\n═══ Platform & Breach Analysis ═══\n"]
-        logger.info(f"Analyzing email presence: {self._sanitize_email_for_logging(email)}")
+        logger.info(f"Analyzing email presence: {pii_log_id(email, 'email')}")
 
         try:
             social_results = run_async(
@@ -168,6 +165,6 @@ class EmailOSINTMixin:
             memory_store = get_memory_store()
             memory_store.remember_email(email, metadata={'source': 'osint_scan'})
             memory_store.update_email_breach_info(email, breach_info, vuln_info)
-            logger.info(f"Saved breach data to memory for: {self._sanitize_email_for_logging(email)}")
+            logger.info(f"Saved breach data to memory for: {pii_log_id(email, 'email')}")
         except Exception as mem_error:
             logger.error(f"Could not save breach data to memory: {mem_error}")

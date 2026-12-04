@@ -141,9 +141,18 @@ def _cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_report(report, args: argparse.Namespace) -> int:
+    """Print a comparison report; exit 1 if --gate is set and it regressed."""
+    from arena.report import to_json, to_markdown
+
+    print(to_json(report) if args.format == "json" else to_markdown(report))
+    if args.gate and report.regression:
+        return 1
+    return 0
+
+
 def _cmd_compare(args: argparse.Namespace) -> int:
     from arena.compare import ComparabilityError, compare_runs
-    from arena.report import to_json, to_markdown
 
     store = _store(args)
     if not _runs_complete(store, args.before, args.after):
@@ -162,16 +171,12 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
 
-    print(to_json(report) if args.format == "json" else to_markdown(report))
-    if args.gate and report.regression:
-        return 1
-    return 0
+    return _emit_report(report, args)
 
 
 def _cmd_compare_sha(args: argparse.Namespace) -> int:
     from arena.compare import ComparabilityError
     from arena.coordinator import CoordinatorError, compare_shas
-    from arena.report import to_json, to_markdown
 
     root = args.root or "data/arena"
     try:
@@ -191,10 +196,7 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
 
-    print(to_json(report) if args.format == "json" else to_markdown(report))
-    if args.gate and report.regression:
-        return 1
-    return 0
+    return _emit_report(report, args)
 
 
 def _add_judge_args(p: argparse.ArgumentParser) -> None:

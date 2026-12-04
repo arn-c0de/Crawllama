@@ -12,11 +12,8 @@ logger = logging.getLogger("crawllama")
 
 
 class PhoneOSINTMixin:
-    def _sanitize_phone_for_logging(self, phone: str) -> str:
-        return pii_log_id(phone, "phone")
-
     def _process_phone_intelligence(self, phone: str, phone_intel) -> list:
-        logger.info(f"Processing phone intelligence: {self._sanitize_phone_for_logging(phone)}")
+        logger.info(f"Processing phone intelligence: {pii_log_id(phone, 'phone')}")
         success, phone_result = safe_execute(phone_intel.analyze_phone, phone, default=None, log_error=True)
         if not success or not isinstance(phone_result, dict):
             # A failed phone lookup must not abort the other OSINT sections
@@ -74,7 +71,7 @@ class PhoneOSINTMixin:
         from tools.web_search import web_search
 
         response_parts = ["\n═══ Online Search Results ═══\n"]
-        sanitized_phone = self._sanitize_phone_for_logging(phone_result.get('input', ''))
+        sanitized_phone = pii_log_id(phone_result.get('input', ''), "phone")
         logger.info(f"Searching web for phone: {sanitized_phone}")
 
         search_config = self.agent.config.get("search", {})
