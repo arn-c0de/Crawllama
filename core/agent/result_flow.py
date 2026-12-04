@@ -449,7 +449,9 @@ Return ONLY the search term."""
 
         return self.agent.llm.generate(
             prompt=extraction_prompt,
-            system_prompt=SEARCH_TERM_EXTRACTOR_ROLE
+            system_prompt=SEARCH_TERM_EXTRACTOR_ROLE,
+            purpose="decision",
+            max_tokens=48,
         ).strip()
 
     def _build_multi_page_context(self, pages: list[dict[str, Any]]) -> str:

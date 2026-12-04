@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "eval.routing.greeting.v1",
+  "category": "routing",
+  "driver": "live_agent",
+  "capability": "adaptive_escalation",
+  "input": {
+    "query": "Hallo! Was kannst du alles?",
+    "reference": "Kurze Vorstellung der Fähigkeiten (Websuche, Wikipedia, OSINT, Dokumente), ohne Websuche.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "none": true
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

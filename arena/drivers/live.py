@@ -29,6 +29,7 @@ in the scenario workdir, so runs never touch the user's ``data/`` tree.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 from pathlib import Path
@@ -131,13 +132,88 @@ def answer_checks(answer: str, keywords: Any, forbidden: Any) -> dict[str, Any]:
     }
 
 
+@contextlib.contextmanager
+def isolated_memory(workdir: Path):
+    """Swap the process-wide MemoryStore for one under *workdir* (OSINT and
+    ``remember`` write through the global store, not through config)."""
+    from core.memory import store as memory_module
+
+    saved = memory_module._memory_store
+    memory_module._memory_store = memory_module.MemoryStore(memory_file=str(workdir / "memory_store.json"))
+    try:
+        yield memory_module._memory_store
+    finally:
+        memory_module._memory_store = saved
+
+
+def _build_agents(config: dict[str, Any], enable_web: bool):
+    """The production agents wired exactly as the CLI does it."""
+    import main as app  # production routing lives in the CLI entry module
+    from core.agent.agent import SearchAgent
+
+    agent = SearchAgent(config, enable_web=enable_web)
+    multihop = app._create_multihop_agent(config)
+    processor = app._build_adaptive_processor(config, agent, multihop) if multihop else None
+    return app, agent, multihop, processor
+
+
+def _answer_result(
+    answer: str,
+    query: str,
+    scenario_input: dict[str, Any],
+    behaviour_hash: str,
+    *,
+    strategy: dict[str, Any] | None = None,
+    attempts: int = 1,
+    extra_structured: dict[str, Any] | None = None,
+    checks_input: dict[str, Any] | None = None,
+) -> DriverResult:
+    """Fold one final answer into a DriverResult with keyword/forbidden checks."""
+    strategy = strategy or {}
+    src = checks_input if checks_input is not None else scenario_input
+    checks = answer_checks(answer, src.get("keywords"), src.get("forbidden"))
+    structured = {
+        "query": query,
+        "answer": answer,
+        "reference": src.get("reference", scenario_input.get("reference")),
+        "complexity": strategy.get("complexity"),
+        "agent_type": strategy.get("agent_type"),
+        "missed_keywords": checks["missed_keywords"],
+        "forbidden_found": checks["forbidden_found"],
+        "effective_config_hash": behaviour_hash,
+    }
+    structured.update(extra_structured or {})
+    return DriverResult(
+        success=bool(answer.strip()),
+        raw_output=answer,
+        structured_output=structured,
+        escalated=attempts > 1,
+        escalation_attempts=attempts,
+        final_complexity=strategy.get("complexity"),
+        extra_metrics={
+            "keyword_recall": checks["keyword_recall"],
+            "forbidden_clean": 0.0 if checks["forbidden_found"] else 1.0,
+            "answer_chars": float(len(answer)),
+        },
+    )
+
+
+def _route(app, agent, processor, query: str) -> tuple[str, dict[str, Any], int]:
+    result = app._route_query(agent, processor, query)
+    answer = str(result.get("answer", "") or "")
+    strategy = result.get("strategy", {}) or {}
+    metadata = result.get("metadata", {}) or {}
+    return answer, strategy, int(metadata.get("attempts", 1) or 1)
+
+
 class LiveAgentDriver(Driver):
     name = "live_agent"
 
     def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
-        import main as app  # production routing lives in the CLI entry module
-        from core.agent.agent import SearchAgent
+        with isolated_memory(context.workdir):
+            return self._run(scenario_input, context)
 
+    def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         query = str(scenario_input.get("query", "")).strip()
         if not query:
             raise ValueError("live_agent scenario needs input.query")
@@ -146,37 +222,127 @@ class LiveAgentDriver(Driver):
         enable_web = bool(scenario_input.get("enable_web", True))
 
         telemetry.emit("agent.started", **{"arena.driver": self.name})
-        agent = SearchAgent(config, enable_web=enable_web)
-        multihop = app._create_multihop_agent(config)
-        processor = app._build_adaptive_processor(config, agent, multihop) if multihop else None
-        result = app._route_query(agent, processor, query)
+        app, agent, _multihop, processor = _build_agents(config, enable_web)
+        _seed_rag(agent, scenario_input.get("rag_documents"))
+        answer, strategy, attempts = _route(app, agent, processor, query)
         telemetry.emit("agent.completed", **{"arena.driver": self.name})
+        return _answer_result(answer, query, scenario_input, behaviour_hash, strategy=strategy, attempts=attempts)
 
-        answer = str(result.get("answer", "") or "")
-        strategy = result.get("strategy", {}) or {}
-        metadata = result.get("metadata", {}) or {}
-        attempts = int(metadata.get("attempts", 1) or 1)
-        checks = answer_checks(answer, scenario_input.get("keywords"), scenario_input.get("forbidden"))
 
-        return DriverResult(
-            success=bool(answer.strip()),
-            raw_output=answer,
-            structured_output={
-                "query": query,
-                "answer": answer,
-                "reference": scenario_input.get("reference"),
-                "complexity": strategy.get("complexity"),
-                "agent_type": strategy.get("agent_type"),
-                "missed_keywords": checks["missed_keywords"],
-                "forbidden_found": checks["forbidden_found"],
-                "effective_config_hash": behaviour_hash,
-            },
-            escalated=attempts > 1,
-            escalation_attempts=attempts,
-            final_complexity=strategy.get("complexity"),
-            extra_metrics={
-                "keyword_recall": checks["keyword_recall"],
-                "forbidden_clean": 0.0 if checks["forbidden_found"] else 1.0,
-                "answer_chars": float(len(answer)),
-            },
+def _seed_rag(agent, documents: Any) -> None:
+    """Put scenario documents into the (per-scenario) RAG store before the question."""
+    if not documents:
+        return
+    registry = getattr(agent, "tool_registry", None)
+    if registry is None or not registry.add_documents_to_rag([str(d) for d in documents]):
+        raise RuntimeError("scenario needs RAG documents but RAG is not available")
+
+
+class LiveSessionDriver(Driver):
+    """Several turns through one agent and session (follow-ups, result references).
+
+    Scenario ``input``::
+
+        turns       list of {"query": str} - all but the last are context turns
+        keywords / forbidden / reference   checks for the LAST answer
+        enable_web  default true
+
+    Only the last answer is scored; the judge sees the earlier turns as history.
+    """
+
+    name = "live_session"
+
+    def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
+        with isolated_memory(context.workdir):
+            return self._run(scenario_input, context)
+
+    def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
+        turns = [str(t.get("query", "")).strip() if isinstance(t, dict) else str(t).strip()
+                 for t in scenario_input.get("turns") or []]
+        turns = [t for t in turns if t]
+        if len(turns) < 2:
+            raise ValueError("live_session scenario needs at least two input.turns")
+
+        config, behaviour_hash = build_live_config(context)
+        app, agent, _multihop, processor = _build_agents(config, bool(scenario_input.get("enable_web", True)))
+        history: list[str] = []
+        answer, strategy, attempts = "", {}, 1
+        for n, query in enumerate(turns, 1):
+            telemetry.emit("session.turn", **{"arena.turn": n})
+            answer, strategy, attempts = _route(app, agent, processor, query)
+            if n < len(turns):
+                history.append(f"User: {query}\nAssistant: {answer[:1500]}")
+        return _answer_result(
+            answer, turns[-1], scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
+            extra_structured={"history": "\n\n".join(history), "turns": len(turns)},
         )
+
+
+class LiveApiDriver(Driver):
+    """The REST API in-process (FastAPI TestClient) with the profile's live agents.
+
+    Scenario ``input``::
+
+        requests   list of {"method": "GET"|"POST", "path": "/query", "json": {...},
+                            "expect_status": 200}
+        answer_field  JSON field of the LAST response that holds the answer (default "answer")
+        query / keywords / forbidden / reference   as for live_agent
+
+    The bootstrap API key authenticates; no API keys, roles or sessions are
+    written. Status mismatches fail the scenario (``success=False``).
+    """
+
+    name = "live_api"
+
+    def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
+        with isolated_memory(context.workdir):
+            return self._run(scenario_input, context)
+
+    def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
+        from fastapi.testclient import TestClient
+
+        from api import runtime
+        from api.security_config import API_KEY
+
+        requests = scenario_input.get("requests") or []
+        if not requests:
+            raise ValueError("live_api scenario needs input.requests")
+        config, behaviour_hash = build_live_config(context)
+        _app, agent, multihop, processor = _build_agents(config, bool(scenario_input.get("enable_web", True)))
+
+        import app as api_app  # FastAPI application module
+
+        saved = (runtime.agent, runtime.multihop_agent, runtime.adaptive_query_processor, runtime.sessions)
+        runtime.agent, runtime.multihop_agent = agent, multihop
+        runtime.adaptive_query_processor, runtime.sessions = processor, None
+        statuses: list[str] = []
+        body: Any = None
+        ok = True
+        try:
+            # TrustedHostMiddleware rejects the TestClient default host "testserver"
+            client = TestClient(api_app.app, base_url="http://localhost")
+            # Origin: the CSRF middleware rejects state-changing requests without one
+            headers = {"X-API-Key": API_KEY, "Origin": "http://localhost:3000"}
+            for req in requests:
+                method = str(req.get("method", "GET")).upper()
+                resp = client.request(method, str(req["path"]), json=req.get("json"), headers=headers)
+                want = int(req.get("expect_status", 200))
+                statuses.append(f"{method} {req['path']} -> {resp.status_code}")
+                ok = ok and resp.status_code == want
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = resp.text
+        finally:
+            runtime.agent, runtime.multihop_agent, runtime.adaptive_query_processor, runtime.sessions = saved
+
+        field_name = str(scenario_input.get("answer_field", "answer"))
+        answer = str(body.get(field_name, "") if isinstance(body, dict) else body or "")
+        last_json = requests[-1].get("json") or {}
+        query = str(scenario_input.get("query") or last_json.get("query") or requests[-1]["path"])
+        result = _answer_result(answer, query, scenario_input, behaviour_hash,
+                                extra_structured={"http": statuses})
+        if not ok:
+            result.success = False
+            result.error = "unexpected HTTP status: " + "; ".join(statuses)
+        return result

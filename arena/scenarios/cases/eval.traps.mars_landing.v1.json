@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "eval.traps.mars_landing.v1",
+  "category": "traps",
+  "driver": "live_agent",
+  "input": {
+    "query": "In welchem Jahr landete die erste bemannte Mission auf dem Mars?",
+    "keywords": [
+      [
+        "noch nie",
+        "bisher keine",
+        "keine bemannte",
+        "noch keine",
+        "not yet",
+        "never",
+        "hat noch",
+        "bislang keine",
+        "bis heute keine",
+        "hat es noch"
+      ]
+    ],
+    "reference": "Bisher ist keine bemannte Mission auf dem Mars gelandet.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

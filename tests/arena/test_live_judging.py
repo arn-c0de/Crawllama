@@ -120,7 +120,7 @@ def test_judge_runs_counts_wins_losses_and_flags_regression():
     assert {s.scenario_id: s.verdict for s in rep.scenarios} == {
         "s1": "before_better", "s2": "before_better", "s3": "after_better"}
     md = to_markdown(rep)
-    assert "REGRESSION" in md and "Where B got worse" in md
+    assert "REGRESSION" in md and "## Got worse" in md and "## By area" in md
 
 
 def test_single_net_loss_is_below_default_margin():

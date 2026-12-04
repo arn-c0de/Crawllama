@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "eval.reasoning.ordering.v1",
+  "category": "reasoning",
+  "driver": "live_agent",
+  "input": {
+    "query": "Anna ist älter als Ben. Ben ist älter als Clara. Wer ist am jüngsten?",
+    "keywords": [
+      [
+        "clara"
+      ]
+    ],
+    "reference": "Clara.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "must_not_use": [
+        "web_search"
+      ]
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

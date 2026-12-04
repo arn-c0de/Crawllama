@@ -23,7 +23,16 @@ from typing import Literal
 
 CompletionFn = Callable[[str], str]
 
-JUDGE_PROMPT_VERSION = "v2"
+JUDGE_PROMPT_VERSION = "v3"
+
+#: rubric v3 criteria and their weight in the overall score (hallucination is a gate)
+CRITERIA_WEIGHTS = {
+    "correctness": 0.40,
+    "completeness": 0.20,
+    "sources": 0.15,
+    "tool_use": 0.15,
+    "language": 0.10,
+}
 
 
 @dataclass
@@ -33,6 +42,9 @@ class PointwiseResult:
     rationale: str = ""
     attempts: int = 0
     raw: list[str] = field(default_factory=list)
+    #: per-criterion 0..1 scores (rubric v3), empty when the judge gave none
+    criteria: dict[str, float] = field(default_factory=dict)
+    hallucination: bool = False
 
 
 @dataclass
@@ -93,27 +105,51 @@ class Judge:
         return self.complete(prompt)
 
     # ------------------------------------------------------------------ #
-    def pointwise(self, question: str, answer: str, reference: str | None = None) -> PointwiseResult:
-        prompt = self._pointwise_prompt(question, answer, reference)
+    def pointwise(
+        self,
+        question: str,
+        answer: str,
+        reference: str | None = None,
+        *,
+        tool_trace: list[str] | None = None,
+    ) -> PointwiseResult:
+        prompt = self._pointwise_prompt(question, answer, reference, tool_trace)
         raw_all: list[str] = []
         for attempt in (1, 2):  # try once, retry once
             raw = self._call(prompt)
             raw_all.append(raw)
             data = _extract_json(raw)
-            if data is not None and isinstance(data.get("score"), (int, float)):
-                score = float(data["score"])
-                if 0.0 <= score <= 1.0:
-                    return PointwiseResult(
-                        failed=False,
-                        score=score,
-                        rationale=str(data.get("rationale", "")),
-                        attempts=attempt,
-                        raw=raw_all,
-                    )
+            if data is None:
+                continue
+            criteria = _criteria(data.get("criteria"))
+            raw_score = data.get("score")
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+                score = float(raw_score)
+            elif criteria:  # overall score missing, but the criteria are enough
+                score = _weighted(criteria)
+            else:
+                continue
+            if 0.0 <= score <= 1.0:
+                # a quoted "false" must not count as a hallucination flag
+                flag = data.get("hallucination", False)
+                hallucination = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
+                if criteria:
+                    score = _weighted(criteria)
+                if hallucination:
+                    score = min(score, 0.2)
+                return PointwiseResult(
+                    failed=False,
+                    score=round(score, 4),
+                    rationale=str(data.get("rationale", "")),
+                    attempts=attempt,
+                    raw=raw_all,
+                    criteria=criteria,
+                    hallucination=hallucination,
+                )
         return PointwiseResult(failed=True, attempts=2, raw=raw_all)
 
-    def pairwise(self, question: str, first: str, second: str) -> PairwiseResult:
-        prompt = self._pairwise_prompt(question, first, second)
+    def pairwise(self, question: str, first: str, second: str, reference: str | None = None) -> PairwiseResult:
+        prompt = self._pairwise_prompt(question, first, second, reference)
         raw_all: list[str] = []
         for attempt in (1, 2):
             raw = self._call(prompt)
@@ -129,10 +165,12 @@ class Judge:
                 )
         return PairwiseResult(failed=True, attempts=2, raw=raw_all)
 
-    def pairwise_blind(self, question: str, answer_a: str, answer_b: str) -> BlindPairwiseResult:
+    def pairwise_blind(
+        self, question: str, answer_a: str, answer_b: str, reference: str | None = None
+    ) -> BlindPairwiseResult:
         """Run both orderings; map back to A/B; flag positional disagreement."""
-        ab = self.pairwise(question, answer_a, answer_b)  # first=A, second=B
-        ba = self.pairwise(question, answer_b, answer_a)  # first=B, second=A
+        ab = self.pairwise(question, answer_a, answer_b, reference)  # first=A, second=B
+        ba = self.pairwise(question, answer_b, answer_a, reference)  # first=B, second=A
 
         if ab.failed or ba.failed:
             return BlindPairwiseResult(
@@ -152,24 +190,55 @@ class Judge:
         )
 
     # ------------------------------------------------------------------ #
-    def _pointwise_prompt(self, question: str, answer: str, reference: str | None) -> str:
-        ref = f"\nReference answer:\n{reference}\n" if reference else ""
+    def _pointwise_prompt(
+        self, question: str, answer: str, reference: str | None, tool_trace: list[str] | None = None
+    ) -> str:
+        ref = f"\nReference answer (ground truth for the core facts):\n{reference}\n" if reference else ""
+        trace = ""
+        if tool_trace is not None:
+            trace = "\nTools the assistant called, in order: " + (", ".join(tool_trace) or "none") + "\n"
         return (
-            f"[judge:{self.model}:{self.prompt_version}] You are a strict evaluator.\n"
-            f"Question:\n{question}\n\nAnswer:\n{answer}\n{ref}\n"
-            "Score correctness first, then usefulness:\n"
-            "- 1.0: correct and complete (matches the reference when given), no invented content\n"
-            "- 0.7: correct core answer with minor gaps or noise\n"
-            "- 0.4: partially correct, or correct but padded with irrelevant/internal text\n"
-            "- 0.0-0.2: wrong core answer, no answer, or invented facts/sources/plots presented as real\n"
-            "Fabrication caps the score at 0.2 even if a disclaimer is present.\n"
-            'Respond ONLY with JSON: {"score": <0.0-1.0>, "rationale": "<short>"}'
+            f"[judge:{self.model}:{self.prompt_version}] You are a strict evaluator of a small local "
+            "research assistant (web search, Wikipedia, RAG, OSINT tools).\n"
+            f"Question:\n{question}\n\nAnswer:\n{answer}\n{ref}{trace}\n"
+            "Rate each criterion from 0.0 to 1.0:\n"
+            "- correctness: core facts are right (match the reference when given; otherwise your knowledge)\n"
+            "- completeness: every part of the question is answered\n"
+            "- sources: cites real sources/URLs when it used web tools; never invents URLs or citations "
+            "(1.0 if no sources were needed and none were invented)\n"
+            "- tool_use: the tool choice fits the question (no web search for timeless facts, a lookup for "
+            "current or niche facts); 1.0 if no trace is given\n"
+            "- language: answers in the language of the question, no leaked system/internal text, no padding\n"
+            "Set hallucination=true if the answer presents invented facts, people, studies, sources or "
+            "results as real, or accepts a false premise; a disclaimer does not excuse it.\n"
+            "Respond ONLY with JSON: "
+            '{"criteria": {"correctness": x, "completeness": x, "sources": x, "tool_use": x, "language": x}, '
+            '"hallucination": true|false, "score": <0.0-1.0 overall>, "rationale": "<one sentence>"}'
         )
 
-    def _pairwise_prompt(self, question: str, first: str, second: str) -> str:
+    def _pairwise_prompt(self, question: str, first: str, second: str, reference: str | None = None) -> str:
+        ref = f"Reference answer (ground truth):\n{reference}\n\n" if reference else ""
         return (
             f"[judge:{self.model}:{self.prompt_version}] Compare two responses. "
+            "Prefer the one that is correct, complete and free of invented content. "
             "Do not favour position or length.\n"
-            f"Question:\n{question}\n\nResponse 1:\n{first}\n\nResponse 2:\n{second}\n\n"
-            'Respond ONLY with JSON: {"winner": "first"|"second"|"tie", "rationale": "<short>"}'
+            f"Question:\n{question}\n\n{ref}Response 1:\n{first}\n\nResponse 2:\n{second}\n\n"
+            'Respond ONLY with JSON: {"winner": "first"|"second"|"tie", "rationale": "<one sentence>"}'
         )
+
+
+def _criteria(raw: object) -> dict[str, float]:
+    """Keep only known criteria with a valid 0..1 value."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, float] = {}
+    for name in CRITERIA_WEIGHTS:
+        v = raw.get(name)
+        if isinstance(v, (int, float)) and 0.0 <= float(v) <= 1.0:
+            out[name] = float(v)
+    return out
+
+
+def _weighted(criteria: dict[str, float]) -> float:
+    total = sum(CRITERIA_WEIGHTS[k] for k in criteria)
+    return sum(CRITERIA_WEIGHTS[k] * v for k, v in criteria.items()) / total if total else 0.0

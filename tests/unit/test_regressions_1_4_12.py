@@ -533,3 +533,15 @@ def test_test_runner_disables_json_report_when_plugin_missing(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     runner = TestRunner(use_json_report=True)
     assert runner.use_json_report is False
+
+
+def test_tool_choice_first_word_wins():
+    """'none (no web needed)' must not be read as web_search via the 'web' prefix."""
+    from core.agent.tools_flow import _parse_tool_choice
+
+    options = ["none", "web_search", "wiki_lookup", "rag_search"]
+    assert _parse_tool_choice("None (no web needed)", options) is None
+    assert _parse_tool_choice("nothing", options) is None
+    assert _parse_tool_choice('"wiki"', options) == "wiki_lookup"
+    assert _parse_tool_choice("I would use rag_search", options) == "rag_search"
+    assert _parse_tool_choice("", options) == "web_search"

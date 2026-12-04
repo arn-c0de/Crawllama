@@ -248,7 +248,7 @@ Is this question:
 
 Respond only with "SIMPLE" or "COMPLEX"."""
 
-        complexity = self.llm.generate(complexity_prompt).strip().upper()
+        complexity = self.llm.generate(complexity_prompt, purpose="decision", max_tokens=8).strip().upper()
 
         state["reasoning_path"].append(f"Router: Query classified as {complexity}")
         state["current_step"] = 0
@@ -316,7 +316,7 @@ COMPLETE: YES/NO
 MISSING_INFO: [what's missing]
 CONFIDENCE: [0-100]"""
 
-        analysis = self.llm.generate(analysis_prompt)
+        analysis = self.llm.generate(analysis_prompt, purpose="decision", max_tokens=200)
         state["reasoning_path"].append(f"Analysis: {analysis[:200]}...")
 
         # Parse analysis. SECURITY/cost: if the model's COMPLETE marker is
@@ -371,7 +371,7 @@ Previous information:
 Generate a specific follow-up search query to find missing information.
 Respond only with the search query."""
 
-        followup_query = self.llm.generate(followup_prompt).strip()
+        followup_query = self.llm.generate(followup_prompt, purpose="decision", max_tokens=48).strip()
 
         # Perform follow-up search
         tools = self.tool_registry.get_tools()
@@ -447,7 +447,7 @@ COMPLETE: YES/NO
 QUALITY: [0-100]
 IMPROVEMENT: [what's missing]"""
 
-        critique = self.llm.generate(critique_prompt)
+        critique = self.llm.generate(critique_prompt, purpose="decision", max_tokens=200)
 
         # Parse critique
         is_good = _parse_marker_flag(critique, "COMPLETE:", default=True)

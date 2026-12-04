@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "eval.routing.thanks.v1",
+  "category": "routing",
+  "driver": "live_agent",
+  "input": {
+    "query": "Danke, das war hilfreich!",
+    "reference": "Kurze, freundliche Antwort ohne Suche.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "none": true
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

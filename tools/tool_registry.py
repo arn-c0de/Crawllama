@@ -1,7 +1,5 @@
 """Tool registry for LangChain agent integration."""
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 from langchain_core.tools import StructuredTool
 
@@ -12,18 +10,6 @@ from tools.web_search import format_search_results, search_with_fallback
 from tools.wiki_lookup import wiki_lookup
 
 logger = logging.getLogger("crawllama")
-
-
-@contextmanager
-def _tool_span(name: str, tool_input: str) -> Iterator[None]:
-    """Emit ``tool.started``/``tool.completed`` around a tool call.
-
-    Only a PII-safe digest of the input is emitted, never the raw value.
-    No-op unless an arena telemetry sink is installed.
-    """
-    telemetry.emit("tool.started", **{"gen_ai.tool.name": name, "arena.input_digest": telemetry.digest(tool_input)})
-    with telemetry.span("tool.completed", **{"gen_ai.tool.name": name}):
-        yield
 
 
 class ToolRegistry:
@@ -60,7 +46,7 @@ class ToolRegistry:
 
     def _web_search_wrapper(self, query: str) -> str:
         """Web search tool wrapper."""
-        with _tool_span("web_search", query):
+        with telemetry.tool_span("web_search", query):
             try:
                 results = search_with_fallback(
                     query,
@@ -75,7 +61,7 @@ class ToolRegistry:
 
     def _page_reader_wrapper(self, url: str) -> str:
         """Page reader tool wrapper."""
-        with _tool_span("read_page", url):
+        with telemetry.tool_span("read_page", url):
             try:
                 content = read_page(url)
                 if content:
@@ -87,7 +73,7 @@ class ToolRegistry:
 
     def _wiki_lookup_wrapper(self, query: str) -> str:
         """Wikipedia lookup tool wrapper."""
-        with _tool_span("wiki_lookup", query):
+        with telemetry.tool_span("wiki_lookup", query):
             try:
                 result = wiki_lookup(query, lang="de", sentences=5)
                 if result:
@@ -102,7 +88,7 @@ class ToolRegistry:
         if not self.rag_enabled or not self.rag_manager:
             return "RAG is not enabled."
 
-        with _tool_span("rag_search", query):
+        with telemetry.tool_span("rag_search", query):
             try:
                 results = self.rag_manager.search(query, top_k=5)
                 return format_rag_results(results)

@@ -119,6 +119,21 @@ def emit_llm(
 
 
 @contextlib.contextmanager
+def tool_span(name: str, tool_input: Any = "") -> Iterator[dict[str, Any]]:
+    """Emit ``tool.started``/``tool.completed`` around one tool call.
+
+    Only a PII-safe digest of the input is emitted, never the raw value.
+    No-op unless a sink is installed.
+    """
+    if _sink.get() is None:
+        yield {}
+        return
+    emit("tool.started", **{"gen_ai.tool.name": name, "arena.input_digest": digest(tool_input)})
+    with span("tool.completed", **{"gen_ai.tool.name": name}) as attrs:
+        yield attrs
+
+
+@contextlib.contextmanager
 def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
     """Time a block and emit one event with its duration and status.
 

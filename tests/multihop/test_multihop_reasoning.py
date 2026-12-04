@@ -190,7 +190,7 @@ class TestMultiHopReasoning:
 
         confidences = []
 
-        def mock_generate(prompt):
+        def mock_generate(prompt, **kwargs):
             if "VERTRAUEN" in prompt or "QUALITÄT" in prompt:
                 # Simulate increasing confidence
                 if len(confidences) == 0:

@@ -20,7 +20,7 @@ from pathlib import Path
 from arena.drivers import DriverContext, DriverResult, get_driver
 from arena.events import EventCollector
 from arena.evidence import block_network
-from arena.loader import resolve_suite
+from arena.loader import ScenarioError, resolve_suite
 from arena.manifest import build_manifest
 from arena.schema import (
     Event,
@@ -45,8 +45,22 @@ class ArenaRunner:
         profile: Profile,
         seed: int = 0,
         persist: bool = True,
+        *,
+        categories: set[str] | None = None,
+        repeats: int | None = None,
+        progress=None,
     ) -> tuple[RunManifest, list[RunResult], RunSummary]:
+        """Run *suite_id*; optionally only *categories*, with *repeats* overriding each scenario's.
+
+        *progress* (optional) is called as ``progress(done, total, result)`` after each scenario.
+        """
         scenarios = resolve_suite(suite_id)
+        if categories:
+            scenarios = [s for s in scenarios if s.category in categories]
+            if not scenarios:
+                raise ScenarioError(f"suite {suite_id!r} has no scenarios in categories {sorted(categories)}")
+        if repeats is not None:
+            scenarios = [s.model_copy(update={"repeats": max(1, repeats)}) for s in scenarios]
         manifest = build_manifest(
             profile=profile,
             suite_id=suite_id,
@@ -58,11 +72,14 @@ class ArenaRunner:
         results: list[RunResult] = []
         with tempfile.TemporaryDirectory(prefix="arena-run-") as tmp:
             root = Path(tmp)
+            total = sum(max(1, s.repeats) for s in scenarios)
             for scenario in scenarios:
                 for repeat in range(max(1, scenario.repeats)):
                     results.append(
                         self._run_one(manifest.run_id, scenario, seed, root, repeat, profile)
                     )
+                    if progress is not None:
+                        progress(len(results), total, results[-1])
 
         summary = _summarise(manifest, profile, results)
         if persist:
@@ -106,6 +123,9 @@ class ArenaRunner:
 
         metrics = _to_metrics(result, latency_ms)
         _enrich_from_events(metrics, collector.events)
+        trace = tool_trace(collector.events)
+        if trace or scenario.expect.tools is not None:
+            result.structured_output.setdefault("tool_trace", trace)
         score = score_scenario(scenario, metrics, result.raw_output, result.structured_output)
         return RunResult(
             run_id=run_id,
@@ -125,6 +145,11 @@ def execute_scenario(scenario: Scenario, seed: int = 0, run_id: str = "worker") 
     runner = ArenaRunner.__new__(ArenaRunner)  # no store needed for a one-shot
     with tempfile.TemporaryDirectory(prefix="arena-worker-") as tmp:
         return runner._run_one(run_id, scenario, seed, Path(tmp), 0)
+
+
+def tool_trace(events: list[Event]) -> list[str]:
+    """Tool names in call order, from ``tool.started`` events."""
+    return [str(e.attributes.get("gen_ai.tool.name", "?")) for e in events if e.name == "tool.started"]
 
 
 def _enrich_from_events(metrics: MetricBundle, events: list[Event]) -> None:

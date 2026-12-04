@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "eval.session.result_reference.v1",
+  "category": "session",
+  "driver": "live_session",
+  "input": {
+    "keywords": [
+      [
+        "strudel"
+      ]
+    ],
+    "reference": "Geht auf das zweite Suchergebnis der vorherigen Suche ein (Apfelstrudel-Rezept).",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ],
+    "turns": [
+      {
+        "query": "Suche im Internet nach Rezepten für Apfelstrudel"
+      },
+      {
+        "query": "Erzähl mir mehr über Ergebnis 2"
+      }
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 600
+}

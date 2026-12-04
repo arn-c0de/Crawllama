@@ -16,7 +16,7 @@ from arena.drivers.base import Driver, DriverContext, DriverResult
 from arena.drivers.compliance import ComplianceDriver
 from arena.drivers.fallback import FallbackDriver
 from arena.drivers.hallucination import HallucinationDriver
-from arena.drivers.live import LiveAgentDriver
+from arena.drivers.live import LiveAgentDriver, LiveApiDriver, LiveSessionDriver
 from arena.drivers.memory import MemoryDriver
 from arena.drivers.mock import MockDriver
 from arena.drivers.multihop import MultiHopDriver
@@ -39,6 +39,8 @@ _REGISTRY: dict[str, Driver] = {
         FallbackDriver(),
         PluginDriver(),
         LiveAgentDriver(),
+        LiveSessionDriver(),
+        LiveApiDriver(),
     )
 }
 

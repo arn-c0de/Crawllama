@@ -12,6 +12,40 @@ from core.robustness import safe_execute
 
 logger = logging.getLogger("crawllama")
 
+_RAG_KEYWORDS = (
+    "lokalen dokument", "meinen dokument", "meine dokument", "gespeicherten dokument",
+    "lokale dokument", "my documents", "local documents", "stored documents", "my files", "meinen dateien",
+)
+#: only numbers, operators and the usual "was ist / what is" framing
+_ARITHMETIC_ONLY = re.compile(
+    r"^\s*(?:(?:was|wie\s*viel)\s+(?:ist|sind|ergibt)|what\s+is|calculate|berechne|rechne)?\s*"
+    r"[\d\s.,+\-*/x×÷^()%=]+[?.!]?\s*(?:antworte nur mit der zahl\.?)?\s*$",
+    re.IGNORECASE,
+)
+_CURRENT_INFO = re.compile(
+    r"\b(aktuell\w*|neueste\w*|heute|derzeit|momentan|latest|current(?:ly)?|today|news|"
+    r"nachrichten|this week|diese woche|20[2-9]\d)\b"
+)
+
+
+def _parse_tool_choice(raw: str, options: list[str]) -> str | None:
+    """Map a free-form one-word reply onto a tool name (None for "none")."""
+    text = raw.strip().lower().replace("-", "_")
+    # The first word decides: "none (no web needed)" must not match "web".
+    first = re.split(r"[^a-z_]+", text.lstrip("\"'`*"), maxsplit=1)[0] if text else ""
+    if first in ("none", "no", "no_tool", "nothing", "nein", "keins", "keine"):
+        return None
+    for name in options[1:]:
+        if first in (name, name.split("_")[0]):
+            return name
+    flat = text.replace(" ", "_")
+    for name in options[1:]:
+        if name in flat or name.split("_")[0] in flat:
+            return name
+    if "none" in flat or "no_tool" in flat:
+        return None
+    return "web_search"  # unparseable -> the old default (tools on)
+
 
 class ToolsFlow:
     def __init__(self, agent):
@@ -114,65 +148,66 @@ class ToolsFlow:
         """
         Decide which tool to use for the query.
 
+        Clear cases are decided without the LLM (explicit web intent, Wikipedia
+        or local-document wording, current-events wording, pure arithmetic);
+        everything else takes ONE short LLM decision that may also answer
+        "none".
+
         Returns:
             Tool name or None if no tool needed
         """
         query_lower = user_query.lower()
 
-        # Truncate query for LLM decision prompts to avoid oversized context
-        decision_query = self.agent.context_manager.truncate(user_query, max_tokens=500)
+        if self._has_rag_tool() and any(k in query_lower for k in _RAG_KEYWORDS):
+            logger.info("Selected tool (keyword match): rag_search")
+            return "rag_search"
 
         if self.is_explicit_web_search_intent(query_lower):
             logger.info("Selected tool (explicit web intent): web_search")
             return "web_search"
 
-        wiki_keywords = ["wikipedia", "wiki", "enzyklopädie"]
-
-        if any(keyword in query_lower for keyword in wiki_keywords):
+        if any(keyword in query_lower for keyword in ("wikipedia", "wiki", "enzyklopädie")):
             logger.info("Selected tool (keyword match): wiki_lookup")
             return "wiki_lookup"
 
-        decision_prompt = f"""Analyze this question: \"{decision_query}\"
-
-Do you need current information from the web or Wikipedia?
-Respond only with \"YES\" or \"NO\"."""
-
-        success, needs_tools = safe_execute(
-            lambda: self.agent.llm.generate(
-                prompt=decision_prompt,
-                system_prompt="You are a decision assistant."
-            ).strip().upper(),
-            default="YES",
-            log_error=True
-        )
-
-        # Accept German answers too in case the model replies in the user's language.
-        # Judge the first word only: "YES, needs current KNOWLEDGE" contains "NO".
-        first_word = needs_tools.split()[0].strip(".,:;!") if success and needs_tools else ""
-        if not success or first_word in ("NO", "NEIN"):
-            logger.info("No tools needed or LLM decision failed")
+        if _ARITHMETIC_ONLY.match(user_query):
+            logger.info("No tools needed (arithmetic)")
             return None
 
-        tool_decision_prompt = f"""Question: \"{decision_query}\"
+        if _CURRENT_INFO.search(query_lower):
+            logger.info("Selected tool (current-information wording): web_search")
+            return "web_search"
 
-Which tool should you use?
-- web_search: For current information, news, facts
-- wiki_lookup: For encyclopedic knowledge, definitions
-- rag_search: For locally stored documents
+        # Truncate query for the decision prompt to avoid oversized context
+        decision_query = self.agent.context_manager.truncate(user_query, max_tokens=500)
+        options = ["none", "web_search", "wiki_lookup"] + (["rag_search"] if self._has_rag_tool() else [])
+        decision_prompt = f"""Question: "{decision_query}"
 
-Respond only with the tool name."""
+Which tool does answering this question need?
+- none: timeless general knowledge, math, definitions you know reliably, small talk
+- web_search: current or recent information, news, prices, versions, niche facts
+- wiki_lookup: encyclopedic background on a person, place, event or concept""" + (
+            "\n- rag_search: the user's own locally stored documents" if "rag_search" in options else ""
+        ) + f"""
 
-        success, tool_to_use = safe_execute(
+Respond with exactly one word: {", ".join(options)}"""
+
+        success, raw = safe_execute(
             lambda: self.agent.llm.generate(
-                prompt=tool_decision_prompt,
-                system_prompt="Choose the best tool."
+                prompt=decision_prompt,
+                system_prompt="You are a tool router. Answer with one tool name only.",
+                purpose="decision",
+                max_tokens=12,
             ).strip().lower(),
             default="web_search",
             log_error=True
         )
+        tool = _parse_tool_choice(raw if success else "", options)
+        logger.info("Selected tool (LLM decision): %s", tool or "none")
+        return tool
 
-        logger.info("Selected tool (LLM decision)")
-        return tool_to_use
+    def _has_rag_tool(self) -> bool:
+        return any(getattr(t, "name", "") == "rag_search" for t in (self.agent.tools or []))
 
     def is_explicit_web_search_intent(self, query: str) -> bool:
         """Detect explicit intent to search the web/internet."""
@@ -228,7 +263,9 @@ Return ONLY the search term, nothing else."""
         success, search_query = safe_execute(
             lambda: self.agent.llm.generate(
                 prompt=extraction_prompt,
-                system_prompt="You are an expert in search term extraction. Use context when available."
+                system_prompt="You are an expert in search term extraction. Use context when available.",
+                purpose="decision",
+                max_tokens=48,
             ).strip().strip('"').strip("'"),
             default=user_query,
             log_error=True

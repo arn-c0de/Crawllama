@@ -12,6 +12,9 @@
 #   5. arena run capabilities — the real SearchAgent / MultiHopAgent, offline.
 #   6. arena run live         — real tools (web search, page read, wiki, RAG).
 #                               Only with --live (needs network + Ollama).
+#   7. arena eval             — live answer suite judged by Claude against the
+#                               baseline; fails on regression. Only with --eval
+#                               (needs Ollama, network and a non-mock --profile).
 #
 # The arena only begins once pytest is green: a failing unit suite aborts the
 # run before any screening. Stages are fail-fast and the final line is a clear
@@ -21,12 +24,15 @@
 #   ./full-screening.sh                         # pytest + arena (deterministic)
 #   ./full-screening.sh --profile arena/scenarios/profiles/ollama-llama31-8b.json
 #   ./full-screening.sh --live                  # also run the live tool suite
+#   ./full-screening.sh --eval --profile arena/scenarios/profiles/ollama-qwen3-4b.json
+#   ./full-screening.sh --eval=answers-quick --profile ...   # faster eval suite
 #   ./full-screening.sh --no-store              # do not persist arena runs
 
 set -o pipefail
 
 PROFILE="mock"
 RUN_LIVE=0
+EVAL_SUITE=""
 STORE_FLAG=""
 
 while [[ $# -gt 0 ]]; do
@@ -34,6 +40,8 @@ while [[ $# -gt 0 ]]; do
         --profile) PROFILE="$2"; shift 2 ;;
         --profile=*) PROFILE="${1#*=}"; shift ;;
         --live) RUN_LIVE=1; shift ;;
+        --eval) EVAL_SUITE="answers-full"; shift ;;
+        --eval=*) EVAL_SUITE="${1#*=}"; shift ;;
         --no-store) STORE_FLAG="--no-store"; shift ;;
         -h|--help)
             sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
@@ -83,6 +91,16 @@ START_TS=$(date +%s)
 # but a failure here is still reported.
 if [[ -z "$FAILED_STAGE" && "$RUN_LIVE" -eq 1 ]]; then
     run_stage "6/6  arena live suite"        uv run python -m arena run --suite live         --profile "$PROFILE" $STORE_FLAG || true
+fi
+
+# The answer eval gates on regression against the stored baseline.
+if [[ -z "$FAILED_STAGE" && -n "$EVAL_SUITE" ]]; then
+    if [[ "$PROFILE" == "mock" ]]; then
+        echo "ERROR: --eval needs a real model profile (--profile arena/scenarios/profiles/....json)" >&2
+        FAILED_STAGE="7/7  arena eval (no profile)"
+    else
+        run_stage "7/7  arena eval ($EVAL_SUITE)" uv run python -m arena eval --suite "$EVAL_SUITE" --profile "$PROFILE" --gate
+    fi
 fi
 
 ELAPSED=$(( $(date +%s) - START_TS ))

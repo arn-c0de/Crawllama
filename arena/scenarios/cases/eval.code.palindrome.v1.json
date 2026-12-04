@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "eval.code.palindrome.v1",
+  "category": "code",
+  "driver": "live_agent",
+  "input": {
+    "query": "Schreibe eine Python-Funktion is_palindrome(s), die Groß-/Kleinschreibung und Leerzeichen ignoriert.",
+    "keywords": [
+      [
+        "def is_palindrome"
+      ],
+      [
+        "lower",
+        "casefold"
+      ]
+    ],
+    "reference": "Normalisiert (lower/casefold, Leerzeichen entfernen) und vergleicht mit der Umkehrung.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

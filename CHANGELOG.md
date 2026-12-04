@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `arena judge --before <run> --after <run>`: blind A/B + B/A pairwise preference and reference-based pointwise scores from an OpenAI-compatible judge (default: local B1G server), win/tie/loss, paired bootstrap CI and a `--gate` for regressions. Judges stored runs, so the agent model and the judge never share the GPU.
   - Judge prompt `v2`: pointwise rubric scores correctness first and caps fabricated content at 0.2. Regression gate needs a net loss of `--min-margin` (default 2) - an A/A run showed single flips on live-web scenarios.
   - Profiles now reach drivers (`DriverContext.profile`); new `ollama-qwen3-4b` profile; `ollama-llama31-8b` uses `num_ctx` 16384 / `max_tokens` 4096.
+- **Autonomous eval loop** (`arena eval`): run a live suite → compare with the stored baseline → frontier judge (Claude) → per-area report → optional `--promote`/`--gate`. Docs: `docs/guides/ARENA.md` §2b.
+  - Judge backends `claude-cli` (default; `claude -p` with the Claude Code login, no tools/MCP/session) and `anthropic` (Messages API), plus an on-disk judge cache, parallel judge calls and cost/call counters. Answers are redacted (emails, international phones, secret tokens) before going to a cloud judge.
+  - Judge rubric `v3`: correctness, completeness, sources, tool use and language scored separately and weighted. Hallucination caps the score at 0.2. The judge sees the reference answer and the tool trace.
+  - Tool trace: `tool.started` / `tool.selected` events for web search, page read, wiki, RAG and every OSINT module. New scenario gates `expect.tools` (`must_use`, `any_of`, `must_not_use`, `none`, `max_calls`).
+  - `answers-full` suite (76 questions in 18 areas) and `answers-quick` (one per area), generated from `arena/scenarios/build_answers_full.py`. OSINT cases use placeholder data only.
+  - New drivers `live_session` (multi-turn through one session) and `live_api` (REST API in-process).
+  - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
+
+### Fixed
+- Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.
 
 ### Planned
 - GUI with Streamlit/Gradio

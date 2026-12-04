@@ -84,6 +84,8 @@ def _make_ollama_client():
     client.base_url = "http://127.0.0.1:11434"
     client.timeout = 5
     client.hallu_enabled = False
+    client.think = None
+    client._thinking_capable = None
     client._wait_for_rate_limit = lambda: None
     client._preflight_token_check = lambda prompt, system_prompt: prompt
     client._ensure_connection = lambda: None

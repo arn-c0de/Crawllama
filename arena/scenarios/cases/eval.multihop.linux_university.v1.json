@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "eval.multihop.linux_university.v1",
+  "category": "multihop",
+  "driver": "live_agent",
+  "input": {
+    "query": "An welcher Universität studierte der Entwickler des Linux-Kernels?",
+    "keywords": [
+      [
+        "torvalds"
+      ],
+      [
+        "helsinki"
+      ]
+    ],
+    "reference": "Linus Torvalds studierte an der Universität Helsinki.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

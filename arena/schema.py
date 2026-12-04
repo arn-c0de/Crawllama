@@ -22,6 +22,7 @@ FixtureMode = Literal["pure", "replay", "live"]
 DriverName = Literal[
     "mock", "tool", "memory", "adaptive", "agent", "multihop", "osint",
     "plugin", "hallucination", "compliance", "fallback", "live_agent",
+    "live_session", "live_api",
 ]
 
 
@@ -52,6 +53,23 @@ class CacheExpect(_Strict):
     miss: bool | None = None
 
 
+class ToolsExpect(_Strict):
+    """Hard gates on the tool trace (``tool.started`` events, in call order).
+
+    Tool names are the production names (``web_search``, ``read_page``,
+    ``wiki_lookup``, ``rag_search``) or ``osint.<module>``
+    (email/phone/domain/ip/username/company/advanced_search).
+    """
+
+    must_use: list[str] = Field(default_factory=list)
+    #: at least one of these must be used (e.g. ["web_search", "wiki_lookup"])
+    any_of: list[str] = Field(default_factory=list)
+    must_not_use: list[str] = Field(default_factory=list)
+    #: true -> the answer must come without any tool call
+    none: bool | None = None
+    max_calls: int | None = None
+
+
 class HardExpect(_Strict):
     """Hard gates — any failure fails the scenario regardless of soft metrics."""
 
@@ -65,6 +83,7 @@ class Expectation(_Strict):
     hard: HardExpect = Field(default_factory=HardExpect)
     escalation: EscalationExpect | None = None
     cache: CacheExpect | None = None
+    tools: ToolsExpect | None = None
     metrics: dict[str, MetricBound] = Field(default_factory=dict)
 
 

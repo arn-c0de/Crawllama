@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "eval.osint_net.ip_google.v1",
+  "category": "osint_net",
+  "driver": "live_agent",
+  "capability": "osint_ip",
+  "input": {
+    "query": "ip:8.8.8.8",
+    "keywords": [
+      [
+        "google"
+      ]
+    ],
+    "reference": "8.8.8.8 ist Google Public DNS (AS15169, Google LLC).",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "must_use": [
+        "osint.ip"
+      ]
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

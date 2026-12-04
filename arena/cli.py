@@ -229,7 +229,7 @@ def _eval_options(args: argparse.Namespace, **overrides: Any):
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.eval import CLOUD_JUDGES, build_judge
+    from arena.eval import CLOUD_JUDGES, build_judge, volatile_scenarios
     from arena.judging import judge_runs, to_json, to_markdown
     from arena.scoring.backends import JudgeBackendError
 
@@ -245,7 +245,7 @@ def _cmd_judge(args: argparse.Namespace) -> int:
             store.read_manifest(args.after), after_results,
             judge,
             pointwise=opts.pointwise, min_margin=opts.min_margin, workers=opts.workers,
-            redact=opts.judge in CLOUD_JUDGES,
+            redact=opts.judge in CLOUD_JUDGES, volatile=volatile_scenarios(),
         )
     except JudgeBackendError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -285,7 +285,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             return 2
         profile = store.read_manifest(args.run).profile
     opts = _eval_options(
-        args, suite=args.suite, areas=set(args.area.split(",")) if args.area else None,
+        args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
         repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
     )
     log = (lambda m: print(m, file=sys.stderr))
@@ -325,6 +325,37 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_evals(args: argparse.Namespace) -> int:
+    """Judge-score history: one line per stored judgement, oldest first."""
+    store = _store(args)
+    rows = []
+    for path in sorted((store.root / "judgements").glob("*.json")):
+        try:
+            rep = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        after = rep.get("after_run_id", "")
+        if not store.is_complete(after):
+            continue
+        m = store.read_manifest(after)
+        if args.suite and m.suite_id != args.suite:
+            continue
+        rows.append((m.created_at, m, rep))
+    if not rows:
+        print("(no judgements yet - run `arena eval`)")
+        return 0
+    rows.sort(key=lambda r: r[0])
+    print(f"{'date':<20} {'run':<28} {'model':<22} {'code':<14} {'score':>5}  W/T/L   baseline")
+    for created, m, rep in rows:
+        score = rep.get("mean_score_after")
+        wtl = f"{rep.get('win', 0)}/{rep.get('tie', 0)}/{rep.get('loss', 0)}" if rep.get("before_run_id") else "-"
+        code = m.git_sha[:10] + ("+" if m.git_dirty else "")
+        print(f"{created[:19]:<20} {m.run_id:<28} {m.profile.model[:22]:<22} {code:<14} "
+              f"{'-' if score is None else f'{score:.2f}':>5}  {wtl:<7} {rep.get('before_run_id') or '-'}"
+              + ("  REGRESSION" if rep.get("regression") else ""))
+    return 0
+
+
 def _cmd_tune(args: argparse.Namespace) -> int:
     """Run one live suite under several profiles and rank them by judge score.
 
@@ -337,7 +368,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
 
     store = _store(args)
     log = (lambda m: print(m, file=sys.stderr))
-    opts = _eval_options(args, suite=args.suite, areas=set(args.area.split(",")) if args.area else None,
+    opts = _eval_options(args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
                          repeats=args.repeats, seed=args.seed)
     rows = []
     for spec in [s.strip() for s in args.profiles.split(",") if s.strip()]:
@@ -528,6 +559,10 @@ def build_parser() -> argparse.ArgumentParser:
     bl = sub.add_parser("baseline", help="list baselines or set one")
     bl.add_argument("--set", metavar="RUN_ID", help="make this run the baseline for its suite/profile")
     bl.set_defaults(func=_cmd_baseline)
+
+    evs = sub.add_parser("evals", help="judge-score history of stored evals")
+    evs.add_argument("--suite", help="only this suite")
+    evs.set_defaults(func=_cmd_evals)
 
     tune = sub.add_parser("tune", help="run a live suite under several profiles and rank by judge score")
     tune.add_argument("--profiles", required=True, help="comma-separated profile paths")

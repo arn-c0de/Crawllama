@@ -1,5 +1,6 @@
 """Ollama LLM client with streaming support, retry logic, and hallucination detection."""
 import json
+import re
 import logging
 import time
 from collections import deque
@@ -13,6 +14,8 @@ from core import telemetry
 from core.prompt_budget import fit_prompt_to_budget
 
 from .hallu_detect import HallucinationResult, get_detector
+
+_THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
 
 logger = logging.getLogger("crawllama")
 
@@ -48,7 +51,8 @@ class OllamaClient:
         retry_max_wait: int = 10,
         timeout: int = 120,
         max_requests_per_minute: int = 60,
-        num_ctx: int = 0
+        num_ctx: int = 0,
+        think: bool | None = None,
     ):
         """
         Initialize Ollama client with retry capabilities.
@@ -65,6 +69,9 @@ class OllamaClient:
             timeout: Request timeout in seconds (default: 120)
             max_requests_per_minute: Maximum requests per minute (default: 60)
             num_ctx: Ollama context window size (0 = use model default)
+            think: reasoning for final answers on thinking models (qwen3, ...):
+                None = model default, True/False = force. Internal decision
+                calls (``purpose="decision"``) never think.
         """
         self.base_url = self._validate_base_url(base_url).rstrip("/")
         self.model = model
@@ -75,6 +82,8 @@ class OllamaClient:
         self.retry_max_wait = retry_max_wait
         self.timeout = timeout
         self.num_ctx = num_ctx if num_ctx > 0 else 0
+        self.think = think
+        self._thinking_capable: str | None = None  # "yes" | "no" | "unknown", via /api/show
 
         # Connection pooling: all Ollama calls go through this session
         self.session = requests.Session()
@@ -176,16 +185,46 @@ class OllamaClient:
         response.raise_for_status()
         return response
 
+    def _thinking_capability(self) -> str:
+        """``"yes"`` / ``"no"`` / ``"unknown"``: can the model toggle reasoning?
+
+        Asked once via ``/api/show`` (``capabilities`` contains ``"thinking"``).
+        """
+        if self._thinking_capable is None:
+            try:
+                info = self._post("show", {"model": self.model}, timeout=10).json()
+                caps = info.get("capabilities")
+                self._thinking_capable = ("yes" if "thinking" in caps else "no") if isinstance(caps, list) \
+                    else "unknown"
+            except Exception as e:  # noqa: BLE001 - capability probe must never break generation
+                logger.debug("Thinking capability probe failed: %s", e)
+                self._thinking_capable = "unknown"
+        return self._thinking_capable
+
     def _generate_payload(
-        self, prompt: str, system_prompt: str | None, stream: bool, **kwargs: Any
+        self, prompt: str, system_prompt: str | None, stream: bool, *, purpose: str = "answer", **kwargs: Any
     ) -> dict[str, Any]:
-        """Request body for ``/api/generate``."""
+        """Request body for ``/api/generate``.
+
+        ``purpose="decision"`` marks short internal calls (routing, tool choice,
+        search-term extraction): reasoning off and the caller's small
+        ``max_tokens``. When the capability is unknown the cap is dropped, so a
+        model that reasons anyway never returns a truncated, empty decision.
+        """
+        capability = self._thinking_capability() if (purpose == "decision" or self.think is not None) else "no"
+        if purpose == "decision" and capability == "unknown":
+            kwargs.pop("max_tokens", None)
         payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
             "stream": stream,
             "options": self._build_options(**kwargs),
         }
+        if capability == "yes":
+            if purpose == "decision":
+                payload["think"] = False
+            elif self.think is not None:
+                payload["think"] = self.think
         if system_prompt:
             payload["system"] = system_prompt
         return payload
@@ -259,7 +298,8 @@ class OllamaClient:
 
         self._ensure_connection()  # raises; retried by generate()'s retry
 
-        payload = self._generate_payload(prompt, system_prompt, stream, **kwargs)
+        purpose = kwargs.pop("purpose", "answer")
+        payload = self._generate_payload(prompt, system_prompt, stream, purpose=purpose, **kwargs)
 
         if stream:
             generated_text = self._stream_generate(payload)
@@ -281,8 +321,12 @@ class OllamaClient:
                 duration_ns=time.monotonic_ns() - started_ns,
             )
 
-        # Hallucination detection
-        if self.hallu_enabled and generated_text:
+        if purpose == "decision" and "<think>" in generated_text:
+            # reasoning that leaked into the text (older Ollama) is not part of a decision
+            generated_text = _THINK_BLOCK.sub("", generated_text).strip()
+
+        # Hallucination detection (final answers only; never on routing decisions)
+        if self.hallu_enabled and generated_text and purpose == "answer":
             hallu_result = self._check_hallucination(generated_text, prompt, system_prompt)
             if hallu_result.is_hallucination and hallu_result.risk_level == "high":
                 logger.warning(f"High hallucination risk detected (score: {hallu_result.confidence_score:.2f})")

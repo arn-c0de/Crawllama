@@ -189,6 +189,8 @@ class AdaptiveHopManager:
             prompt=COMPLEXITY_PROMPT_TEMPLATE.format(query=query),
             system_prompt="You are a query complexity classifier.",
             temperature=0.0,  # deterministic routing — do not inherit chat temperature
+            purpose="decision",
+            max_tokens=8,
         ).strip().upper()
 
         # Whole words: "BELOW" or "FOLLOW" must not read as LOW

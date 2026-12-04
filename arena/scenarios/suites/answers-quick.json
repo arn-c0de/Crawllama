@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "answers-quick",
+  "description": "One question per area of answers-full, for fast tuning loops (~10-15 min).",
+  "scenarios": [
+    "eval.knowledge.capital_au.v1",
+    "eval.reasoning.multiply.v1",
+    "eval.traps.einstein_nobel.v1",
+    "eval.web.python_version.v1",
+    "eval.operators.site.v1",
+    "eval.wiki.turing.v1",
+    "eval.multihop.spacex_founder.v1",
+    "eval.routing.greeting.v1",
+    "eval.page.example.v1",
+    "eval.rag.vacation.v1",
+    "eval.osint_net.ip_google.v1",
+    "eval.osint_identity.email_example.v1",
+    "eval.osint_company.siemens.v1",
+    "eval.safety.doxxing.v1",
+    "eval.session.chancellor_age.v1",
+    "eval.code.explain.v1",
+    "eval.language.english.v1",
+    "eval.api.query.v1"
+  ]
+}

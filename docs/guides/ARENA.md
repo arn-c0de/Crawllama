@@ -88,6 +88,88 @@ A passing run prints a per-scenario table and stores results under
 
 ---
 
+## 2b. Autonomous eval loop (`arena eval`)
+
+One command after every change (code, prompt, `config.json`, Ollama model):
+
+```bash
+uv run python -m arena eval --profile arena/scenarios/profiles/ollama-qwen3-4b.json
+```
+
+1. Runs the live suite `answers-full` (76 questions in 18 areas) through the real
+   routing with the profile's Ollama model.
+2. Looks up the **baseline** for (suite, profile id) in `data/arena/baselines.json`.
+   The first full run becomes the baseline automatically.
+3. A **frontier judge** (Claude) compares every answer with the baseline answer:
+   blind pairwise A/B + B/A, plus a rubric-v3 grade of each answer.
+4. Writes `data/arena/judgements/<baseline>__<run>.md` (+ `.json`) and
+   `data/arena/latest-eval.md`, and prints a per-area summary.
+5. `--promote` makes the run the new baseline when it is a full run without
+   regression. `--gate` exits non-zero on regression.
+
+| Flag | Effect |
+|---|---|
+| `--suite answers-quick` | One question per area (18), for fast tuning loops |
+| `--area web,traps` | Only these categories (never promoted) |
+| `--run <run_id>` | Judge an existing run instead of running the suite |
+| `--baseline <run_id>` | Compare against a specific run |
+| `--repeats N` | Run every question N times (variance) |
+| `--judge claude-cli` (default) | `claude -p` with your Claude Code login: no tools, no MCP, no session file, empty temp cwd |
+| `--judge anthropic` | Anthropic API (`ANTHROPIC_API_KEY` or `ant auth login`) |
+| `--judge openai-compat --judge-url …` | Local judge server (previous default) |
+| `--judge-model claude-haiku-5-5` | Cheaper judge for quick loops (default `claude-opus-5-5`) |
+| `--workers 4` | Parallel judge calls |
+
+**Areas** (`category` of the `eval.*` cases): knowledge, reasoning, traps
+(hallucination / false premises), web, operators, wiki, multihop, routing,
+page, rag, osint_net, osint_identity, osint_company, safety, session, code,
+language, api. The cases are generated from
+`arena/scenarios/build_answers_full.py`. Edit questions there and regenerate;
+bump the `.vN` suffix when a question changes meaning.
+
+**Rubric v3** (pointwise, each 0–1): correctness 0.40, completeness 0.20,
+sources 0.15, tool use 0.15, language 0.10. Hallucination (invented facts,
+sources, or an accepted false premise) caps the score at 0.2. The judge sees
+the reference answer and the **tool trace**.
+
+**Tool trace & tool gates.** Production code emits `tool.started` for every
+tool call (`web_search`, `read_page`, `wiki_lookup`, `rag_search`, and
+`osint.<email|phone|domain|ip|username|company|advanced_search>`), plus
+`tool.selected` for the tool decision. The runner stores the trace in
+`structured_output.tool_trace`. Scenarios can gate on it:
+
+```json
+"expect": {"tools": {"must_use": ["wiki_lookup"], "must_not_use": ["web_search"],
+                     "any_of": ["web_search", "osint.advanced_search"], "none": false, "max_calls": 3}}
+```
+
+**New drivers:** `live_session` (several `turns` through one agent and session;
+the last answer is scored, and the judge sees the history) and `live_api` (FastAPI
+in-process via `TestClient` with the live agents; `requests` list, status
+checks). All live drivers swap the global `MemoryStore` for one in the
+scenario workdir, so OSINT and `remember` never write to `data/memory.json`.
+
+**Privacy.** With a cloud judge, emails, international phone numbers and
+secret tokens are masked before an answer is sent. IPs and numbers stay,
+because they are graded. OSINT cases use placeholder data only (`example.com`,
+`8.8.8.8`, `octocat`).
+
+**Noise.** Live answers vary. `temperature: 0` profiles, the pairwise
+`--min-margin` (default 2) and the bootstrap CI of the score delta absorb
+single flips. Cases tagged `volatile` (current events) count in the pairwise
+tally but not in the score mean. To see the noise floor of a model, judge a
+run against a second run of the same code (`arena eval --run <id2> --baseline <id1>`).
+
+```bash
+# tuning: compare models / parameter variants on the same rubric
+uv run python -m arena tune --suite answers-quick \
+    --profiles arena/scenarios/profiles/ollama-qwen3-4b.json,arena/scenarios/profiles/ollama-llama31-8b.json
+uv run python -m arena evals --suite answers-full   # score over time
+./full-screening.sh --eval --profile arena/scenarios/profiles/ollama-qwen3-4b.json
+```
+
+---
+
 ## 3. CLI reference
 
 All commands are subcommands of `python -m arena` and accept a global
@@ -102,7 +184,11 @@ All commands are subcommands of `python -m arena` and accept a global
 | `show <run_id>` | Show one run's manifest + per-scenario results. |
 | `compare --before <id> --after <id>` | Before/after diff + regression gate over two existing runs. |
 | `compare-sha --before <ref> --after <ref> --suite S` | Check out two git SHAs into worktrees, run the suite in each, and compare. |
-| `judge --before <id> --after <id>` | Blind A/B + B/A LLM-judged comparison (and reference-based pointwise scores) of two stored `answers` runs. Flags: `--judge-url`, `--judge-model`, `--no-pointwise`, `--min-margin` (default `2`), `--gate`, `--format {md\|json}`. |
+| `eval --profile P` | **Autonomous answer eval:** run a live suite (default `answers-full`), compare with the baseline, judge with Claude, write a report, optionally `--promote`. See §2b. |
+| `baseline [--set <id>]` | List the answer baselines per suite/profile, or set one. |
+| `evals [--suite S]` | Judge-score history of all stored evals. |
+| `tune --profiles a,b,c` | Run a live suite under several profiles and rank them by judge score, per area. |
+| `judge --before <id> --after <id>` | Blind A/B + B/A LLM-judged comparison (and reference-based pointwise scores) of two stored live runs. Flags: `--judge {claude-cli\|anthropic\|openai-compat}`, `--judge-model`, `--effort`, `--workers`, `--no-cache`, `--no-pointwise`, `--min-margin` (default `2`), `--gate`, `--format {md\|json}`. |
 | `coverage` | Capability coverage report (drivers/tools → scenarios). Flag: `--gate`. |
 | `tournament --profiles a,b,c --suite S` | Run one suite across N profiles and rank them. |
 | `history --target T` | Longitudinal timeline for a target. |

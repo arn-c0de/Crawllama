@@ -1,0 +1,266 @@
+"""Autonomous answer evaluation: run -> compare with baseline -> frontier judge -> report.
+
+``arena eval`` is the one command to run after any change (code, prompt,
+config, Ollama model)::
+
+    run the suite with the profile's real model (live_agent / live_session / live_api)
+      -> look up the baseline run for (suite, profile id)
+      -> judge every answer against the baseline answer (blind pairwise + rubric v3)
+      -> write report.md / report.json under data/arena/judgements/
+      -> optionally promote the new run to baseline (only full runs without regression)
+
+Baselines live in ``data/arena/baselines.json``::
+
+    {"answers-full": {"ollama-qwen3-4b": "<run_id>", ...}, ...}
+
+The agent run and the judging are separate steps, so the local Ollama model and
+a cloud judge never compete, and a stored run can be judged again later
+(``arena judge``) with another judge or rubric.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from arena.judging import JudgeReport, judge_runs, to_json, to_markdown
+from arena.loader import ScenarioError, load_all_scenarios, resolve_suite
+from arena.runner import ArenaRunner
+from arena.schema import Profile, RunManifest, RunResult
+from arena.scoring.backends import JudgeStats, cached_completion, make_judge_completion
+from arena.scoring.judge import Judge
+from arena.store import ArenaStore, _secure_mkdir, _write_secure
+
+#: judge backends whose requests leave the machine; answers are redacted for them
+CLOUD_JUDGES = {"claude-cli", "anthropic"}
+
+
+# --------------------------------------------------------------------------- #
+# Baseline registry                                                            #
+# --------------------------------------------------------------------------- #
+class BaselineRegistry:
+    def __init__(self, store: ArenaStore) -> None:
+        self.store = store
+        self.path = store.root / "baselines.json"
+
+    def _load(self) -> dict[str, dict[str, str]]:
+        if not self.path.exists():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def get(self, suite_id: str, profile_id: str) -> str | None:
+        run_id = self._load().get(suite_id, {}).get(profile_id)
+        return run_id if run_id and self.store.is_complete(run_id) else None
+
+    def set(self, suite_id: str, profile_id: str, run_id: str) -> None:
+        if not self.store.is_complete(run_id):
+            raise ValueError(f"run {run_id!r} not found or incomplete")
+        data = self._load()
+        data.setdefault(suite_id, {})[profile_id] = run_id
+        _secure_mkdir(self.store.root)
+        _write_secure(self.path, json.dumps(data, indent=2, sort_keys=True))
+
+    def all(self) -> dict[str, dict[str, str]]:
+        return self._load()
+
+
+# --------------------------------------------------------------------------- #
+# Pipeline                                                                     #
+# --------------------------------------------------------------------------- #
+@dataclass
+class EvalOptions:
+    suite: str = "answers-full"
+    judge: str = "claude-cli"
+    judge_model: str | None = None
+    judge_url: str = "http://127.0.0.1:8081/v1"
+    effort: str | None = None
+    areas: set[str] | None = None
+    repeats: int | None = None
+    baseline: str | None = None
+    #: judge an existing run instead of running the suite
+    run_id: str | None = None
+    promote: bool = False
+    min_margin: int = 2
+    workers: int = 4
+    pointwise: bool = True
+    use_cache: bool = True
+    seed: int = 0
+
+
+@dataclass
+class EvalOutcome:
+    run_id: str
+    baseline_id: str | None
+    report: JudgeReport
+    report_md: Path
+    report_json: Path
+    promoted: bool = False
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def regression(self) -> bool:
+        return self.report.regression
+
+
+def build_judge(opts: EvalOptions, store: ArenaStore) -> tuple[Judge, JudgeStats]:
+    stats = JudgeStats()
+    complete, label = make_judge_completion(
+        opts.judge, model=opts.judge_model, url=opts.judge_url, effort=opts.effort, stats=stats
+    )
+    if opts.use_cache:
+        complete = cached_completion(complete, store.root / "judge_cache", model=label, stats=stats)
+    return Judge(complete, model=label), stats
+
+
+def _answers(results: list[RunResult]) -> dict[tuple[str, int], str]:
+    return {(r.scenario_id, r.repeat_index): r.raw_output for r in results}
+
+
+def volatile_scenarios() -> set[str]:
+    """Ids of scenarios tagged ``volatile`` (live-web facts that drift over time)."""
+    return {sid for sid, sc in load_all_scenarios().items() if "volatile" in sc.tags}
+
+
+def _categories() -> dict[str, str]:
+    return {sid: sc.category for sid, sc in load_all_scenarios().items()}
+
+
+def _is_partial(suite_id: str, results: list[RunResult]) -> bool:
+    """True if *results* cover only part of the suite (e.g. a run made with ``--area``)."""
+    try:
+        wanted = {s.id for s in resolve_suite(suite_id)}
+    except ScenarioError:
+        return False  # suite no longer resolvable: nothing to compare against
+    return {r.scenario_id for r in results} < wanted
+
+
+def run_eval(
+    profile: Profile,
+    opts: EvalOptions,
+    store: ArenaStore | None = None,
+    *,
+    log: Callable[[str], None] = print,
+    judge: Judge | None = None,
+) -> EvalOutcome:
+    store = store or ArenaStore()
+    registry = BaselineRegistry(store)
+    notes: list[str] = []
+
+    # 1. run (or reuse) the candidate
+    if opts.run_id:
+        if not store.is_complete(opts.run_id):
+            raise ValueError(f"run {opts.run_id!r} not found or incomplete")
+        after_manifest = store.read_manifest(opts.run_id)
+        after_results = store.read_results(opts.run_id)
+        log(f"judging existing run {opts.run_id}")
+    else:
+        log(f"running suite {opts.suite!r} with {profile.provider}:{profile.model}"
+            + (f" (areas: {', '.join(sorted(opts.areas))})" if opts.areas else ""))
+
+        def progress(done: int, total: int, r: RunResult) -> None:
+            mark = "ok " if r.score.passed else "FAIL"
+            log(f"  [{done:>3}/{total}] {mark} {r.scenario_id}  {r.metrics.latency_ms / 1000:.0f}s")
+
+        after_manifest, after_results, summary = ArenaRunner(store).run_suite(
+            opts.suite, profile, seed=opts.seed, categories=opts.areas,
+            repeats=opts.repeats, progress=progress,
+        )
+        log(f"run {after_manifest.run_id}: {summary.passed}/{summary.scenario_count} hard gates passed")
+
+    # 2. baseline
+    baseline_id = opts.baseline or registry.get(after_manifest.suite_id, after_manifest.profile.id)
+    before_manifest: RunManifest | None = None
+    before_results: list[RunResult] | None = None
+    if baseline_id == after_manifest.run_id:
+        baseline_id = None
+    if baseline_id:
+        before_manifest = store.read_manifest(baseline_id)
+        before_results = store.read_results(baseline_id)
+        log(f"baseline {baseline_id} ({before_manifest.git_sha[:10]})")
+    else:
+        notes.append("no baseline yet - answers are graded pointwise only")
+        log("no baseline for this suite/profile - pointwise grading only")
+
+    # 3. judge
+    stats = None
+    if judge is None:
+        judge, stats = build_judge(opts, store)
+    log(f"judging with {opts.judge}:{judge.model} ({opts.workers} workers)")
+    report = judge_runs(
+        before_manifest, before_results, after_manifest, after_results, judge,
+        pointwise=opts.pointwise, seed=opts.seed, min_margin=opts.min_margin,
+        workers=opts.workers, redact=opts.judge in CLOUD_JUDGES,
+        categories=_categories(), volatile=volatile_scenarios(),
+    )
+    if stats is not None:
+        report.judge_stats = stats.as_dict()
+
+    # 4. persist
+    out_dir = store.root / "judgements"
+    _secure_mkdir(out_dir)
+    stem = f"{baseline_id or 'none'}__{after_manifest.run_id}"
+    md = to_markdown(report, _answers(before_results or []), _answers(after_results))
+    md_path, json_path = out_dir / f"{stem}.md", out_dir / f"{stem}.json"
+    _write_secure(md_path, md)
+    _write_secure(json_path, to_json(report))
+    _write_secure(store.root / "latest-eval.md", md)
+
+    # 5. promote (a run judged via --run may itself have been made with --area)
+    promoted = False
+    partial = bool(opts.areas) or _is_partial(after_manifest.suite_id, after_results)
+    if opts.promote:
+        if partial:
+            notes.append("not promoted: partial run (--area); promote only full-suite runs")
+        elif report.regression:
+            notes.append("not promoted: regression against the baseline")
+        else:
+            registry.set(after_manifest.suite_id, after_manifest.profile.id, after_manifest.run_id)
+            promoted = True
+            notes.append(f"promoted {after_manifest.run_id} to baseline")
+    elif baseline_id is None and not partial:
+        registry.set(after_manifest.suite_id, after_manifest.profile.id, after_manifest.run_id)
+        promoted = True
+        notes.append(f"first full run - {after_manifest.run_id} is now the baseline")
+
+    return EvalOutcome(
+        run_id=after_manifest.run_id, baseline_id=baseline_id, report=report,
+        report_md=md_path, report_json=json_path, promoted=promoted, notes=notes,
+    )
+
+
+def summary_lines(outcome: EvalOutcome) -> list[str]:
+    r = outcome.report
+    out = [""]
+    if outcome.baseline_id:
+        out.append(f"B vs baseline: {r.win} win / {r.tie} tie / {r.loss} loss  ({r.unsure} unsure, {r.failed} failed)")
+        mb = "-" if r.mean_score_before is None else f"{r.mean_score_before:.2f}"
+        ma = "-" if r.mean_score_after is None else f"{r.mean_score_after:.2f}"
+        out.append(f"score {mb} -> {ma}" + (
+            f"  CI95 [{r.score_delta_ci[0]:+.2f}, {r.score_delta_ci[1]:+.2f}]" if r.score_delta_ci else ""))
+        out.append("REGRESSION" if r.regression else "no regression")
+    else:
+        out.append("score " + ("-" if r.mean_score_after is None else f"{r.mean_score_after:.2f}"))
+    for cat, c in r.categories.items():
+        ma, mb = c.get("mean_after"), c.get("mean_before")
+        d = f" ({ma - mb:+.2f})" if ma is not None and mb is not None else ""
+        sa, sb = c.get("latency_after_s"), c.get("latency_before_s")
+        t = f"  {sa:.0f}s" + (f" (was {sb:.0f}s)" if sb is not None else "") if sa is not None else ""
+        out.append(f"  {cat:<18} {'-' if ma is None else f'{ma:.2f}'}{d}{t}")
+    if r.judge_stats:
+        js = r.judge_stats
+        out.append(f"judge: {int(js.get('calls', 0))} calls, {int(js.get('cached', 0))} cached"
+                   + (f", ${js['cost_usd']:.2f}" if js.get("cost_usd") else ""))
+    lat_a = [s.latency_after_ms for s in r.scenarios]
+    lat_b = [s.latency_before_ms for s in r.scenarios if s.latency_before_ms]
+    if lat_a:
+        out.append(f"avg time per question: {sum(lat_a) / len(lat_a) / 1000:.0f}s"
+                   + (f" (baseline {sum(lat_b) / len(lat_b) / 1000:.0f}s)" if lat_b else ""))
+    out += outcome.notes
+    out.append(f"report: {outcome.report_md}")
+    return out

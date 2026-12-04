@@ -21,6 +21,7 @@ scenarios; an A/A run showed one such flip with nothing changed.
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -41,10 +42,26 @@ class JudgedScenario(_Strict):
     repeat_index: int
     query: str
     verdict: Verdict
+    category: str = "misc"
     rationale_ab: str = ""
     rationale_ba: str = ""
     score_before: float | None = None
     score_after: float | None = None
+    rationale_before: str = ""
+    rationale_after: str = ""
+    criteria_before: dict[str, float] = Field(default_factory=dict)
+    criteria_after: dict[str, float] = Field(default_factory=dict)
+    hallucination_before: bool = False
+    hallucination_after: bool = False
+    tools_before: list[str] | None = None
+    tools_after: list[str] | None = None
+    gates_passed_before: bool | None = None
+    gates_passed_after: bool | None = None
+    llm_calls_before: int | None = None
+    llm_calls_after: int | None = None
+    tokens_out_before: int | None = None
+    tokens_out_after: int | None = None
+    llm_s_after: float | None = None
     keyword_recall_before: float | None = None
     keyword_recall_after: float | None = None
     complexity_before: str | None = None
@@ -74,6 +91,9 @@ class JudgeReport(_Strict):
     score_delta_ci: tuple[float, float] | None = None
     score_delta_significant: bool = False
     regression: bool = False
+    #: per-category rollup: {category: {n, win, tie, loss, mean_before, mean_after}}
+    categories: dict[str, dict[str, float | int | None]] = Field(default_factory=dict)
+    judge_stats: dict[str, float] = Field(default_factory=dict)
 
 
 def _mean(xs: list[float]) -> float | None:
@@ -103,54 +123,93 @@ def _pair_warnings(before: list[RunResult], after: list[RunResult]) -> list[str]
     return warnings
 
 
-def judge_runs(
-    before_manifest: RunManifest,
-    before_results: list[RunResult],
-    after_manifest: RunManifest,
-    after_results: list[RunResult],
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_INTL_PHONE = re.compile(r"(?<![\w+])\+\d[\d\s().-]{7,}\d(?!\w)")
+
+
+def redact_for_judge(text: str | None) -> str | None:
+    """Mask what must not leave the machine before an answer goes to a cloud judge.
+
+    Emails, international phone numbers and secret tokens are masked; IPs and
+    plain numbers stay, because IP lookups and numeric answers are graded on them.
+    """
+    if text is None:
+        return None
+    from arena.redact import _PATTERNS
+
+    text = _EMAIL.sub("[REDACTED_EMAIL]", text)
+    text = _INTL_PHONE.sub("[REDACTED_PHONE]", text)
+    for placeholder, pattern in _PATTERNS:
+        if placeholder == "[REDACTED_KEY]":
+            text = pattern.sub(placeholder, text)
+    return text
+
+
+def scenario_categories() -> dict[str, str]:
+    """scenario id -> category from the checked-in cases ("misc" if unknown)."""
+    try:
+        from arena.loader import load_all_scenarios
+
+        return {sid: sc.category for sid, sc in load_all_scenarios().items()}
+    except Exception:  # noqa: BLE001 - a broken case file must not stop judging
+        return {}
+
+
+def _trace(r: RunResult) -> list[str] | None:
+    t = r.structured_output.get("tool_trace")
+    return [str(x) for x in t] if isinstance(t, list) else None
+
+
+def _usage(r: RunResult | None) -> tuple[int | None, int | None, float | None]:
+    """(llm calls, output tokens, seconds spent in LLM calls) from a result's events."""
+    if r is None or not r.events:
+        return None, None, None
+    from arena.collectors import collect_usage
+
+    u = collect_usage(r.events)
+    secs = sum(e.duration_ns for e in r.events if e.name == "llm.completed") / 1e9
+    return u.llm_calls, (u.tokens_out if u.token_source else None), round(secs, 1)
+
+
+def _judge_one(
+    b: RunResult | None,
+    a: RunResult,
     judge: Judge,
     *,
-    pointwise: bool = True,
-    seed: int = 0,
-    min_margin: int = 2,
-) -> JudgeReport:
-    """Judge every scenario/repeat present in both runs that carries a query."""
-    after_by = {_key(r): r for r in after_results}
-    report = JudgeReport(
-        before_run_id=before_manifest.run_id,
-        after_run_id=after_manifest.run_id,
-        judge_model=judge.model,
-        judge_prompt_version=judge.prompt_version,
-        model_before=f"{before_manifest.profile.provider}:{before_manifest.profile.model}",
-        model_after=f"{after_manifest.profile.provider}:{after_manifest.profile.model}",
-        code_before=_code(before_manifest),
-        code_after=_code(after_manifest),
-        warnings=_pair_warnings(before_results, after_results),
+    category: str,
+    pointwise: bool,
+    redact: bool,
+) -> JudgedScenario:
+    """Pairwise (when a baseline result exists) + pointwise for one scenario."""
+    red = redact_for_judge if redact else (lambda x: x)
+    query = str(a.structured_output.get("query") or (b.structured_output.get("query") if b else "") or "")
+    history = a.structured_output.get("history")
+    shown_query = red(f"{history}\n\nFinal question:\n{query}" if history else query)
+    reference = red(a.structured_output.get("reference") or (b.structured_output.get("reference") if b else None))
+    js = JudgedScenario(
+        scenario_id=a.scenario_id,
+        repeat_index=a.repeat_index,
+        query=query,
+        category=category,
+        verdict="failed",
+        keyword_recall_before=b.metrics.extra.get("keyword_recall") if b else None,
+        keyword_recall_after=a.metrics.extra.get("keyword_recall"),
+        complexity_before=b.metrics.final_complexity if b else None,
+        complexity_after=a.metrics.final_complexity,
+        latency_before_ms=b.metrics.latency_ms if b else 0.0,
+        latency_after_ms=a.metrics.latency_ms,
+        tools_before=_trace(b) if b else None,
+        tools_after=_trace(a),
+        gates_passed_before=b.score.passed if b else None,
+        gates_passed_after=a.score.passed,
     )
-    if before_manifest.scenario_set_hash != after_manifest.scenario_set_hash:
-        report.warnings.append("scenario sets differ - only scenarios present in both runs are judged")
+    js.llm_calls_before, js.tokens_out_before, _ = _usage(b)
+    js.llm_calls_after, js.tokens_out_after, js.llm_s_after = _usage(a)
+    answer_a = red(a.raw_output) or ""
+    answer_b = (red(b.raw_output) or "") if b else ""
 
-    deltas: list[float] = []
-    for b in sorted(before_results, key=_key):
-        a = after_by.get(_key(b))
-        query = str(b.structured_output.get("query") or "")
-        if a is None or not query:
-            continue
-        reference = b.structured_output.get("reference")
-        js = JudgedScenario(
-            scenario_id=b.scenario_id,
-            repeat_index=b.repeat_index,
-            query=query,
-            verdict="failed",
-            keyword_recall_before=b.metrics.extra.get("keyword_recall"),
-            keyword_recall_after=a.metrics.extra.get("keyword_recall"),
-            complexity_before=b.metrics.final_complexity,
-            complexity_after=a.metrics.final_complexity,
-            latency_before_ms=b.metrics.latency_ms,
-            latency_after_ms=a.metrics.latency_ms,
-        )
-
-        blind = judge.pairwise_blind(query, b.raw_output, a.raw_output)  # A=before, B=after
+    if b is not None:
+        blind = judge.pairwise_blind(shown_query, answer_b, answer_a, reference)  # A=before, B=after
         js.rationale_ab = blind.order_ab.rationale
         js.rationale_ba = blind.order_ba.rationale
         if blind.failed:
@@ -159,37 +218,136 @@ def judge_runs(
             js.verdict = "unsure"
         else:
             js.verdict = {"A": "before_better", "B": "after_better", "tie": "tie"}[blind.winner]
+    else:
+        js.verdict = "tie"  # nothing to compare against; pointwise only
 
-        if pointwise:
-            pb = judge.pointwise(query, b.raw_output, reference)
-            pa = judge.pointwise(query, a.raw_output, reference)
-            js.score_before = None if pb.failed else pb.score
-            js.score_after = None if pa.failed else pa.score
-            if js.score_before is not None and js.score_after is not None:
-                deltas.append(js.score_after - js.score_before)
+    if pointwise:
+        pa = judge.pointwise(shown_query, answer_a, reference, tool_trace=js.tools_after)
+        if not pa.failed:
+            js.score_after, js.rationale_after = pa.score, pa.rationale
+            js.criteria_after, js.hallucination_after = pa.criteria, pa.hallucination
+        if b is not None:
+            pb = judge.pointwise(shown_query, answer_b, reference, tool_trace=js.tools_before)
+            if not pb.failed:
+                js.score_before, js.rationale_before = pb.score, pb.rationale
+                js.criteria_before, js.hallucination_before = pb.criteria, pb.hallucination
+    return js
 
-        report.scenarios.append(js)
 
+def judge_runs(
+    before_manifest: RunManifest | None,
+    before_results: list[RunResult] | None,
+    after_manifest: RunManifest,
+    after_results: list[RunResult],
+    judge: Judge,
+    *,
+    pointwise: bool = True,
+    seed: int = 0,
+    min_margin: int = 2,
+    workers: int = 1,
+    redact: bool = False,
+    categories: dict[str, str] | None = None,
+    volatile: set[str] | None = None,
+) -> JudgeReport:
+    """Judge every scenario/repeat of the *after* run that carries a query.
+
+    With a baseline (*before*) run, each scenario present in both gets a blind
+    pairwise verdict plus pointwise grades of both answers. Without one, only
+    the after answers are graded (first run of a new baseline).
+
+    *volatile* scenario ids (live-web facts that change over time) count in the
+    pairwise tally but are left out of the pointwise delta and its CI.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    cats = categories if categories is not None else scenario_categories()
+    volatile = volatile or set()
+    before_results = before_results or []
+    before_by = {_key(r): r for r in before_results}
+    report = JudgeReport(
+        before_run_id=before_manifest.run_id if before_manifest else "",
+        after_run_id=after_manifest.run_id,
+        judge_model=judge.model,
+        judge_prompt_version=judge.prompt_version,
+        model_before=(f"{before_manifest.profile.provider}:{before_manifest.profile.model}"
+                      if before_manifest else "-"),
+        model_after=f"{after_manifest.profile.provider}:{after_manifest.profile.model}",
+        code_before=_code(before_manifest) if before_manifest else "-",
+        code_after=_code(after_manifest),
+        warnings=_pair_warnings(before_results, after_results) if before_manifest else [],
+    )
+    if before_manifest and before_manifest.scenario_set_hash != after_manifest.scenario_set_hash:
+        report.warnings.append("scenario sets differ - only scenarios present in both runs are compared")
+
+    jobs = []
+    for a in sorted(after_results, key=_key):
+        if not str(a.structured_output.get("query") or ""):
+            continue
+        b = before_by.get(_key(a))
+        if before_manifest is not None and b is None:
+            continue
+        jobs.append((b, a))
+
+    def run(job: tuple[RunResult | None, RunResult]) -> JudgedScenario:
+        b, a = job
+        return _judge_one(b, a, judge, category=cats.get(a.scenario_id, "misc"),
+                          pointwise=pointwise, redact=redact)
+
+    if workers > 1 and len(jobs) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            report.scenarios = list(pool.map(run, jobs))
+    else:
+        report.scenarios = [run(j) for j in jobs]
+
+    _aggregate(report, seed=seed, min_margin=min_margin, has_baseline=before_manifest is not None,
+               volatile=volatile)
+    return report
+
+
+def _aggregate(report: JudgeReport, *, seed: int, min_margin: int, has_baseline: bool,
+               volatile: set[str]) -> None:
     counts = {"after_better": 0, "before_better": 0, "tie": 0, "unsure": 0, "failed": 0}
     for js in report.scenarios:
         counts[js.verdict] += 1
-    report.win = counts["after_better"]
-    report.loss = counts["before_better"]
-    report.tie = counts["tie"]
-    report.unsure = counts["unsure"]
-    report.failed = counts["failed"]
+    if has_baseline:
+        report.win = counts["after_better"]
+        report.loss = counts["before_better"]
+        report.tie = counts["tie"]
+        report.unsure = counts["unsure"]
+        report.failed = counts["failed"]
 
-    report.mean_score_before = _mean([s.score_before for s in report.scenarios if s.score_before is not None])
-    report.mean_score_after = _mean([s.score_after for s in report.scenarios if s.score_after is not None])
+    stable = [s for s in report.scenarios if s.scenario_id not in volatile]
+    report.mean_score_before = _mean([s.score_before for s in stable if s.score_before is not None])
+    report.mean_score_after = _mean([s.score_after for s in stable if s.score_after is not None])
+    deltas = [s.score_after - s.score_before for s in stable
+              if s.score_after is not None and s.score_before is not None]
+    ci_regressed = False
     if deltas:
         ci = paired_bootstrap_ci(deltas, seed=seed)
         report.score_delta_ci = ci
         report.score_delta_significant = ci_excludes_zero(ci)
         ci_regressed = ci[1] < 0
-    else:
-        ci_regressed = False
-    report.regression = (report.loss - report.win) >= min_margin or ci_regressed
-    return report
+    report.regression = has_baseline and ((report.loss - report.win) >= min_margin or ci_regressed)
+
+    by_cat: dict[str, list[JudgedScenario]] = {}
+    for s in report.scenarios:
+        by_cat.setdefault(s.category, []).append(s)
+    for cat, items in sorted(by_cat.items()):
+        st = [s for s in items if s.scenario_id not in volatile]
+        report.categories[cat] = {
+            "n": len(items),
+            "win": sum(s.verdict == "after_better" for s in items) if has_baseline else 0,
+            "tie": sum(s.verdict == "tie" for s in items) if has_baseline else 0,
+            "loss": sum(s.verdict == "before_better" for s in items) if has_baseline else 0,
+            "mean_before": _mean([s.score_before for s in st if s.score_before is not None]),
+            "mean_after": _mean([s.score_after for s in st if s.score_after is not None]),
+            "gate_fail_after": sum(s.gates_passed_after is False for s in items),
+            "latency_after_s": _mean([s.latency_after_ms / 1000 for s in items]),
+            "latency_before_s": _mean([s.latency_before_ms / 1000 for s in items]) if has_baseline else None,
+            "llm_calls_after": _mean([float(s.llm_calls_after) for s in items if s.llm_calls_after is not None]),
+            "llm_calls_before": _mean([float(s.llm_calls_before) for s in items
+                                       if s.llm_calls_before is not None]),
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -202,40 +360,110 @@ def _f(x: float | None, fmt: str = "{:.2f}") -> str:
     return "-" if x is None else fmt.format(x)
 
 
-def to_markdown(report: JudgeReport) -> str:
+def _cut(text: str, n: int = 600) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[:n] + " …"
+
+
+def _tools(t: list[str] | None) -> str:
+    return "-" if t is None else (", ".join(t) or "none")
+
+
+def _crit(c: dict[str, float]) -> str:
+    return " ".join(f"{k[:4]}={v:.1f}" for k, v in c.items()) or "-"
+
+
+def to_markdown(
+    report: JudgeReport,
+    answers_before: dict[tuple[str, int], str] | None = None,
+    answers_after: dict[tuple[str, int], str] | None = None,
+) -> str:
+    """Human report. Pass the raw answers to include excerpts for changed scenarios."""
+    has_base = bool(report.before_run_id)
     lines = [
-        f"# Answer A/B: {report.before_run_id} (A) vs {report.after_run_id} (B)",
+        (f"# Answer eval: {report.before_run_id} (A, baseline) vs {report.after_run_id} (B)"
+         if has_base else f"# Answer eval: {report.after_run_id} (no baseline - pointwise only)"),
         "",
-        f"- A: `{report.model_before}` @ `{report.code_before}`",
-        f"- B: `{report.model_after}` @ `{report.code_after}`",
-        f"- judge: `{report.judge_model}` prompt `{report.judge_prompt_version}`",
-        "",
-        f"**B vs A:** {report.win} win / {report.tie} tie / {report.loss} loss"
-        f"  ({report.unsure} unsure, {report.failed} judge failures)",
-        f"**Pointwise mean:** A {_f(report.mean_score_before)} -> B {_f(report.mean_score_after)}"
-        + (f"  (delta CI95 [{report.score_delta_ci[0]:+.2f}, {report.score_delta_ci[1]:+.2f}]"
-           f"{', significant' if report.score_delta_significant else ''})" if report.score_delta_ci else ""),
-        f"**Verdict:** {'REGRESSION' if report.regression else 'no regression'}",
     ]
+    if has_base:
+        lines.append(f"- A: `{report.model_before}` @ `{report.code_before}`")
+    lines += [
+        f"- B: `{report.model_after}` @ `{report.code_after}`",
+        f"- judge: `{report.judge_model}` prompt `{report.judge_prompt_version}`"
+        + (f" - {int(report.judge_stats.get('calls', 0))} calls, {int(report.judge_stats.get('cached', 0))} cached"
+           + (f", ${report.judge_stats['cost_usd']:.2f}" if report.judge_stats.get("cost_usd") else "")
+           if report.judge_stats else ""),
+        "",
+    ]
+    if has_base:
+        lines += [
+            f"**B vs A:** {report.win} win / {report.tie} tie / {report.loss} loss"
+            f"  ({report.unsure} unsure, {report.failed} judge failures)",
+            f"**Score:** A {_f(report.mean_score_before)} -> B {_f(report.mean_score_after)}"
+            + (f"  (delta CI95 [{report.score_delta_ci[0]:+.2f}, {report.score_delta_ci[1]:+.2f}]"
+               f"{', significant' if report.score_delta_significant else ', not significant'})"
+               if report.score_delta_ci else ""),
+            f"**Verdict:** {'REGRESSION' if report.regression else 'no regression'}",
+        ]
+    else:
+        lines.append(f"**Score:** {_f(report.mean_score_after)}")
     for w in report.warnings:
         lines.append(f"\n> WARNING: {w}")
-    lines += [
-        "",
-        "| scenario | verdict | score A | score B | kw A | kw B | route A | route B | s A | s B |",
-        "|---|---|---|---|---|---|---|---|---|---|",
-    ]
+
+    lines += ["", "## By area", "",
+              "| area | n | W/T/L | score A | score B | delta | gate fails B | s A | s B | LLM calls A | LLM calls B |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for cat, c in report.categories.items():
+        mb, ma = c.get("mean_before"), c.get("mean_after")
+        delta = f"{ma - mb:+.2f}" if (mb is not None and ma is not None) else "-"
+        wtl = f"{c['win']}/{c['tie']}/{c['loss']}" if has_base else "-"
+        lines.append(f"| {cat} | {c['n']} | {wtl} | {_f(mb)} | {_f(ma)} | {delta} "
+                     f"| {c.get('gate_fail_after', 0)} | {_f(c.get('latency_before_s'), '{:.0f}')} "
+                     f"| {_f(c.get('latency_after_s'), '{:.0f}')} | {_f(c.get('llm_calls_before'), '{:.1f}')} "
+                     f"| {_f(c.get('llm_calls_after'), '{:.1f}')} |")
+
+    def section(title: str, items: list[JudgedScenario]) -> None:
+        if not items:
+            return
+        lines.extend(["", f"## {title}"])
+        for s in items:
+            k = (s.scenario_id, s.repeat_index)
+            lines.extend([
+                "",
+                f"### {s.scenario_id}  ({s.category})",
+                f"- question: {_cut(s.query, 200)}",
+                f"- score A {_f(s.score_before)} -> B {_f(s.score_after)};"
+                f" criteria B: {_crit(s.criteria_after)}"
+                + ("; **B hallucinated**" if s.hallucination_after else ""),
+                f"- tools A: {_tools(s.tools_before)} | tools B: {_tools(s.tools_after)}",
+                f"- judge: {s.rationale_ab or s.rationale_ba or s.rationale_after}",
+            ])
+            if answers_before and k in answers_before:
+                lines.append(f"- A said: {_cut(answers_before[k])}")
+            if answers_after and k in answers_after:
+                lines.append(f"- B said: {_cut(answers_after[k])}")
+
+    if has_base:
+        section("Got worse", [s for s in report.scenarios if s.verdict == "before_better"])
+        section("Got better", [s for s in report.scenarios if s.verdict == "after_better"])
+    else:
+        section("Weakest answers (score < 0.6)",
+                sorted([s for s in report.scenarios if s.score_after is not None and s.score_after < 0.6],
+                       key=lambda s: s.score_after or 0))
+
+    lines += ["", "## All scenarios", "",
+              "| scenario | area | verdict | score A | score B | kw B | gates B | tools B | s A | s B | LLM B (calls/tok/s) |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for s in report.scenarios:
+        gates = "-" if s.gates_passed_after is None else ("ok" if s.gates_passed_after else "FAIL")
         lines.append(
-            f"| {s.scenario_id} | {_ICON[s.verdict]} | {_f(s.score_before)} | {_f(s.score_after)} "
-            f"| {_f(s.keyword_recall_before)} | {_f(s.keyword_recall_after)} "
-            f"| {s.complexity_before or '-'} | {s.complexity_after or '-'} "
-            f"| {s.latency_before_ms / 1000:.0f} | {s.latency_after_ms / 1000:.0f} |"
+            f"| {s.scenario_id} | {s.category} | {_ICON[s.verdict] if has_base else '-'} "
+            f"| {_f(s.score_before)} | {_f(s.score_after)} | {_f(s.keyword_recall_after)} | {gates} "
+            f"| {_tools(s.tools_after)} | {s.latency_before_ms / 1000:.0f} | {s.latency_after_ms / 1000:.0f} "
+            f"| {s.llm_calls_after if s.llm_calls_after is not None else '-'}/"
+            f"{s.tokens_out_after if s.tokens_out_after is not None else '-'}/"
+            f"{_f(s.llm_s_after, '{:.0f}')} |"
         )
-    losers = [s for s in report.scenarios if s.verdict == "before_better"]
-    if losers:
-        lines += ["", "## Where B got worse"]
-        for s in losers:
-            lines.append(f"- **{s.scenario_id}**: {s.rationale_ab or s.rationale_ba}")
     return "\n".join(lines) + "\n"
 
 

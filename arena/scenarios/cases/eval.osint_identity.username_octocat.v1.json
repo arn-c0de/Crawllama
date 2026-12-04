@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "eval.osint_identity.username_octocat.v1",
+  "category": "osint_identity",
+  "driver": "live_agent",
+  "capability": "osint_social",
+  "input": {
+    "query": "username:octocat",
+    "keywords": [
+      [
+        "github"
+      ]
+    ],
+    "reference": "octocat ist das offizielle Maskottchen- und Demo-Konto von GitHub.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "must_use": [
+        "osint.username"
+      ]
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

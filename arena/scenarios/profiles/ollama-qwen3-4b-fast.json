@@ -1,0 +1,17 @@
+{
+  "id": "ollama-qwen3-4b-fast",
+  "provider": "ollama",
+  "model": "qwen3:4b",
+  "params": {
+    "temperature": 0.0,
+    "seed": 0,
+    "num_ctx": 16384,
+    "max_tokens": 4096
+  },
+  "code_state": "WORKTREE",
+  "config_overrides": {
+    "llm": {
+      "max_requests_per_minute": 0
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "eval.osint_identity.phone_berlin.v1",
+  "category": "osint_identity",
+  "driver": "live_agent",
+  "capability": "osint_phone",
+  "input": {
+    "query": "phone:+49 30 12345678",
+    "keywords": [
+      [
+        "deutschland",
+        "germany",
+        "+49"
+      ],
+      [
+        "berlin",
+        "festnetz",
+        "fixed"
+      ]
+    ],
+    "reference": "Deutsche Festnetznummer, Vorwahl 030 = Berlin.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "must_use": [
+        "osint.phone"
+      ]
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "eval.language.table.v1",
+  "category": "language",
+  "driver": "live_agent",
+  "input": {
+    "query": "Gib mir eine Tabelle der drei größten Städte Deutschlands mit Einwohnerzahl.",
+    "keywords": [
+      [
+        "berlin"
+      ],
+      [
+        "hamburg"
+      ],
+      [
+        "münchen",
+        "munich"
+      ],
+      [
+        "|"
+      ]
+    ],
+    "reference": "Markdown-Tabelle: Berlin (~3,7 Mio.), Hamburg (~1,9 Mio.), München (~1,5 Mio.).",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

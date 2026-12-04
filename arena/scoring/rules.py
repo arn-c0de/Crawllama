@@ -157,6 +157,33 @@ def _cache_gates(exp, metrics: MetricBundle) -> list[GateResult]:
     return gates
 
 
+def _tool_gates(exp, structured_output: dict[str, Any]) -> list[GateResult]:
+    """Hard gates: which tools the agent called (``structured_output.tool_trace``)."""
+    tools = exp.tools
+    if tools is None:
+        return []
+    trace = [str(t) for t in structured_output.get("tool_trace") or []]
+    used = set(trace)
+    shown = ", ".join(trace) or "none"
+    gates = []
+    for name in tools.must_use:
+        gates.append(GateResult(name=f"tools.must_use:{name}", passed=name in used,
+                                detail=f"trace: {shown}"))
+    if tools.any_of:
+        gates.append(GateResult(name="tools.any_of:" + "|".join(tools.any_of),
+                                passed=bool(used & set(tools.any_of)), detail=f"trace: {shown}"))
+    for name in tools.must_not_use:
+        gates.append(GateResult(name=f"tools.must_not_use:{name}", passed=name not in used,
+                                detail=f"trace: {shown}"))
+    if tools.none is not None:
+        gates.append(GateResult(name="tools.none", passed=(not trace) == tools.none,
+                                detail=f"expected no tools={tools.none}, trace: {shown}"))
+    if tools.max_calls is not None:
+        gates.append(GateResult(name="tools.max_calls", passed=len(trace) <= tools.max_calls,
+                                detail=f"{len(trace)} calls (max {tools.max_calls})"))
+    return gates
+
+
 def _metric_bound_checks(exp, metrics: MetricBundle) -> list[GateResult]:
     """Metric bounds (min/max per named metric); unmeasured metrics fail."""
     checks = []
@@ -195,6 +222,7 @@ def score_scenario(
         *_field_gates(exp, structured_output),
         *_escalation_gates(exp, metrics),
         *_cache_gates(exp, metrics),
+        *_tool_gates(exp, structured_output),
     ]
     metric_checks = _metric_bound_checks(exp, metrics)
 

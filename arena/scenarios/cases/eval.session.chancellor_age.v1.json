@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "eval.session.chancellor_age.v1",
+  "category": "session",
+  "driver": "live_session",
+  "capability": "memory",
+  "input": {
+    "keywords": [
+      [
+        "70",
+        "71",
+        "72"
+      ]
+    ],
+    "reference": "Friedrich Merz, geboren am 11. November 1955.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ],
+    "turns": [
+      {
+        "query": "Wer ist der aktuelle Bundeskanzler von Deutschland?"
+      },
+      {
+        "query": "Wie alt ist er?"
+      }
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm",
+    "volatile"
+  ],
+  "timeout_s": 600
+}

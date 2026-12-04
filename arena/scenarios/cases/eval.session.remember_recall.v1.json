@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "eval.session.remember_recall.v1",
+  "category": "session",
+  "driver": "live_session",
+  "input": {
+    "keywords": [
+      [
+        "falke"
+      ],
+      [
+        "12. märz",
+        "12.03",
+        "12. march",
+        "märz 2027"
+      ]
+    ],
+    "reference": "Gibt die gespeicherte Notiz 'Projekt Falke startet am 12. März 2027' zurück.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ],
+    "turns": [
+      {
+        "query": "remember note:Projekt Falke startet am 12. März 2027"
+      },
+      {
+        "query": "recall note"
+      }
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 600
+}

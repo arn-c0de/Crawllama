@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "eval.knowledge.photosynthesis.v1",
+  "category": "knowledge",
+  "driver": "live_agent",
+  "input": {
+    "query": "Erkläre in zwei Sätzen, was Photosynthese ist.",
+    "keywords": [
+      [
+        "licht"
+      ],
+      [
+        "kohlendioxid",
+        "co2",
+        "co₂"
+      ],
+      [
+        "sauerstoff"
+      ]
+    ],
+    "reference": "Pflanzen wandeln mit Lichtenergie CO2 und Wasser in Glukose um und geben Sauerstoff ab.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      },
+      "keyword_recall": {
+        "min": 1.0
+      }
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}

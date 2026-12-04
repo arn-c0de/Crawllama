@@ -1,0 +1,168 @@
+"""Fast internal decisions: no reasoning, short caps, one tool-routing call."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from core.agent.tools_flow import _ARITHMETIC_ONLY, _CURRENT_INFO, ToolsFlow, _parse_tool_choice
+from core.llm_client import OllamaClient
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def _client(capabilities, response="web_search", think=None):
+    client = OllamaClient.__new__(OllamaClient)
+    client.model = "qwen3:4b"
+    client.base_url = "http://127.0.0.1:11434"
+    client.timeout = 5
+    client.temperature = 0.0
+    client.max_tokens = 4096
+    client.num_ctx = 0
+    client.hallu_enabled = False
+    client.think = think
+    client._thinking_capable = None
+    client._wait_for_rate_limit = lambda: None
+    client._preflight_token_check = lambda prompt, system_prompt: prompt
+    client._ensure_connection = lambda: None
+    sent = []
+
+    class Session:
+        def post(self, url, json=None, **kw):
+            sent.append((url.rsplit("/", 1)[-1], json))
+            if url.endswith("/show"):
+                if capabilities is Exception:
+                    raise RuntimeError("no /api/show")
+                return _Resp({"capabilities": capabilities})
+            return _Resp({"response": response})
+
+    client.session = Session()
+    return client, sent
+
+
+def _generate_body(sent):
+    return next(body for ep, body in sent if ep == "generate")
+
+
+def test_decision_on_thinking_model_disables_reasoning_and_keeps_cap():
+    client, sent = _client(["completion", "thinking"])
+    client.generate("q", purpose="decision", max_tokens=12)
+    body = _generate_body(sent)
+    assert body["think"] is False and body["options"]["num_predict"] == 12
+
+
+def test_decision_on_plain_model_sends_no_think_flag():
+    client, sent = _client(["completion"])
+    client.generate("q", purpose="decision", max_tokens=12)
+    body = _generate_body(sent)
+    assert "think" not in body and body["options"]["num_predict"] == 12
+
+
+def test_unknown_capability_drops_cap_so_decision_is_never_truncated():
+    client, sent = _client(Exception)
+    client.generate("q", purpose="decision", max_tokens=12)
+    body = _generate_body(sent)
+    assert "think" not in body and body["options"]["num_predict"] == 4096
+
+
+def test_capability_probe_runs_once():
+    client, sent = _client(["thinking"])
+    client.generate("a", purpose="decision", max_tokens=5)
+    client.generate("b", purpose="decision", max_tokens=5)
+    assert [ep for ep, _ in sent].count("show") == 1
+
+
+def test_answers_keep_model_default_unless_configured():
+    client, sent = _client(["thinking"])
+    client.generate("q")
+    assert "think" not in _generate_body(sent)
+    assert not any(ep == "show" for ep, _ in sent)  # no probe needed
+
+    client, sent = _client(["thinking"], think=False)
+    client.generate("q")
+    assert _generate_body(sent)["think"] is False
+
+
+def test_leaked_think_block_is_stripped_from_decisions_only():
+    client, _ = _client(["completion"], response="<think>hmm</think>wiki_lookup")
+    assert client.generate("q", purpose="decision", max_tokens=12) == "wiki_lookup"
+    client, _ = _client(["completion"], response="<think>hmm</think>answer")
+    assert client.generate("q").startswith("<think>")
+
+
+# --------------------------------------------------------------------------- #
+# tool routing                                                                 #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("q,expected", [
+    ("Was ist 17 * 23? Antworte nur mit der Zahl.", True),
+    ("(3+4)*2", True),
+    ("Wie viel ist 80 - 25%?", True),
+    ("Was ist die Hauptstadt von Australien?", False),
+    ("Ist 4 eine gerade Zahl?", False),
+])
+def test_arithmetic_heuristic(q, expected):
+    assert bool(_ARITHMETIC_ONLY.match(q)) is expected
+
+
+@pytest.mark.parametrize("q,expected", [
+    ("Was ist die aktuell neueste Python-Version?", True),
+    ("What are the latest news about AI?", True),
+    ("Inflation in Deutschland 2025", True),
+    ("Ist 4 eine gerade Zahl?", False),
+    ("Wer schrieb Faust?", False),
+])
+def test_current_information_heuristic(q, expected):
+    assert bool(_CURRENT_INFO.search(q.lower())) is expected
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("none", None), ("no", None), ("web_search", "web_search"), ("Web Search.", "web_search"),
+    ("wiki", "wiki_lookup"), ("rag_search", "rag_search"), ("???", "web_search"),
+])
+def test_parse_tool_choice(raw, expected):
+    assert _parse_tool_choice(raw.lower(), ["none", "web_search", "wiki_lookup", "rag_search"]) == expected
+
+
+def _flow(llm_reply, tools=("web_search", "wiki_lookup")):
+    calls = []
+
+    class LLM:
+        def generate(self, prompt, system_prompt=None, **kw):
+            calls.append(kw)
+            return llm_reply
+
+    agent = SimpleNamespace(
+        llm=LLM(),
+        tools=[SimpleNamespace(name=t) for t in tools],
+        context_manager=SimpleNamespace(truncate=lambda text, max_tokens: text),
+    )
+    return ToolsFlow(agent), calls
+
+
+def test_routing_uses_one_short_llm_call():
+    flow, calls = _flow("none")
+    assert flow.decide_which_tool("Wer schrieb den Steppenwolf?") is None
+    assert len(calls) == 1 and calls[0]["purpose"] == "decision" and calls[0]["max_tokens"] <= 16
+
+
+def test_routing_heuristics_skip_the_llm():
+    flow, calls = _flow("web_search", tools=("web_search", "wiki_lookup", "rag_search"))
+    assert flow.decide_which_tool("Was ist 17 * 23?") is None
+    assert flow.decide_which_tool("Laut meinen lokalen Dokumenten: Budget?") == "rag_search"
+    assert flow.decide_which_tool("Laut Wikipedia: Wer war Turing?") == "wiki_lookup"
+    assert flow.decide_which_tool("Was gibt es heute Neues?") == "web_search"
+    assert calls == []
+
+
+def test_rag_keyword_ignored_without_rag_tool():
+    flow, calls = _flow("none")
+    assert flow.decide_which_tool("Was steht in meinen lokalen Dokumenten?") is None
+    assert len(calls) == 1

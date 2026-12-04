@@ -300,6 +300,8 @@ def create_llm_client_from_config(
         }
         if context_window is not None:
             kwargs["num_ctx"] = context_window
+        if llm_config.get("think") is not None:
+            kwargs["think"] = bool(llm_config["think"])
         return get_llm_client("ollama", **kwargs)
 
     kwargs = {

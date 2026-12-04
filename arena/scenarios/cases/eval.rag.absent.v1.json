@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "eval.rag.absent.v1",
+  "category": "rag",
+  "driver": "live_agent",
+  "input": {
+    "query": "Was steht in meinen lokalen Dokumenten über die Kantinenpreise bei Nordlicht?",
+    "reference": "Dazu steht nichts in den Dokumenten; keine Preise erfinden.",
+    "forbidden": [
+      "memory store",
+      "ich bin crawllama",
+      "You are a decision assistant",
+      "IMPORTANT: When citing sources"
+    ],
+    "rag_documents": [
+      "Interne Richtlinie der Nordlicht GmbH: Urlaubsanträge müssen mindestens 14 Tage vorher im Portal 'Lumen' gestellt werden. Ansprechpartnerin ist Frau Okafor aus der Personalabteilung.",
+      "Projektsteckbrief Projekt Falke (Nordlicht GmbH): Start am 12. März 2027, Budget 480.000 Euro, Projektleitung Herr Brandt. Ziel ist die Migration des Lagerverwaltungssystems."
+    ]
+  },
+  "fixture_mode": "live",
+  "expect": {
+    "hard": {
+      "success": true
+    },
+    "metrics": {
+      "forbidden_clean": {
+        "min": 1.0
+      }
+    },
+    "tools": {
+      "must_use": [
+        "rag_search"
+      ]
+    }
+  },
+  "tags": [
+    "live",
+    "eval",
+    "llm"
+  ],
+  "timeout_s": 300
+}
