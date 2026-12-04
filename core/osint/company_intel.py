@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from core.osint.domain_intel import DomainIntelligence
 from tools.search_ranking import resolve_region_from_preferences
 from tools.web_search import search_with_fallback
+from utils.validators import host_matches_domain, url_host
 
 CORPORATE_SUFFIXES = {
     "ag", "gmbh", "mbh", "se", "kg", "kgaa", "ug", "gbr",
@@ -587,20 +588,16 @@ class CompanyIntelligence:
 
     @staticmethod
     def _extract_host(url: str) -> str:
-        host = urlparse(url).netloc.lower().replace("www.", "").strip()
-        return host
+        return url_host(url).removeprefix("www.")
 
     @staticmethod
     def _host_in_set(host: str, domains) -> bool:
         """True if host equals or is a subdomain of any domain in the set."""
-        return any(host == d or host.endswith(f".{d}") for d in domains)
+        return any(host_matches_domain(host, d) for d in domains)
 
     def _url_matches_domain(self, url: str, domain: str) -> bool:
-        host = self._extract_host(url)
-        target = (domain or "").lower().replace("www.", "").strip()
-        if not host or not target:
-            return False
-        return host == target or host.endswith(f".{target}")
+        target = (domain or "").lower().strip().removeprefix("www.")
+        return host_matches_domain(self._extract_host(url), target)
 
     def _escape_search_term(self, value: str) -> str:
         return re.sub(r'["`]+', " ", value).strip()

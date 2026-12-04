@@ -19,7 +19,7 @@ from core.cache import CacheManager
 from core.cloud_llm_client import create_llm_client_from_config
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
-from core.model_registry import get_model_context_window
+from core.prompt_budget import compute_token_budgets
 from core.robustness import (
     health_checker,
     log_performance,
@@ -277,10 +277,10 @@ class SearchAgent:
         """Initialize the LLM client and the matching context manager."""
         llm_config = self.config.get("llm", {})
         provider = llm_config.get("provider", "ollama")
-        model_name = llm_config.get("model", "qwen2.5:3b")
+        model_name = llm_config.get("model", "qwen3:8b")
 
         model_context_window, safe_llm_max_tokens, response_reserve = (
-            self._compute_token_budgets(llm_config, provider, model_name)
+            compute_token_budgets(llm_config, provider, model_name)
         )
         self.llm = self._create_llm_client(
             llm_config, model_name, safe_llm_max_tokens, model_context_window
@@ -294,50 +294,6 @@ class SearchAgent:
             response_tokens=response_reserve,
             provider=provider,
         )
-
-    @staticmethod
-    def _compute_token_budgets(
-        llm_config: dict[str, Any],
-        provider: str,
-        model_name: str
-    ) -> tuple[int, int, int]:
-        """
-        Derive safe token budgets from config and the model's context window.
-
-        Returns:
-            (model_context_window, safe_llm_max_tokens, response_reserve)
-        """
-        configured_max_tokens = llm_config.get("max_tokens", 4096)
-        context_window_override = llm_config.get("context_window", 0)
-        model_context_window = get_model_context_window(
-            model_name,
-            provider,
-            context_window_override if context_window_override > 0 else None,
-        )
-
-        safe_llm_max_tokens = min(
-            configured_max_tokens,
-            max(64, model_context_window - 512),
-            model_context_window,
-        )
-        if safe_llm_max_tokens < configured_max_tokens:
-            logger.warning(
-                "Configured llm.max_tokens=%d exceeds safe generation budget for model window=%d. "
-                "Using %d instead.",
-                configured_max_tokens,
-                model_context_window,
-                safe_llm_max_tokens,
-            )
-
-        response_reserve = min(
-            safe_llm_max_tokens,
-            max(256, model_context_window // 5),
-            model_context_window,
-        )
-        if response_reserve >= model_context_window:
-            response_reserve = max(64, model_context_window // 4)
-
-        return model_context_window, safe_llm_max_tokens, response_reserve
 
     @staticmethod
     def _create_llm_client(
@@ -807,6 +763,39 @@ class SearchAgent:
         return self.context_builder._compact_search_results(
             results, max_results=max_results, max_snippet_chars=max_snippet_chars
         )
+
+    def _store_compact_search_results(
+        self,
+        results: list,
+        search_query: str,
+        *,
+        session_max_results: int = 8,
+        context_max_results: int = 6,
+        max_snippet_chars: int = 220,
+        label: str = "search",
+    ) -> list:
+        """Compact *results*, remember them in the session, return the context slice.
+
+        The session keeps up to ``session_max_results`` entries for follow-up
+        questions; the returned list holds the first ``context_max_results``
+        (at least one) for the current prompt.
+        """
+        compact_results = self._compact_search_results(
+            results,
+            max_results=session_max_results,
+            max_snippet_chars=max_snippet_chars,
+        )
+        context_results = compact_results[:max(1, context_max_results)]
+
+        self.session.last_search_results = compact_results
+        self.session.last_search_query = search_query
+        logger.info(
+            "Stored %s compact %s results in session state (context uses %s)",
+            len(compact_results),
+            label,
+            len(context_results),
+        )
+        return context_results
 
     def _prepare_page_content_for_analysis(self, content: str, max_tokens: int = 600) -> str:
         """Delegate page-content preparation to the ContextBuilder collaborator."""

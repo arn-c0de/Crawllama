@@ -16,6 +16,7 @@ from api.dependencies import (
     verify_csrf_token,
     verify_role,
 )
+from api.errors import http_errors
 from api.models import APIKeyGenerateRequest, RoleAssignmentRequest
 from api.security_config import _short_id
 from core.api_key_manager import get_api_key_manager
@@ -37,7 +38,7 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
     
     Allows administrators to grant or modify user roles.
     """
-    try:
+    with http_errors("Failed to assign role"):
         # Roles belong to the principal the key acts for (owner of managed keys)
         api_key_hash = principal_for_key(request.api_key_to_manage)
         
@@ -68,21 +69,12 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to assign role"
             )
-    
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to assign role: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to assign role"
-        ) from e
 
 
 @router.get("/admin/roles/list", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
 async def list_roles():
     """List all role assignments. (Admin only)"""
-    try:
+    with http_errors("Failed to list roles"):
         roles = rbac_manager.list_roles()
         
         # Format for display (truncate API keys)
@@ -96,19 +88,12 @@ async def list_roles():
             "roles": formatted_roles,
             "role_hierarchy": get_role_hierarchy()
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to list roles: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list roles"
-        ) from e
 
 
 @router.get("/admin/roles/me", dependencies=[Depends(check_rate_limit)])
 async def get_my_role(user_id: str = Depends(get_principal_id)):
     """Get your own role."""
-    try:
+    with http_errors("Failed to retrieve role"):
         role = rbac_manager.get_role(user_id)
         
         return {
@@ -121,19 +106,12 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
                 "read_access": role >= Role.READ_ONLY
             }
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to get role: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve role"
-        ) from e
 
 
 @router.delete("/admin/roles/revoke", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
 async def revoke_role(api_key_to_revoke: str):
     """Revoke a role assignment (resets to default). (Admin only)"""
-    try:
+    with http_errors("Failed to revoke role"):
         api_key_hash = principal_for_key(api_key_to_revoke)
         
         success = rbac_manager.revoke_role(api_key_hash)
@@ -150,32 +128,18 @@ async def revoke_role(api_key_to_revoke: str):
                 "status": "info",
                 "message": "No role assignment found for user"
             }
-    
-    except Exception as e:
-        logger.error(f"Failed to revoke role: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to revoke role"
-        ) from e
 
 
 @router.get("/admin/roles/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
 async def rbac_stats():
     """Get RBAC manager statistics. (Admin only)"""
-    try:
+    with http_errors("Failed to retrieve RBAC statistics"):
         stats = rbac_manager.get_stats()
         
         return {
             "status": "success",
             "rbac_stats": stats
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to get RBAC stats: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve RBAC statistics"
-        ) from e
 
 
 # ================================
@@ -197,7 +161,7 @@ async def query_audit_logs(
         status: Filter by status (success, failure)
         limit: Maximum number of results (default: 100, max: 1000)
     """
-    try:
+    with http_errors("Failed to query audit logs"):
         # Limit max results
         limit = min(limit, 1000)
         
@@ -220,32 +184,18 @@ async def query_audit_logs(
                 "limit": limit
             }
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to query audit logs: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to query audit logs"
-        ) from e
 
 
 @router.get("/admin/audit/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
 async def audit_stats():
     """Get audit log statistics. (Admin only)"""
-    try:
+    with http_errors("Failed to retrieve audit statistics"):
         stats = audit_logger.get_stats()
         
         return {
             "status": "success",
             "audit_stats": stats
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to get audit stats: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve audit statistics"
-        ) from e
 
 
 # ================================
@@ -258,7 +208,7 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
     
     Supports multiple active keys per user for graceful rotation.
     """
-    try:
+    with http_errors("Failed to generate API key", invalid_request="Invalid API key request"):
         # Use provided user_id or default to current user
         target_user_id = request.user_id or caller_id
         
@@ -287,22 +237,6 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
             "warning": "Save this key securely. It will not be shown again."
         }
 
-    except ValueError as e:
-        # SECURITY: never echo internal exception text to the client
-        logger.warning(f"API key generation rejected: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid API key request"
-        ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to generate API key: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate API key"
-        ) from e
-
 
 @router.post("/admin/api-keys/rotate", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token)])
 async def rotate_api_key(
@@ -313,7 +247,7 @@ async def rotate_api_key(
     Generates a new key while keeping the old one active temporarily.
     Revoke the old key once you've updated your applications.
     """
-    try:
+    with http_errors("Failed to rotate API key", invalid_request="Invalid key rotation request"):
         # Generate new key
         new_key, new_key_id = api_key_manager.rotate_key(current_key)
 
@@ -335,27 +269,11 @@ async def rotate_api_key(
             "warning": "Save this key securely. It will not be shown again."
         }
 
-    except ValueError as e:
-        # SECURITY: never echo internal exception text to the client
-        logger.warning(f"API key rotation rejected: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid key rotation request"
-        ) from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to rotate API key: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to rotate API key"
-        ) from e
-
 
 @router.get("/admin/api-keys/list", dependencies=[Depends(check_rate_limit)])
 async def list_api_keys(user_id: str = Depends(get_principal_id)):
     """List your API keys (shows metadata only, not the keys themselves)."""
-    try:
+    with http_errors("Failed to list API keys"):
 
         keys = api_key_manager.list_keys(user_id, active_only=False)
         active_keys = [k for k in keys if k["is_active"] and not k["is_expired"]]
@@ -367,13 +285,6 @@ async def list_api_keys(user_id: str = Depends(get_principal_id)):
             "active_keys": len(active_keys),
             "keys": keys
         }
-    
-    except Exception as e:
-        logger.error(f"Failed to list API keys: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to list API keys"
-        ) from e
 
 
 @router.delete("/admin/api-keys/revoke/{key_id}", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token)])
@@ -383,7 +294,7 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
     The caller may only revoke keys they own, unless they hold the ADMIN role.
     This prevents revoking another user's key by guessing its id (IDOR).
     """
-    try:
+    with http_errors("Failed to revoke API key"):
         owner_user_id = api_key_manager.get_key_owner(key_id)
 
         # Treat unknown keys as 404 without leaking ownership of others' keys.
@@ -425,12 +336,3 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="API key not found"
             )
-    
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to revoke API key: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to revoke API key"
-        ) from e

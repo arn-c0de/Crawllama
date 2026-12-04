@@ -6,7 +6,7 @@ import time
 
 import requests
 
-from .base import BreachResult, BreachSource, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -22,7 +22,7 @@ class IntelXBreachSource(BreachSource):
     def _query(self, email: str) -> list[BreachResult]:
         try:
             url = "https://2.intelx.io/phonebook/search"
-            headers = {"user-agent": "CrawlLama-OSINT/1.4.8"}
+            headers = {"user-agent": SOURCE_USER_AGENT}
             # Pass the email via params so it is URL-encoded (prevents query
             # parameter injection from crafted addresses).
             response = requests.get(url, headers=headers, params={"k": email}, timeout=10)

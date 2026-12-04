@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import requests
 
-from .base import BreachResult, BreachSource, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -34,7 +34,7 @@ class LeakCheckBreachSource(BreachSource):
     def _query_public(self, email: str) -> list[BreachResult]:
         try:
             url = "https://leakcheck.io/api/public"
-            headers = {"user-agent": "CrawlLama-OSINT/1.4.8"}
+            headers = {"user-agent": SOURCE_USER_AGENT}
             # URL-encode the email via params to prevent query injection.
             response = requests.get(url, headers=headers, params={"check": email}, timeout=10)
             time.sleep(self.rate_limit_delay)
@@ -78,7 +78,7 @@ class LeakCheckBreachSource(BreachSource):
             # Encode the email as a single path segment (no '/' or other
             # reserved characters can break out of the path).
             url = f"https://leakcheck.io/api/v2/query/{quote(email, safe='')}"
-            headers = {"X-API-Key": api_key, "user-agent": "CrawlLama-OSINT/1.4.8"}
+            headers = {"X-API-Key": api_key, "user-agent": SOURCE_USER_AGENT}
             response = requests.get(url, headers=headers, timeout=10)
             time.sleep(self.rate_limit_delay)
 

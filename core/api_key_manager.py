@@ -389,12 +389,16 @@ class APIKeyManager:
         # Fallback to file storage
         self._store_key_file(api_key)
     
+    def _load_file_keys(self) -> dict[str, dict]:
+        """Key records from the fallback file, by key hash ({} if there is no file)."""
+        if not self.storage_file.exists():
+            return {}
+        with open(self.storage_file) as f:
+            return json.load(f)
+
     def _store_key_file(self, api_key: APIKey):
         """Store API key in file (owner-only, 0o600 — contains key hashes)."""
-        keys = {}
-        if self.storage_file.exists():
-            with open(self.storage_file) as f:
-                keys = json.load(f)
+        keys = self._load_file_keys()
 
         keys[api_key.key_hash] = api_key.to_dict()
 
@@ -420,13 +424,8 @@ class APIKeyManager:
                 logger.error(f"Failed to get key from Redis: {e}")
         
         # Fallback to file
-        if self.storage_file.exists():
-            with open(self.storage_file) as f:
-                keys = json.load(f)
-                if key_hash in keys:
-                    return APIKey.from_dict(keys[key_hash])
-        
-        return None
+        key_data = self._load_file_keys().get(key_hash)
+        return APIKey.from_dict(key_data) if key_data else None
     
     def _get_key_by_id(self, key_id: str) -> APIKey | None:
         """Get API key by ID."""
@@ -440,13 +439,9 @@ class APIKeyManager:
                 logger.error(f"Failed to get key from Redis: {e}")
         
         # Fallback to file (scan all keys)
-        if self.storage_file.exists():
-            with open(self.storage_file) as f:
-                keys = json.load(f)
-                for key_data in keys.values():
-                    if key_data.get("key_id") == key_id:
-                        return APIKey.from_dict(key_data)
-        
+        for key_data in self._load_file_keys().values():
+            if key_data.get("key_id") == key_id:
+                return APIKey.from_dict(key_data)
         return None
     
     def _get_keys_by_user(self, user_id: str) -> list[APIKey]:
@@ -466,13 +461,11 @@ class APIKeyManager:
                 logger.error(f"Failed to get user keys from Redis: {e}")
         
         # Fallback to file (scan all)
-        if self.storage_file.exists():
-            with open(self.storage_file) as f:
-                keys = json.load(f)
-                for key_data in keys.values():
-                    if key_data.get("user_id") == user_id:
-                        result.append(APIKey.from_dict(key_data))
-        
+        result.extend(
+            APIKey.from_dict(key_data)
+            for key_data in self._load_file_keys().values()
+            if key_data.get("user_id") == user_id
+        )
         return result
     
     def _update_last_used(self, key_id: str):

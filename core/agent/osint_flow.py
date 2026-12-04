@@ -1,6 +1,7 @@
 """OSINT processing flow for SearchAgent."""
 import logging
 
+from core import telemetry
 from core.memory.breach import breach_date, breach_name
 from core.memory_store import get_memory_store
 from core.osint._common import run_async
@@ -40,23 +41,28 @@ class OSINTFlow:
         response_parts = []
 
         if parsed.email and email_intel:
-            email_parts = self._process_email_intelligence(parsed.email, email_intel)
+            with telemetry.tool_span("osint.email", query):
+                email_parts = self._process_email_intelligence(parsed.email, email_intel)
             response_parts.extend(email_parts)
 
         if parsed.phone and phone_intel:
-            phone_parts = self._process_phone_intelligence(parsed.phone, phone_intel)
+            with telemetry.tool_span("osint.phone", query):
+                phone_parts = self._process_phone_intelligence(parsed.phone, phone_intel)
             response_parts.extend(phone_parts)
 
         if parsed.domain and domain_intel:
-            domain_parts = self._process_domain_intelligence(parsed.domain, domain_intel)
+            with telemetry.tool_span("osint.domain", query):
+                domain_parts = self._process_domain_intelligence(parsed.domain, domain_intel)
             response_parts.extend(domain_parts)
 
         if parsed.ip and ip_intel:
-            ip_parts = self._process_ip_intelligence(parsed.ip, ip_intel)
+            with telemetry.tool_span("osint.ip", query):
+                ip_parts = self._process_ip_intelligence(parsed.ip, ip_intel)
             response_parts.extend(ip_parts)
 
         if parsed.username and social_intel:
-            username_parts = self._process_username_intelligence(parsed.username, social_intel)
+            with telemetry.tool_span("osint.username", query):
+                username_parts = self._process_username_intelligence(parsed.username, social_intel)
             response_parts.extend(username_parts)
 
         if parsed.forget_type:
@@ -64,7 +70,8 @@ class OSINTFlow:
             response_parts.extend(forget_parts)
 
         if parsed.site or parsed.inurl or parsed.intext or parsed.intitle or parsed.filetype:
-            search_parts = self._process_advanced_search(parser, parsed, query)
+            with telemetry.tool_span("osint.advanced_search", query):
+                search_parts = self._process_advanced_search(parser, parsed, query)
             response_parts.extend(search_parts)
 
         if not (parsed.email or parsed.phone or parsed.domain or parsed.ip or parsed.username) and enhancer:
@@ -109,7 +116,8 @@ class OSINTFlow:
         if not success or not company_intel:
             return "⚠️ Company intelligence could not be initialized."
 
-        analysis = company_intel.analyze_company(query)
+        with telemetry.tool_span("osint.company", query):
+            analysis = company_intel.analyze_company(query)
         report = company_intel.format_report(analysis)
 
         if not analysis.get("error"):
@@ -797,19 +805,13 @@ class OSINTFlow:
         )
 
         if results:
-            compact_results = self.agent._compact_search_results(
+            context_results = self.agent._store_compact_search_results(
                 results,
-                max_results=session_max_results,
+                search_query,
+                session_max_results=session_max_results,
+                context_max_results=context_max_results,
                 max_snippet_chars=max_snippet_chars,
-            )
-            context_results = compact_results[:max(1, context_max_results)]
-
-            self.agent.session.last_search_results = compact_results
-            self.agent.session.last_search_query = search_query
-            logger.info(
-                "Stored %s compact OSINT search results in session state (context uses %s)",
-                len(compact_results),
-                len(context_results),
+                label="OSINT search",
             )
 
             response_parts.append("\n**Search Results:**")

@@ -4,6 +4,7 @@ Handles JSON export, snapshot generation, and JSON import.
 """
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
@@ -66,12 +67,8 @@ class ExportImportMixin:
             # Export human-readable text
             with open(txt_file, 'w', encoding='utf-8') as f:
                 stats = self._write_snapshot_header_and_summary(f)
-                self._write_snapshot_emails(f)
-                self._write_snapshot_phones(f)
-                self._write_snapshot_ips(f)
-                self._write_snapshot_usernames(f)
-                self._write_snapshot_domains(f)
-                self._write_snapshot_notes(f)
+                for section in self._snapshot_sections():
+                    self._write_snapshot_section(f, *section)
 
             logger.info(f"Memory snapshot exported to {export_dir}/memory_export_{timestamp}.*")
             return {
@@ -115,18 +112,42 @@ class ExportImportMixin:
         f.write(f"  Notes: {stats['notes']}\n\n")
         return stats
 
-    def _write_snapshot_emails(self, f: TextIO) -> None:
-        """Write email entries (with breach info) to the snapshot."""
-        if not self.data.get('emails'):
+    def _snapshot_sections(self) -> list[tuple]:
+        """(category, title, icon, label, details) for each snapshot section, in order."""
+        return [
+            ('emails', "EMAILS", "📧", _entry_value, self._write_email_details),
+            ('phones', "PHONE NUMBERS", "📱", _entry_value,
+             _metadata_lines(("country", "Country"), ("carrier", "Carrier"))),
+            ('ips', "IP ADDRESSES", "🌐", _entry_value, _metadata_lines(("location", "Location"))),
+            ('usernames', "USERNAMES", "👤", _entry_value, _write_platforms),
+            ('domains', "DOMAINS", "🔗", _entry_value, _no_details),
+            ('notes', "NOTES", "📝", _note_preview, _write_note_category),
+        ]
+
+    def _write_snapshot_section(
+        self,
+        f: TextIO,
+        category: str,
+        title: str,
+        icon: str,
+        label: Callable[[dict], str],
+        details: Callable[[TextIO, dict], None],
+    ) -> None:
+        """Write one category: heading, then per entry its label, added date and details."""
+        entries = self.data.get(category)
+        if not entries:
             return
 
-        f.write("═══ EMAILS ═══\n\n")
-        for email in self.data['emails']:
-            f.write(f"📧 {email['value']}\n")
-            f.write(f"   Added: {email.get('added_at', 'N/A')}\n")
-            f.write(f"   User: {email.get('user_id', 'default')}\n")
-            self._write_snapshot_breach_info(f, email)
+        f.write(f"═══ {title} ═══\n\n")
+        for entry in entries:
+            f.write(f"{icon} {label(entry)}\n")
+            f.write(f"   Added: {entry.get('added_at', 'N/A')}\n")
+            details(f, entry)
             f.write("\n")
+
+    def _write_email_details(self, f: TextIO, email: dict) -> None:
+        f.write(f"   User: {email.get('user_id', 'default')}\n")
+        self._write_snapshot_breach_info(f, email)
 
     def _write_snapshot_breach_info(self, f: TextIO, email: dict) -> None:
         """Write breach data for a single email entry, if available."""
@@ -146,74 +167,6 @@ class ExportImportMixin:
             f.write("   🔓 VULNERABILITY: EXPOSED\n")
             f.write(f"       Leak Count: {vuln.get('leak_count', 0)}\n")
             f.write(f"       Sources: {', '.join(vuln.get('found_in', [])[:3])}\n")
-
-    def _write_snapshot_phones(self, f: TextIO) -> None:
-        """Write phone number entries to the snapshot."""
-        if not self.data.get('phones'):
-            return
-
-        f.write("═══ PHONE NUMBERS ═══\n\n")
-        for phone in self.data['phones']:
-            f.write(f"📱 {phone['value']}\n")
-            f.write(f"   Added: {phone.get('added_at', 'N/A')}\n")
-            metadata = phone.get('metadata', {})
-            if metadata.get('country'):
-                f.write(f"   Country: {metadata['country']}\n")
-            if metadata.get('carrier'):
-                f.write(f"   Carrier: {metadata['carrier']}\n")
-            f.write("\n")
-
-    def _write_snapshot_ips(self, f: TextIO) -> None:
-        """Write IP address entries to the snapshot."""
-        if not self.data.get('ips'):
-            return
-
-        f.write("═══ IP ADDRESSES ═══\n\n")
-        for ip in self.data['ips']:
-            f.write(f"🌐 {ip['value']}\n")
-            f.write(f"   Added: {ip.get('added_at', 'N/A')}\n")
-            metadata = ip.get('metadata', {})
-            if metadata.get('location'):
-                f.write(f"   Location: {metadata['location']}\n")
-            f.write("\n")
-
-    def _write_snapshot_usernames(self, f: TextIO) -> None:
-        """Write username entries to the snapshot."""
-        if not self.data.get('usernames'):
-            return
-
-        f.write("═══ USERNAMES ═══\n\n")
-        for username in self.data['usernames']:
-            f.write(f"👤 {username['value']}\n")
-            f.write(f"   Added: {username.get('added_at', 'N/A')}\n")
-            metadata = username.get('metadata', {})
-            if metadata.get('platforms'):
-                f.write(f"   Platforms: {', '.join(metadata['platforms'][:5])}\n")
-            f.write("\n")
-
-    def _write_snapshot_domains(self, f: TextIO) -> None:
-        """Write domain entries to the snapshot."""
-        if not self.data.get('domains'):
-            return
-
-        f.write("═══ DOMAINS ═══\n\n")
-        for domain in self.data['domains']:
-            f.write(f"🔗 {domain['value']}\n")
-            f.write(f"   Added: {domain.get('added_at', 'N/A')}\n")
-            f.write("\n")
-
-    def _write_snapshot_notes(self, f: TextIO) -> None:
-        """Write note entries to the snapshot."""
-        if not self.data.get('notes'):
-            return
-
-        f.write("═══ NOTES ═══\n\n")
-        for note in self.data['notes']:
-            f.write(f"📝 {note['text'][:100]}{'...' if len(note['text']) > 100 else ''}\n")
-            f.write(f"   Added: {note.get('added_at', 'N/A')}\n")
-            if note.get('category'):
-                f.write(f"   Category: {note['category']}\n")
-            f.write("\n")
 
     def import_from_json(self, filepath: str, merge: bool = True) -> bool:
         """
@@ -256,3 +209,37 @@ class ExportImportMixin:
         except Exception as e:
             logger.error(f"Error importing memory: {e}")
             return False
+
+
+def _entry_value(entry: dict) -> str:
+    return entry['value']
+
+
+def _note_preview(note: dict) -> str:
+    text = note['text']
+    return f"{text[:100]}{'...' if len(text) > 100 else ''}"
+
+
+def _no_details(f: TextIO, entry: dict) -> None:
+    pass
+
+
+def _metadata_lines(*fields: tuple[str, str]) -> Callable[[TextIO, dict], None]:
+    """Detail writer printing ``Label: value`` for each metadata field that is set."""
+    def write(f: TextIO, entry: dict) -> None:
+        metadata = entry.get('metadata', {})
+        for key, label in fields:
+            if metadata.get(key):
+                f.write(f"   {label}: {metadata[key]}\n")
+    return write
+
+
+def _write_platforms(f: TextIO, entry: dict) -> None:
+    platforms = entry.get('metadata', {}).get('platforms')
+    if platforms:
+        f.write(f"   Platforms: {', '.join(platforms[:5])}\n")
+
+
+def _write_note_category(f: TextIO, note: dict) -> None:
+    if note.get('category'):
+        f.write(f"   Category: {note['category']}\n")

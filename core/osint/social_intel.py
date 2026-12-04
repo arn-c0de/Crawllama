@@ -289,19 +289,15 @@ class SocialIntelligence:
                 logger.warning(f"Unknown platform: {platform}")
                 continue
                 
-            platform_data = self.platforms[platform]
-            is_valid = self._validate_username_format(username, platform_data['username_pattern'])
-            
-            if is_valid:
-                profile_data = await self._check_platform_presence(username, platform)
-                if profile_data['exists']:
-                    results['platforms_found'].append(profile_data)
-                    results['summary']['platforms_with_presence'] += 1
-                else:
-                    results['platforms_not_found'].append(platform)
-            else:
+            profile_data = await self._probe_platform(username, platform)
+            if profile_data is None:
                 results['platforms_not_found'].append(platform)
                 logger.debug(f"Username {username} invalid for {platform}")
+            elif profile_data['exists']:
+                results['platforms_found'].append(profile_data)
+                results['summary']['platforms_with_presence'] += 1
+            else:
+                results['platforms_not_found'].append(platform)
 
         # Check common variations if original username not found on major platforms
         if results['summary']['platforms_with_presence'] < 3:
@@ -525,18 +521,14 @@ class SocialIntelligence:
                     if platform not in self.platforms:
                         continue
                     
-                    platform_data = self.platforms[platform]
-                    is_valid = self._validate_username_format(variation, platform_data['username_pattern'])
-                    
-                    if is_valid:
-                        profile_data = await self._check_platform_presence(variation, platform)
-                        if profile_data['exists']:
-                            variations_found.append({
-                                'variation': variation,
-                                'template': variation_template,
-                                'platform': platform,
-                                'profile_data': profile_data
-                            })
+                    profile_data = await self._probe_platform(variation, platform)
+                    if profile_data and profile_data['exists']:
+                        variations_found.append({
+                            'variation': variation,
+                            'template': variation_template,
+                            'platform': platform,
+                            'profile_data': profile_data
+                        })
 
         return variations_found
 
@@ -559,16 +551,19 @@ class SocialIntelligence:
                 if platform not in self.platforms:
                     continue
                 
-                platform_data = self.platforms[platform]
-                is_valid = self._validate_username_format(username, platform_data['username_pattern'])
-                
-                if is_valid:
-                    profile_data = await self._check_platform_presence(username, platform)
-                    if profile_data['exists']:
-                        results['corporate_accounts'].append(profile_data)
-                        results['official_presence'] = True
+                profile_data = await self._probe_platform(username, platform)
+                if profile_data and profile_data['exists']:
+                    results['corporate_accounts'].append(profile_data)
+                    results['official_presence'] = True
 
         return results
+
+    async def _probe_platform(self, username: str, platform: str) -> dict | None:
+        """Check *username* on a known *platform*; None if the name is invalid there."""
+        pattern = self.platforms[platform]['username_pattern']
+        if not self._validate_username_format(username, pattern):
+            return None
+        return await self._check_platform_presence(username, platform)
 
     async def _get_platform_activity(self, username: str, platform: str) -> dict:
         """Get recent activity data for a platform (placeholder for API integration)."""

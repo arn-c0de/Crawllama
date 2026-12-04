@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 import requests
 
 from utils.logger import Logger
+from utils.validators import host_matches_domain
 
 logger = Logger.get(__name__)
 
@@ -193,7 +194,7 @@ class ProxyValidator:
                 # Domain suffix match on a label boundary (".example.com" must
                 # not match "evilexample.com")
                 domain = pattern[1:]
-                if hostname == domain or hostname.endswith("." + domain):
+                if host_matches_domain(hostname, domain):
                     return False
             elif pattern == hostname:
                 return False

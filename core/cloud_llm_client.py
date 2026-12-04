@@ -1,4 +1,5 @@
 """Cloud LLM clients for OpenAI, Anthropic, and Groq."""
+import importlib
 import logging
 import os
 import time
@@ -72,46 +73,69 @@ class BaseLLMClient(ABC):
         return fit_messages_to_budget(messages, self.context_window, self.max_tokens, system_prompt)
 
 
-class OpenAIClient(BaseLLMClient):
-    """OpenAI GPT client."""
+class _CloudSDKClient(BaseLLMClient):
+    """Shared setup for SDK-backed cloud providers.
+
+    Subclasses only declare their provider metadata; key lookup, context-window
+    resolution and the Tor-aware SDK construction live here once.
+    """
+
+    provider: str = ""          # registry/telemetry id, e.g. "openai"
+    display_name: str = ""      # human-readable name for logs and errors
+    api_key_env: str = ""       # environment variable holding the key
+    sdk_module: str = ""        # importable package, e.g. "openai"
+    sdk_class: str = ""         # client class inside that package
+    default_model: str = ""
 
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = "gpt-4o-mini",
+        model: str | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         context_window: int = 0
     ):
         """
-        Initialize OpenAI client.
+        Initialize the provider client.
 
         Args:
-            api_key: OpenAI API key (or from OPENAI_API_KEY env var)
-            model: Model name (gpt-4o-mini, gpt-4o, gpt-4.1, ...)
+            api_key: API key (falls back to the provider's env var)
+            model: Model name (defaults to ``default_model``)
             temperature: Sampling temperature
             max_tokens: Maximum tokens to generate
+            context_window: Override for the model's context window (0 = registry)
         """
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
+        self.api_key = api_key or os.getenv(self.api_key_env)
         if not self.api_key:
-            raise ValueError("OpenAI API key required. Set OPENAI_API_KEY in .env")
+            raise ValueError(
+                f"{self.display_name} API key required. Set {self.api_key_env} in .env"
+            )
 
-        self.model = model
+        self.model = model or self.default_model
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.context_window = get_model_context_window(
-            model,
-            "openai",
+            self.model,
+            self.provider,
             context_window if context_window > 0 else None,
         )
 
         try:
-            from openai import OpenAI
-            # In Tor mode, route SDK traffic through the Tor SOCKS proxy
-            self.client = OpenAI(api_key=self.api_key, http_client=sdk_http_client())
-            logger.info(f"OpenAI client initialized: {model} (context_window={self.context_window})")
+            sdk_cls = getattr(importlib.import_module(self.sdk_module), self.sdk_class)
         except ImportError:
-            raise ImportError("openai package not installed. Run: pip install openai") from None
+            raise ImportError(
+                f"{self.sdk_module} package not installed. Run: pip install {self.sdk_module}"
+            ) from None
+        # In Tor mode, route SDK traffic through the Tor SOCKS proxy
+        self.client = sdk_cls(api_key=self.api_key, http_client=sdk_http_client())
+        logger.info(
+            f"{self.display_name} client initialized: {self.model} "
+            f"(context_window={self.context_window})"
+        )
+
+
+class _OpenAICompatibleClient(_CloudSDKClient):
+    """Chat-completions API shared by OpenAI and Groq."""
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         """Generate completion from prompt."""
@@ -133,11 +157,33 @@ class OpenAIClient(BaseLLMClient):
                 temperature=kwargs.get("temperature", self.temperature),
                 max_tokens=kwargs.get("max_tokens", self.max_tokens)
             )
-            _emit_openai_style_usage(response, "openai", self.model, started_ns)
+            _emit_openai_style_usage(response, self.provider, self.model, started_ns)
             return response.choices[0].message.content
         except Exception as e:
-            logger.error(f"OpenAI API error: {e}")
+            logger.error(f"{self.display_name} API error: {e}")
             raise
+
+
+class OpenAIClient(_OpenAICompatibleClient):
+    """OpenAI GPT client (gpt-4o-mini, gpt-4o, gpt-4.1, ...)."""
+
+    provider = "openai"
+    display_name = "OpenAI"
+    api_key_env = "OPENAI_API_KEY"
+    sdk_module = "openai"
+    sdk_class = "OpenAI"
+    default_model = "gpt-4o-mini"
+
+
+class GroqClient(_OpenAICompatibleClient):
+    """Groq fast inference client (llama-3.3-70b-versatile, llama-3.1-8b-instant, ...)."""
+
+    provider = "groq"
+    display_name = "Groq"
+    api_key_env = "GROQ_API_KEY"
+    sdk_module = "groq"
+    sdk_class = "Groq"
+    default_model = "llama-3.3-70b-versatile"
 
 
 # Models that reject sampling parameters (temperature/top_p/top_k return 400).
@@ -155,46 +201,15 @@ def _accepts_sampling_params(model: str) -> bool:
     return not model.startswith(_NO_SAMPLING_MODEL_PREFIXES)
 
 
-class AnthropicClient(BaseLLMClient):
-    """Anthropic Claude client."""
+class AnthropicClient(_CloudSDKClient):
+    """Anthropic Claude client (claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5, ...)."""
 
-    def __init__(
-        self,
-        api_key: str | None = None,
-        model: str = "claude-opus-4-8",
-        temperature: float = 0.7,
-        max_tokens: int = 4096,
-        context_window: int = 0
-    ):
-        """
-        Initialize Anthropic client.
-
-        Args:
-            api_key: Anthropic API key (or from ANTHROPIC_API_KEY env var)
-            model: Model name (claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5, ...)
-            temperature: Sampling temperature
-            max_tokens: Maximum tokens to generate
-        """
-        self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
-        if not self.api_key:
-            raise ValueError("Anthropic API key required. Set ANTHROPIC_API_KEY in .env")
-
-        self.model = model
-        self.temperature = temperature
-        self.max_tokens = max_tokens
-        self.context_window = get_model_context_window(
-            model,
-            "anthropic",
-            context_window if context_window > 0 else None,
-        )
-
-        try:
-            from anthropic import Anthropic
-            # In Tor mode, route SDK traffic through the Tor SOCKS proxy
-            self.client = Anthropic(api_key=self.api_key, http_client=sdk_http_client())
-            logger.info(f"Anthropic client initialized: {model} (context_window={self.context_window})")
-        except ImportError:
-            raise ImportError("anthropic package not installed. Run: pip install anthropic") from None
+    provider = "anthropic"
+    display_name = "Anthropic"
+    api_key_env = "ANTHROPIC_API_KEY"
+    sdk_module = "anthropic"
+    sdk_class = "Anthropic"
+    default_model = "claude-opus-4-8"
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         """Generate completion from prompt."""
@@ -219,76 +234,7 @@ class AnthropicClient(BaseLLMClient):
             _emit_anthropic_usage(response, self.model, started_ns)
             return response.content[0].text
         except Exception as e:
-            logger.error(f"Anthropic API error: {e}")
-            raise
-
-
-class GroqClient(BaseLLMClient):
-    """Groq fast inference client."""
-
-    def __init__(
-        self,
-        api_key: str | None = None,
-        model: str = "llama-3.3-70b-versatile",
-        temperature: float = 0.7,
-        max_tokens: int = 4096,
-        context_window: int = 0
-    ):
-        """
-        Initialize Groq client.
-
-        Args:
-            api_key: Groq API key (or from GROQ_API_KEY env var)
-            model: Model name (llama-3.3-70b-versatile, llama-3.1-8b-instant, ...)
-            temperature: Sampling temperature
-            max_tokens: Maximum tokens to generate
-        """
-        self.api_key = api_key or os.getenv("GROQ_API_KEY")
-        if not self.api_key:
-            raise ValueError("Groq API key required. Set GROQ_API_KEY in .env")
-
-        self.model = model
-        self.temperature = temperature
-        self.max_tokens = max_tokens
-        self.context_window = get_model_context_window(
-            model,
-            "groq",
-            context_window if context_window > 0 else None,
-        )
-
-        try:
-            from groq import Groq
-            # In Tor mode, route SDK traffic through the Tor SOCKS proxy
-            self.client = Groq(api_key=self.api_key, http_client=sdk_http_client())
-            logger.info(f"Groq client initialized: {model} (context_window={self.context_window})")
-        except ImportError:
-            raise ImportError("groq package not installed. Run: pip install groq") from None
-
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
-        """Generate completion from prompt."""
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
-        return self.chat(messages, **kwargs)
-
-    def chat(self, messages: list, **kwargs) -> str:
-        """Chat completion with message history."""
-        messages = self._preflight_truncate(messages)
-
-        started_ns = time.monotonic_ns()
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=kwargs.get("temperature", self.temperature),
-                max_tokens=kwargs.get("max_tokens", self.max_tokens)
-            )
-            _emit_openai_style_usage(response, "groq", self.model, started_ns)
-            return response.choices[0].message.content
-        except Exception as e:
-            logger.error(f"Groq API error: {e}")
+            logger.error(f"{self.display_name} API error: {e}")
             raise
 
 
@@ -346,7 +292,7 @@ def create_llm_client_from_config(
     if provider == "ollama":
         kwargs: dict[str, Any] = {
             "base_url": llm_config.get("base_url", "http://127.0.0.1:11434"),
-            "model": model or llm_config.get("model", "qwen2.5:3b"),
+            "model": model or llm_config.get("model", "qwen3:8b"),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "timeout": llm_config.get("timeout", 120),

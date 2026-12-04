@@ -7,7 +7,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from core.cloud_llm_client import create_llm_client_from_config
-from core.model_registry import get_model_context_window
+from core.prompt_budget import compute_token_budgets
 from tools.tool_registry import ToolRegistry
 from utils.text_cleaner import get_text_cleaner
 
@@ -107,7 +107,7 @@ class MultiHopReasoningAgent:
 
         llm_config = config.get("llm", {})
         self.provider = llm_config.get("provider", "ollama")
-        safe_llm_max_tokens = self._init_llm_client(llm_config)
+        self._init_llm_client(llm_config)
 
         rag_config = config.get("rag", {})
         self.tool_registry = ToolRegistry(
@@ -116,37 +116,16 @@ class MultiHopReasoningAgent:
         )
 
         self.graph = self._build_graph()
-        self.max_context_tokens = self._compute_context_budget(safe_llm_max_tokens)
+        self.max_context_tokens = self._compute_context_budget()
 
         logger.info("Multi-hop agent initialized (max_hops=%s, critique=%s)", max_hops, enable_critique)  # lgtm[py/log-injection] - parameterized logging; false positive
 
-    def _init_llm_client(self, llm_config: dict[str, Any]) -> int:
-        """Create the LLM client and set context window/text cleaner.
-
-        Returns the generation token budget, clamped to the model's
-        context window.
-        """
-        model_name = llm_config.get("model", "qwen2.5:3b")
-        configured_max_tokens = llm_config.get("max_tokens", 4096)
-        context_window_override = llm_config.get("context_window", 0)
-        self.context_window = get_model_context_window(
-            model_name,
-            self.provider,
-            context_window_override if context_window_override > 0 else None,
+    def _init_llm_client(self, llm_config: dict[str, Any]) -> None:
+        """Create the LLM client and set context window, response reserve and text cleaner."""
+        model_name = llm_config.get("model", "qwen3:8b")
+        self.context_window, safe_llm_max_tokens, self._response_reserve = compute_token_budgets(
+            llm_config, self.provider, model_name
         )
-        safe_llm_max_tokens = min(
-            configured_max_tokens,
-            max(64, self.context_window - 512),
-            self.context_window,
-        )
-        if safe_llm_max_tokens < configured_max_tokens:
-            logger.warning(
-                "Configured llm.max_tokens=%d exceeds safe generation budget for model window=%d. "
-                "Using %d instead.",
-                configured_max_tokens,
-                self.context_window,
-                safe_llm_max_tokens,
-            )
         self.text_cleaner = get_text_cleaner(model_name)
 
         self.llm = create_llm_client_from_config(
@@ -155,20 +134,12 @@ class MultiHopReasoningAgent:
             max_tokens=safe_llm_max_tokens,
             context_window=self.context_window,
         )
-        return safe_llm_max_tokens
 
-    def _compute_context_budget(self, safe_llm_max_tokens: int) -> int:
+    def _compute_context_budget(self) -> int:
         """Compute the max prompt-context tokens, reserving room for the response."""
-        response_tokens = min(
-            safe_llm_max_tokens,
-            max(256, self.context_window // 5),
-            self.context_window,
-        )
-        if response_tokens >= self.context_window:
-            response_tokens = max(64, self.context_window // 4)
         # Reserve room for prompt framing and question text
         prompt_overhead = 200
-        return max(0, self.context_window - response_tokens - prompt_overhead)
+        return max(0, self.context_window - self._response_reserve - prompt_overhead)
 
     def _truncate_context(self, context_items: list, max_tokens: int | None = None) -> str:
         """

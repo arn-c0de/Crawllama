@@ -1,6 +1,5 @@
 """System endpoints: web UI, info, health, stats, CSRF token, context status, dev key."""
 import asyncio
-import logging
 import os
 import time
 from datetime import datetime
@@ -12,6 +11,7 @@ from _version import __version__ as VERSION
 from api import runtime
 from api.constants import MAX_MEMORY_ENTRIES, MAX_QUERY_LENGTH
 from api.dependencies import check_rate_limit, verify_api_key
+from api.errors import http_errors
 from api.models import HealthResponse, StatsResponse
 from api.security_config import (
     API_KEY,
@@ -22,8 +22,6 @@ from api.security_config import (
 )
 from core.csrf_manager import get_csrf_manager
 from core.rbac_manager import get_role_hierarchy
-
-logger = logging.getLogger("crawllama")
 
 router = APIRouter()
 
@@ -160,7 +158,7 @@ def _collect_resource_stats() -> dict:
 @router.get("/stats", response_model=StatsResponse, dependencies=[Depends(check_rate_limit)])
 async def stats_endpoint(request: Request):
     """Get system statistics."""
-    try:
+    with http_errors("Failed to retrieve statistics"):
         agent_stats = runtime.agent.get_stats() if runtime.agent else {}
         start_time = getattr(request.app.state, "start_time", None)
 
@@ -170,18 +168,11 @@ async def stats_endpoint(request: Request):
             uptime=time.time() - start_time if start_time is not None else 0
         )
 
-    except Exception as e:
-        logger.error(f"Failed to get stats: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve statistics"
-        ) from e
-
 
 @router.get("/context/status", dependencies=[Depends(check_rate_limit)])
 async def context_status():
     """Get context usage status."""
-    try:
+    with http_errors("Failed to get context status"):
         if runtime.agent and hasattr(runtime.agent, 'context_manager'):
             context_mgr = runtime.agent.context_manager
             return {
@@ -197,13 +188,6 @@ async def context_status():
             "message": "Context manager not available",
             "data": {}
         }
-
-    except Exception as e:
-        logger.error(f"Failed to get context status: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get context status"
-        ) from e
 
 
 @router.get("/dev/api-key")

@@ -2,6 +2,7 @@
 import logging
 import re
 
+from core import telemetry
 from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
     URL_PATTERN,
@@ -84,6 +85,7 @@ class ToolsFlow:
         read_page_tool = next((t for t in self.agent.tools if t.name == "read_page"), None)
         if read_page_tool:
             logger.info("Using read_page tool")
+            telemetry.emit("tool.selected", **{"gen_ai.tool.name": "read_page"})
             return read_page_tool.func(url)
         return ""
 
@@ -98,6 +100,7 @@ class ToolsFlow:
         4. Return context
         """
         tool_to_use = self.decide_which_tool(user_query)
+        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
 
         if not tool_to_use:
             return ""
@@ -297,34 +300,28 @@ Return ONLY the search term, nothing else."""
         context_max_results = search_config.get("context_max_results", 6)
         max_snippet_chars = search_config.get("max_snippet_chars", 220)
 
-        success, results = safe_execute(
-            search_with_fallback,
-            search_query,
-            max_results=max_results,
-            region=region,
-            safesearch=safesearch,
-            ranking_profile=ranking_profile,
-            default=[],
-            log_error=True
-        )
+        with telemetry.tool_span("web_search", search_query):
+            success, results = safe_execute(
+                search_with_fallback,
+                search_query,
+                max_results=max_results,
+                region=region,
+                safesearch=safesearch,
+                ranking_profile=ranking_profile,
+                default=[],
+                log_error=True
+            )
 
         if not success or not results:
             logger.error("Web search failed")
             return ""
 
-        compact_results = self.agent._compact_search_results(
+        context_results = self.agent._store_compact_search_results(
             results,
-            max_results=session_max_results,
+            search_query,
+            session_max_results=session_max_results,
+            context_max_results=context_max_results,
             max_snippet_chars=max_snippet_chars,
-        )
-        context_results = compact_results[:max(1, context_max_results)]
-
-        self.agent.session.last_search_results = compact_results
-        self.agent.session.last_search_query = search_query
-        logger.info(
-            "Stored %s compact search results in session state (context uses %s)",
-            len(compact_results),
-            len(context_results),
         )
 
         success, context = safe_execute(

@@ -2,7 +2,8 @@
 
 Pure helpers extracted from tools/web_search.py (no network, no DDGS)."""
 import re
-from urllib.parse import urlparse
+
+from utils.validators import host_matches_domain, url_host
 
 
 def _extract_inline_operator(query: str, operator: str) -> tuple[str | None, str]:
@@ -130,11 +131,7 @@ def _tokenize_query_text(text: str) -> list[str]:
 
 def _domain_trust_score(url: str) -> float:
     """Assign a lightweight trust prior based on TLD/domain patterns."""
-    try:
-        host = (urlparse(url).hostname or "").lower().rstrip(".")
-    except Exception:
-        return 0.0
-
+    host = url_host(url)
     if not host:
         return 0.0
 
@@ -147,7 +144,7 @@ def _domain_trust_score(url: str) -> float:
         score += 0.5
     if host.startswith("www."):
         score += 0.05
-    if host == "wikipedia.org" or host.endswith(".wikipedia.org"):
+    if host_matches_domain(host, "wikipedia.org"):
         score += 0.8
     return score
 

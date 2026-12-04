@@ -39,6 +39,19 @@ class QuotaMixin:
 
         return True
 
+    def _enforce_quotas(self, category: str, user_id: str) -> None:
+        """Raise ``ValueError`` if *user_id* or the store is full for *category*."""
+        if not self._check_user_limit(category, user_id):
+            raise ValueError(
+                f"Per-user quota exceeded for {category}. "
+                f"Limit: {self.per_user_limit} entries per user."
+            )
+        if not self._check_global_limit(category):
+            raise ValueError(
+                f"Global quota exceeded for {category}. "
+                f"Limit: {self.global_limit} total entries."
+            )
+
     def _check_global_limit(self, category: str) -> bool:
         """
         Check if global quota for a category is reached.

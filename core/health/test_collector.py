@@ -40,35 +40,21 @@ class TestCollector:
 
         test_files = []
         
-        # Search in main test directory
-        main_pattern = str(self.test_dir / "test_*.py")
-        for filepath in glob.glob(main_pattern):
-            if 'Kopie' in filepath or filepath.endswith('~'):
-                continue
-            try:
-                test_info = self._parse_test_file(filepath)
-                if test_info:
-                    test_files.append(test_info)
-            except Exception as e:
-                print(f"Error parsing {filepath}: {e}")
-                continue
-        
-        # Search in subdirectories (category folders)
+        # Main test directory first, then the category folders
         subdirs = ['unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'other']
-        for subdir in subdirs:
-            subdir_path = self.test_dir / subdir
-            if subdir_path.exists():
-                sub_pattern = str(subdir_path / "test_*.py")
-                for filepath in glob.glob(sub_pattern):
-                    if 'Kopie' in filepath or filepath.endswith('~'):
-                        continue
-                    try:
-                        test_info = self._parse_test_file(filepath)
-                        if test_info:
-                            test_files.append(test_info)
-                    except Exception as e:
-                        print(f"Error parsing {filepath}: {e}")
-                        continue
+        search_dirs = [self.test_dir] + [self.test_dir / subdir for subdir in subdirs]
+        for directory in search_dirs:
+            if not directory.exists():
+                continue
+            for filepath in glob.glob(str(directory / "test_*.py")):
+                if 'Kopie' in filepath or filepath.endswith('~'):
+                    continue
+                try:
+                    test_info = self._parse_test_file(filepath)
+                    if test_info:
+                        test_files.append(test_info)
+                except Exception as e:
+                    print(f"Error parsing {filepath}: {e}")
 
         return sorted(test_files, key=lambda x: x['category'])
 

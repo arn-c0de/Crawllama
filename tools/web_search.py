@@ -4,7 +4,6 @@ import logging
 import os
 import re
 import time
-from urllib.parse import urlparse
 
 from ddgs import DDGS
 
@@ -16,7 +15,7 @@ from tools.search_ranking import (
 )
 from utils import tor_mode
 from utils.domain_blacklist import filter_safe_urls
-from utils.validators import sanitize_for_logging
+from utils.validators import host_matches_domain, sanitize_for_logging, url_host
 
 logger = logging.getLogger("crawllama")
 
@@ -101,14 +100,7 @@ def _extract_domain_candidates(query: str, region: str) -> list[str]:
 
 def _host_matches_domain(url: str, domain: str) -> bool:
     """Check if URL host matches domain (exact or subdomain)."""
-    try:
-        host = (urlparse(url).hostname or "").lower().rstrip(".")
-    except Exception:
-        return False
-    normalized_domain = (domain or "").lower().rstrip(".")
-    if not host or not normalized_domain:
-        return False
-    return host == normalized_domain or host.endswith(f".{normalized_domain}")
+    return host_matches_domain(url_host(url), domain)
 
 
 def _merge_unique_results(

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from api import runtime
 from api.app_config import config
 from api.dependencies import check_rate_limit, get_principal_id
+from api.errors import http_errors
 from api.models import (
     AdaptiveQueryRequest,
     AdaptiveQueryResponse,
@@ -20,7 +21,6 @@ from core.langgraph_agent import (
     DEFAULT_MAX_HOPS,
     MultiHopReasoningAgent,
 )
-from utils.validators import sanitize_exception_message
 
 logger = logging.getLogger("crawllama")
 
@@ -93,7 +93,7 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
     """
     start_time = time.time()
 
-    try:
+    with http_errors("Query processing failed. Please check your input and try again."):
         logger.info("Processing query: '%s' (multihop=%s)", request.query, request.use_multihop)  # lgtm[py/log-injection] - parameterized logging; false positive
 
         # BUGFIX: Check if query is a result reference or uses < prefix
@@ -111,15 +111,6 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
         if use_multihop:
             return await _run_multihop_query(request, start_time)
         return await _run_standard_query(request, start_time, principal_id)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Query processing failed: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Query processing failed. Please check your input and try again."
-        ) from e
 
 
 @router.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=[Depends(check_rate_limit)])
@@ -145,7 +136,7 @@ async def adaptive_query_endpoint(
     Returns:
         Adaptive query response with answer, strategy, and metadata
     """
-    try:
+    with http_errors("Adaptive query processing failed"):
         logger.info(
             "Processing adaptive query: '%s' (force_complexity=%s, enable_escalation=%s)",
             request.query,
@@ -187,12 +178,3 @@ async def adaptive_query_endpoint(
             search_queries=result.get("search_queries"),
             reasoning_path=result.get("reasoning_path")
         )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Adaptive query processing failed: {sanitize_exception_message(str(e))}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Adaptive query processing failed"
-        ) from e

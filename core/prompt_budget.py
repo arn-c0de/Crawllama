@@ -6,6 +6,9 @@ middle: prompts built by the agent put the retrieved context first and the
 actual question last, so keeping head and tail preserves the question.
 """
 import logging
+from typing import Any
+
+from core.model_registry import get_model_context_window
 
 logger = logging.getLogger("crawllama")
 
@@ -75,3 +78,49 @@ def fit_prompt_to_budget(
         [{"role": "user", "content": prompt}], context_window, max_tokens, system_prompt
     )
     return fitted[0]["content"]
+
+
+def compute_token_budgets(
+    llm_config: dict[str, Any],
+    provider: str,
+    model_name: str,
+) -> tuple[int, int, int]:
+    """Derive safe token budgets from an ``llm`` config section and the model window.
+
+    Returns:
+        ``(context_window, safe_max_tokens, response_reserve)``: the model's
+        context window (``llm.context_window`` overrides the registry when > 0),
+        the generation budget clamped to fit that window, and the share of the
+        window to keep free for the response when sizing prompt context.
+    """
+    configured_max_tokens = llm_config.get("max_tokens", 4096)
+    context_window_override = llm_config.get("context_window", 0)
+    context_window = get_model_context_window(
+        model_name,
+        provider,
+        context_window_override if context_window_override > 0 else None,
+    )
+
+    safe_max_tokens = min(
+        configured_max_tokens,
+        max(64, context_window - 512),
+        context_window,
+    )
+    if safe_max_tokens < configured_max_tokens:
+        logger.warning(
+            "Configured llm.max_tokens=%d exceeds safe generation budget for model window=%d. "
+            "Using %d instead.",
+            configured_max_tokens,
+            context_window,
+            safe_max_tokens,
+        )
+
+    response_reserve = min(
+        safe_max_tokens,
+        max(256, context_window // 5),
+        context_window,
+    )
+    if response_reserve >= context_window:
+        response_reserve = max(64, context_window // 4)
+
+    return context_window, safe_max_tokens, response_reserve

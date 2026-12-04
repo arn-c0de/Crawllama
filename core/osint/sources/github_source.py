@@ -7,7 +7,7 @@ import time
 
 import requests
 
-from .base import BreachResult, BreachSource, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -29,7 +29,7 @@ class GitHubLeakSource(BreachSource):
             headers = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
-                "user-agent": "CrawlLama-OSINT/1.4.8"
+                "user-agent": SOURCE_USER_AGENT
             }
             # Pass the query via params= so requests URL-encodes it; interpolating
             # the raw email into the URL would allow query-parameter injection

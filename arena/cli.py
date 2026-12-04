@@ -9,6 +9,9 @@ Milestone A commands::
     arena show <run_id>                  # show one run's results
     arena doctor                         # report incomplete/partial run dirs
     arena judge --before A --after B     # LLM-judged answer A/B of two stored runs
+    arena eval --profile P [--area a,b]  # run live suite -> baseline -> Claude judge -> report
+    arena baseline [--set RUN_ID]        # list / set answer baselines
+    arena tune --profiles P1,P2          # rank profiles by judge score
 
 Exit codes: ``run`` exits non-zero if any scenario failed (usable as a smoke
 gate); ``validate`` exits non-zero on any invalid fixture.
@@ -43,6 +46,20 @@ def _resolve_profile(spec: str) -> Profile:
     raise SystemExit(f"unknown profile {spec!r} (built-ins: {sorted(_BUILTIN_PROFILES)}; or pass a JSON path)")
 
 
+def _store(args: argparse.Namespace) -> ArenaStore:
+    """The run store under ``--root``, or the default location."""
+    return ArenaStore(args.root) if args.root else ArenaStore()
+
+
+def _runs_complete(store: ArenaStore, *run_ids: str) -> bool:
+    """True if every run exists and is complete; otherwise report the first gap."""
+    for run_id in run_ids:
+        if not store.is_complete(run_id):
+            print(f"run {run_id!r} not found or incomplete", file=sys.stderr)
+            return False
+    return True
+
+
 def _cmd_validate(_args: argparse.Namespace) -> int:
     try:
         cases, suites = validate_all()
@@ -63,7 +80,7 @@ def _cmd_drivers(_args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     profile = _resolve_profile(args.profile)
-    store = ArenaStore(args.root) if args.root else ArenaStore()
+    store = _store(args)
     runner = ArenaRunner(store)
     try:
         manifest, results, summary = runner.run_suite(
@@ -101,7 +118,7 @@ def _print_table(run_id: str, results: list[Any]) -> None:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    store = ArenaStore(args.root) if args.root else ArenaStore()
+    store = _store(args)
     rows = list(store.iter_index())
     if not rows:
         print("(no runs indexed)")
@@ -115,9 +132,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_show(args: argparse.Namespace) -> int:
-    store = ArenaStore(args.root) if args.root else ArenaStore()
-    if not store.is_complete(args.run_id):
-        print(f"run {args.run_id!r} not found or incomplete", file=sys.stderr)
+    store = _store(args)
+    if not _runs_complete(store, args.run_id):
         return 1
     manifest = store.read_manifest(args.run_id)
     print(f"run={manifest.run_id} suite={manifest.suite_id} git={manifest.git_sha[:12]} dirty={manifest.git_dirty}")
@@ -129,11 +145,9 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     from arena.compare import ComparabilityError, compare_runs
     from arena.report import to_json, to_markdown
 
-    store = ArenaStore(args.root) if args.root else ArenaStore()
-    for run_id in (args.before, args.after):
-        if not store.is_complete(run_id):
-            print(f"run {run_id!r} not found or incomplete", file=sys.stderr)
-            return 2
+    store = _store(args)
+    if not _runs_complete(store, args.before, args.after):
+        return 2
 
     try:
         report = compare_runs(
@@ -183,47 +197,177 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.judging import judge_runs, to_json, to_markdown
-    from arena.scoring.backends import JudgeBackendError, openai_compat_completion
-    from arena.scoring.judge import Judge
-    from arena.store import _secure_mkdir, _write_secure
+def _add_judge_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--judge", choices=["claude-cli", "anthropic", "openai-compat"], default="claude-cli",
+                   help="judge backend: Claude Code CLI login (default), Anthropic API, or a local "
+                        "OpenAI-compatible server")
+    p.add_argument("--judge-model", default=None,
+                   help="judge model (default claude-opus-5-5; e.g. claude-haiku-5-5 for cheap runs)")
+    p.add_argument("--judge-url", default="http://127.0.0.1:8081/v1", help="endpoint for --judge openai-compat")
+    p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default=None,
+                   help="judge effort (Claude backends)")
+    p.add_argument("--workers", type=int, default=4, help="parallel judge calls (default 4)")
+    p.add_argument("--no-cache", action="store_true", help="do not reuse cached judge verdicts")
+    p.add_argument("--no-pointwise", action="store_true", help="pairwise only (halves judge calls)")
+    p.add_argument("--min-margin", type=int, default=2,
+                   help="losses minus wins that count as a regression (default 2)")
 
-    store = ArenaStore(args.root) if args.root else ArenaStore()
-    for run_id in (args.before, args.after):
-        if not store.is_complete(run_id):
-            print(f"run {run_id!r} not found or incomplete", file=sys.stderr)
-            return 2
 
-    judge = Judge(
-        openai_compat_completion(args.judge_url, model=args.judge_model),
-        model=args.judge_model if args.judge_model != "default" else args.judge_url,
+def _eval_options(args: argparse.Namespace, **overrides: Any):
+    from arena.eval import EvalOptions
+
+    opts = EvalOptions(
+        judge=args.judge, judge_model=args.judge_model, judge_url=args.judge_url, effort=args.effort,
+        workers=args.workers, use_cache=not args.no_cache, pointwise=not args.no_pointwise,
+        min_margin=args.min_margin,
     )
+    for k, v in overrides.items():
+        setattr(opts, k, v)
+    return opts
+
+
+def _cmd_judge(args: argparse.Namespace) -> int:
+    from arena.eval import CLOUD_JUDGES, build_judge
+    from arena.judging import judge_runs, to_json, to_markdown
+    from arena.scoring.backends import JudgeBackendError
+
+    store = _store(args)
+    if not _runs_complete(store, args.before, args.after):
+        return 2
+    opts = _eval_options(args)
     try:
+        judge, stats = build_judge(opts, store)
+        before_results, after_results = store.read_results(args.before), store.read_results(args.after)
         report = judge_runs(
-            store.read_manifest(args.before),
-            store.read_results(args.before),
-            store.read_manifest(args.after),
-            store.read_results(args.after),
+            store.read_manifest(args.before), before_results,
+            store.read_manifest(args.after), after_results,
             judge,
-            pointwise=not args.no_pointwise,
-            min_margin=args.min_margin,
+            pointwise=opts.pointwise, min_margin=opts.min_margin, workers=opts.workers,
+            redact=opts.judge in CLOUD_JUDGES,
         )
     except JudgeBackendError as exc:
-        print(f"ERROR: {exc}\nIs the judge server running? (B1G: bin/b1g-ctl.sh start --unload-ollama)",
-              file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    report.judge_stats = stats.as_dict()
     if not report.scenarios:
-        print("no comparable scenarios (judge needs runs of a live_agent suite, e.g. 'answers')", file=sys.stderr)
+        print("no comparable scenarios (judge needs runs of a live suite, e.g. 'answers')", file=sys.stderr)
         return 2
+
+    from arena.store import _secure_mkdir, _write_secure
 
     out_dir = store.root / "judgements"
     _secure_mkdir(out_dir)
     out_path = out_dir / f"{args.before}__{args.after}.json"
     _write_secure(out_path, to_json(report))
-    print(to_json(report) if args.format == "json" else to_markdown(report))
+    if args.format == "json":
+        print(to_json(report))
+    else:
+        print(to_markdown(report,
+                          {(r.scenario_id, r.repeat_index): r.raw_output for r in before_results},
+                          {(r.scenario_id, r.repeat_index): r.raw_output for r in after_results}))
     print(f"stored: {out_path}", file=sys.stderr)
     return 1 if (args.gate and report.regression) else 0
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    from arena.eval import run_eval, summary_lines
+    from arena.scoring.backends import JudgeBackendError
+
+    if not args.profile and not args.run:
+        print("pass --profile (to run) or --run <run_id> (to judge an existing run)", file=sys.stderr)
+        return 2
+    store = _store(args)
+    profile = _resolve_profile(args.profile) if args.profile else None
+    if profile is None:
+        if not _runs_complete(store, args.run):
+            return 2
+        profile = store.read_manifest(args.run).profile
+    opts = _eval_options(
+        args, suite=args.suite, areas=set(args.area.split(",")) if args.area else None,
+        repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
+    )
+    log = (lambda m: print(m, file=sys.stderr))
+    try:
+        outcome = run_eval(profile, opts, store, log=log)
+    except (JudgeBackendError, ScenarioError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        from arena.judging import to_json
+
+        print(to_json(outcome.report))
+    else:
+        print("\n".join(summary_lines(outcome)))
+    return 1 if (args.gate and outcome.regression) else 0
+
+
+def _cmd_baseline(args: argparse.Namespace) -> int:
+    from arena.eval import BaselineRegistry
+
+    store = _store(args)
+    reg = BaselineRegistry(store)
+    if args.set:
+        manifest = store.read_manifest(args.set) if store.is_complete(args.set) else None
+        if manifest is None:
+            print(f"run {args.set!r} not found or incomplete", file=sys.stderr)
+            return 2
+        reg.set(manifest.suite_id, manifest.profile.id, args.set)
+        print(f"baseline {manifest.suite_id}/{manifest.profile.id} = {args.set}")
+        return 0
+    data = reg.all()
+    if not data:
+        print("(no baselines - the first full `arena eval` run becomes one)")
+    for suite, profiles in sorted(data.items()):
+        for pid, run_id in sorted(profiles.items()):
+            print(f"{suite:<16} {pid:<24} {run_id}")
+    return 0
+
+
+def _cmd_tune(args: argparse.Namespace) -> int:
+    """Run one live suite under several profiles and rank them by judge score.
+
+    Every profile is graded pointwise on the same rubric (no baseline), so the
+    scores are directly comparable across models and parameter variants.
+    """
+    from arena.eval import CLOUD_JUDGES, build_judge
+    from arena.judging import judge_runs
+    from arena.scoring.backends import JudgeBackendError
+
+    store = _store(args)
+    log = (lambda m: print(m, file=sys.stderr))
+    opts = _eval_options(args, suite=args.suite, areas=set(args.area.split(",")) if args.area else None,
+                         repeats=args.repeats, seed=args.seed)
+    rows = []
+    for spec in [s.strip() for s in args.profiles.split(",") if s.strip()]:
+        profile = _resolve_profile(spec)
+        log(f"running {args.suite!r} with {profile.id}")
+        try:
+            manifest, results, _ = ArenaRunner(store).run_suite(
+                args.suite, profile, seed=args.seed, categories=opts.areas, repeats=opts.repeats)
+            judge, stats = build_judge(opts, store)
+            rep = judge_runs(None, None, manifest, results, judge, workers=opts.workers,
+                             redact=opts.judge in CLOUD_JUDGES)
+        except (JudgeBackendError, ScenarioError) as exc:
+            print(f"ERROR ({spec}): {exc}", file=sys.stderr)
+            return 2
+        lat = sum(r.metrics.latency_ms for r in results) / max(1, len(results)) / 1000
+        gates = sum(r.score.passed for r in results)
+        rows.append((profile.id, manifest.run_id, rep, lat, gates, len(results)))
+        log(f"{profile.id}: score {rep.mean_score_after}")
+
+    rows.sort(key=lambda r: -(r[2].mean_score_after or 0))
+    cats = sorted({c for _, _, rep, *_ in rows for c in rep.categories})
+    head = "| rank | profile | score | gates | avg s | " + " | ".join(cats) + " |"
+    print("# Tuning: " + args.suite + "\n\n" + head)
+    print("|" + "---|" * (5 + len(cats)))
+    for i, (pid, run_id, rep, lat, gates, n) in enumerate(rows, 1):
+        per = []
+        for c in cats:
+            v = rep.categories.get(c, {}).get("mean_after")
+            per.append("-" if v is None else f"{v:.2f}")
+        score = "-" if rep.mean_score_after is None else f"{rep.mean_score_after:.2f}"
+        print(f"| {i} | {pid} (`{run_id}`) | {score} | {gates}/{n} | {lat:.0f} | " + " | ".join(per) + " |")
+    return 0
 
 
 def _cmd_coverage(args: argparse.Namespace) -> int:
@@ -237,11 +381,9 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
 
 
 def _cmd_tournament(args: argparse.Namespace) -> int:
-    from arena.runner import ArenaRunner
-    from arena.store import ArenaStore
     from arena.tournament import run_tournament, to_json, to_markdown
 
-    store = ArenaStore(args.root) if args.root else ArenaStore()
+    store = _store(args)
     runner = ArenaRunner(store)
     runs_by_profile: dict = {}
     for spec in args.profiles.split(","):
@@ -277,7 +419,7 @@ def _cmd_history(args: argparse.Namespace) -> int:
 def _cmd_retention(args: argparse.Namespace) -> int:
     from arena.retention import delete_run, rebuild_index
 
-    store = ArenaStore(args.root) if args.root else ArenaStore()
+    store = _store(args)
     if args.delete:
         try:
             ok = delete_run(store, args.delete)
@@ -295,7 +437,7 @@ def _cmd_retention(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    store = ArenaStore(args.root) if args.root else ArenaStore()
+    store = _store(args)
     incomplete = store.find_incomplete()
     if not incomplete:
         print("OK: no incomplete run directories")
@@ -358,18 +500,41 @@ def build_parser() -> argparse.ArgumentParser:
     csha.add_argument("--format", choices=["md", "json"], default="md")
     csha.set_defaults(func=_cmd_compare_sha)
 
-    jdg = sub.add_parser("judge", help="LLM-judged answer A/B of two stored runs (answers suite)")
+    jdg = sub.add_parser("judge", help="LLM-judged answer A/B of two stored runs (live suites)")
     jdg.add_argument("--before", required=True, help="baseline run id (A)")
     jdg.add_argument("--after", required=True, help="candidate run id (B)")
-    jdg.add_argument("--judge-url", default="http://127.0.0.1:8081/v1",
-                     help="OpenAI-compatible endpoint (default: local B1G server)")
-    jdg.add_argument("--judge-model", default="default", help="model name sent to the endpoint")
-    jdg.add_argument("--no-pointwise", action="store_true", help="pairwise only (halves judge calls)")
-    jdg.add_argument("--min-margin", type=int, default=2,
-                     help="losses minus wins that count as a regression (default 2)")
+    _add_judge_args(jdg)
     jdg.add_argument("--gate", action="store_true", help="exit non-zero on regression")
     jdg.add_argument("--format", choices=["md", "json"], default="md")
     jdg.set_defaults(func=_cmd_judge)
+
+    ev = sub.add_parser("eval", help="run a live suite, compare with the baseline, judge, report")
+    ev.add_argument("--profile", help="profile JSON to run (e.g. arena/scenarios/profiles/ollama-qwen3-4b.json)")
+    ev.add_argument("--run", help="judge this existing run instead of running the suite")
+    ev.add_argument("--suite", default="answers-full")
+    ev.add_argument("--area", help="comma-separated categories to run (e.g. tools,osint); never promoted")
+    ev.add_argument("--repeats", type=int, default=None, help="override every scenario's repeats")
+    ev.add_argument("--baseline", help="compare against this run instead of the registered baseline")
+    ev.add_argument("--promote", action="store_true",
+                    help="make this run the baseline when it is a full run without regression")
+    ev.add_argument("--seed", type=int, default=0)
+    _add_judge_args(ev)
+    ev.add_argument("--gate", action="store_true", help="exit non-zero on regression")
+    ev.add_argument("--format", choices=["md", "json"], default="md")
+    ev.set_defaults(func=_cmd_eval)
+
+    bl = sub.add_parser("baseline", help="list baselines or set one")
+    bl.add_argument("--set", metavar="RUN_ID", help="make this run the baseline for its suite/profile")
+    bl.set_defaults(func=_cmd_baseline)
+
+    tune = sub.add_parser("tune", help="run a live suite under several profiles and rank by judge score")
+    tune.add_argument("--profiles", required=True, help="comma-separated profile paths")
+    tune.add_argument("--suite", default="answers-full")
+    tune.add_argument("--area", help="comma-separated categories")
+    tune.add_argument("--repeats", type=int, default=None)
+    tune.add_argument("--seed", type=int, default=0)
+    _add_judge_args(tune)
+    tune.set_defaults(func=_cmd_tune)
 
     cov = sub.add_parser("coverage", help="capability coverage report")
     cov.add_argument("--format", choices=["md", "json"], default="md")

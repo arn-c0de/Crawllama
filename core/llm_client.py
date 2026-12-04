@@ -39,7 +39,7 @@ class OllamaClient:
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:11434",
-        model: str = "qwen2.5:3b",
+        model: str = "qwen3:8b",
         temperature: float = 0.7,
         max_tokens: int = 4096,
         hallu_config: dict[str, Any] | None = None,
@@ -158,6 +158,50 @@ class OllamaClient:
         # Record this request
         self.request_timestamps.append(current_time)
 
+    def _post(
+        self,
+        endpoint: str,
+        payload: dict[str, Any],
+        *,
+        stream: bool = False,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        """POST *payload* to ``/api/<endpoint>`` and raise on an HTTP error status."""
+        response = self.session.post(
+            f"{self.base_url}/api/{endpoint}",
+            json=payload,
+            stream=stream,
+            timeout=self.timeout if timeout is None else timeout,
+        )
+        response.raise_for_status()
+        return response
+
+    def _generate_payload(
+        self, prompt: str, system_prompt: str | None, stream: bool, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Request body for ``/api/generate``."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": stream,
+            "options": self._build_options(**kwargs),
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+        return payload
+
+    def _iter_stream(self, payload: dict[str, Any]) -> Iterator[str]:
+        """Yield the text chunks of a streaming ``/api/generate`` call until done."""
+        response = self._post("generate", payload, stream=True)
+        for line in response.iter_lines():
+            if not line:
+                continue
+            chunk_data = json.loads(line)
+            if "response" in chunk_data:
+                yield chunk_data["response"]
+            if chunk_data.get("done", False):
+                break
+
     def _ensure_connection(self) -> bool:
         """
         Check that Ollama is running and accessible.
@@ -215,27 +259,13 @@ class OllamaClient:
 
         self._ensure_connection()  # raises; retried by generate()'s retry
 
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": stream,
-            "options": self._build_options(**kwargs),
-        }
-
-        if system_prompt:
-            payload["system"] = system_prompt
+        payload = self._generate_payload(prompt, system_prompt, stream, **kwargs)
 
         if stream:
             generated_text = self._stream_generate(payload)
         else:
             started_ns = time.monotonic_ns()
-            response = self.session.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=self.timeout
-            )
-            response.raise_for_status()
-            result = response.json()
+            result = self._post("generate", payload).json()
             generated_text = result.get("response", "")
             # Capture provider-reported usage before discarding the raw JSON.
             # No-op unless an arena telemetry sink is installed; never affects
@@ -271,32 +301,8 @@ class OllamaClient:
         Returns:
             Complete generated text
         """
-        full_response = []
-
         try:
-            response = self.session.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                stream=True,
-                timeout=self.timeout
-            )
-            response.raise_for_status()
-
-            for line in response.iter_lines():
-                if line:
-                    chunk_data = json.loads(line)
-                    if "response" in chunk_data:
-                        text = chunk_data["response"]
-                        full_response.append(text)
-                        # Removed print() to avoid double output
-                        # print(text, end="", flush=True)
-
-                    if chunk_data.get("done", False):
-                        break
-
-            # print()  # Newline after streaming - removed
-            return "".join(full_response)
-
+            return "".join(self._iter_stream(payload))
         except requests.RequestException as e:
             logger.error(f"Streaming failed: {e}")
             raise
@@ -325,36 +331,13 @@ class OllamaClient:
 
         prompt = self._preflight_token_check(prompt, system_prompt)
 
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": True,
-            "options": self._build_options(**kwargs),
-        }
-
-        if system_prompt:
-            payload["system"] = system_prompt
+        payload = self._generate_payload(prompt, system_prompt, True, **kwargs)
 
         try:
-            response = self.session.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                stream=True,
-                timeout=self.timeout
-            )
-            response.raise_for_status()
-
-            for line in response.iter_lines():
-                if line:
-                    chunk_data = json.loads(line)
-                    if "response" in chunk_data:
-                        text = chunk_data["response"]
-                        if callback:
-                            callback(text)
-                        yield text
-
-                    if chunk_data.get("done", False):
-                        break
+            for text in self._iter_stream(payload):
+                if callback:
+                    callback(text)
+                yield text
 
         except requests.RequestException as e:
             logger.error(f"Streaming failed: {e}")
@@ -390,13 +373,7 @@ class OllamaClient:
         }
 
         try:
-            response = self.session.post(
-                f"{self.base_url}/api/chat",
-                json=payload,
-                timeout=self.timeout
-            )
-            response.raise_for_status()
-            result = response.json()
+            result = self._post("chat", payload).json()
             return result.get("message", {}).get("content", "")
 
         except requests.RequestException as e:
@@ -416,13 +393,7 @@ class OllamaClient:
         self._ensure_connection()  # raises if Ollama is unreachable
 
         try:
-            response = self.session.post(
-                f"{self.base_url}/api/embeddings",
-                json={"model": self.model, "prompt": text},
-                timeout=30
-            )
-            response.raise_for_status()
-            result = response.json()
+            result = self._post("embeddings", {"model": self.model, "prompt": text}, timeout=30).json()
             return result.get("embedding", [])
 
         except requests.RequestException as e:

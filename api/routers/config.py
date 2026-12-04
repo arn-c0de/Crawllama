@@ -2,7 +2,6 @@
 import asyncio
 import copy
 import json
-import logging
 import os
 from typing import Any
 
@@ -11,11 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from api import app_config
 from api.app_config import config, config_lock
 from api.dependencies import check_rate_limit, verify_csrf_token, verify_role
+from api.errors import http_errors
 from api.models import ConfigUpdateRequest
 from api.validation import filter_sensitive_config
 from core.rbac_manager import Role
-
-logger = logging.getLogger("crawllama")
 
 router = APIRouter()
 
@@ -23,7 +21,7 @@ router = APIRouter()
 @router.get("/config", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
 async def get_config():
     """Get current configuration (sensitive values redacted)."""
-    try:
+    with http_errors("Failed to get config"):
         with config_lock:
             filtered_config = filter_sensitive_config(config)
 
@@ -32,13 +30,6 @@ async def get_config():
             "data": filtered_config,
             "note": "Sensitive values are redacted for security"
         }
-
-    except Exception as e:
-        logger.error(f"Failed to get config: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get config"
-        ) from e
 
 
 def _is_compatible_config_value(current: Any, new: Any) -> bool:
@@ -84,7 +75,7 @@ def _validate_config_update(request: ConfigUpdateRequest) -> None:
 @router.patch("/config", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
 async def update_config(request: ConfigUpdateRequest):
     """Update configuration setting. (Admin only)"""
-    try:
+    with http_errors("Failed to update configuration. Please check your input."):
         _validate_config_update(request)
 
         # Thread-safe config update; the write is atomic (tmp + rename) so a
@@ -111,12 +102,3 @@ async def update_config(request: ConfigUpdateRequest):
             "value": request.value,
             "note": "Restart API for changes to take effect"
         }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to update config: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to update configuration. Please check your input."
-        ) from e

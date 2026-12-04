@@ -8,9 +8,11 @@ import urllib.parse
 
 import requests
 
-from .base import BreachResult, BreachSource, SourceHealth, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceHealth, SourceType
 
 logger = logging.getLogger("crawllama")
+
+_HIBP_API = "https://haveibeenpwned.com/api/v3"
 
 
 class HIBPBreachSource(BreachSource):
@@ -29,68 +31,51 @@ class HIBPBreachSource(BreachSource):
         breaches: list[BreachResult] = []
         api_key = os.getenv("HIBP_API_KEY")
         if api_key:
-            breaches = self._check_hibp_with_key(email, api_key)
+            breaches = self._fetch_breaches(email, api_key)
             self._check_hibp_pastes(email, api_key)
             return breaches
 
         # No key: try direct call (likely 401)
-        return self._try_hibp_api_direct(email)
+        return self._fetch_breaches(email, None)
 
-    def _check_hibp_with_key(self, email: str, api_key: str) -> list[BreachResult]:
+    @staticmethod
+    def _headers(api_key: str | None) -> dict[str, str]:
+        headers = {"user-agent": SOURCE_USER_AGENT, "Accept": "application/json"}
+        if api_key:
+            headers["hibp-api-key"] = api_key
+        return headers
+
+    def _get(self, path: str, email: str, api_key: str | None, timeout: int) -> requests.Response:
+        """GET ``{_HIBP_API}/{path}/{email}`` and honour the HIBP rate limit."""
+        url = f"{_HIBP_API}/{path}/{urllib.parse.quote(email, safe='')}"
+        if path == "breachedaccount":
+            url += "?truncateResponse=false"
+        response = requests.get(url, headers=self._headers(api_key), timeout=timeout)
+        time.sleep(self.rate_limit_delay)
+        return response
+
+    def _fetch_breaches(self, email: str, api_key: str | None) -> list[BreachResult]:
+        # Without an API key HIBP answers 401: that is "not checked", not "clean"
+        label = "HIBP API" if api_key else "HIBP direct call"
         try:
-            encoded_email = urllib.parse.quote(email, safe="")
-            url = f"https://haveibeenpwned.com/api/v3/breachedaccount/{encoded_email}?truncateResponse=false"
-            headers = {
-                "hibp-api-key": api_key,
-                "user-agent": "CrawlLama-OSINT/1.4.8",
-                "Accept": "application/json"
-            }
-            response = requests.get(url, headers=headers, timeout=15)
-            time.sleep(self.rate_limit_delay)
-
+            response = self._get("breachedaccount", email, api_key, timeout=15)
             if self._response_ok(response):
                 return [self._from_hibp_dict(b) for b in response.json()]
             if response.status_code != 404:
                 # SECURITY: never log the response body — it can contain breach
                 # names tied to the queried email (PII). Log the status only.
-                logger.warning(f"HIBP API returned status {response.status_code}")
+                logger.warning(f"{label} returned status {response.status_code}")
         except Exception as exc:
             self._record_failure(exc)
-            logger.error(f"HIBP API check failed: {exc}")
-        return []
-
-    def _try_hibp_api_direct(self, email: str) -> list[BreachResult]:
-        try:
-            encoded_email = urllib.parse.quote(email, safe="")
-            url = f"https://haveibeenpwned.com/api/v3/breachedaccount/{encoded_email}?truncateResponse=false"
-            headers = {
-                "user-agent": "CrawlLama-OSINT/1.4.8",
-                "Accept": "application/json"
-            }
-            response = requests.get(url, headers=headers, timeout=15)
-            time.sleep(self.rate_limit_delay)
-
-            # Without an API key HIBP answers 401: that is "not checked", not "clean"
-            if self._response_ok(response):
-                return [self._from_hibp_dict(b) for b in response.json()]
-            if response.status_code != 404:
-                logger.warning(f"HIBP direct call returned {response.status_code}")
-        except Exception as exc:
-            self._record_failure(exc)
-            logger.debug(f"HIBP direct call failed: {exc}")
+            # The keyless call is expected to fail; only a keyed failure is an error.
+            log = logger.error if api_key else logger.debug
+            log(f"{label} failed: {exc}")
         return []
 
     def _check_hibp_pastes(self, email: str, api_key: str) -> None:
         self.last_paste_count = 0
         try:
-            url = f"https://haveibeenpwned.com/api/v3/pasteaccount/{urllib.parse.quote(email, safe="")}"
-            headers = {
-                "hibp-api-key": api_key,
-                "user-agent": "CrawlLama-OSINT/1.4.8",
-                "Accept": "application/json"
-            }
-            response = requests.get(url, headers=headers, timeout=10)
-            time.sleep(self.rate_limit_delay)
+            response = self._get("pasteaccount", email, api_key, timeout=10)
 
             if response.status_code == 200:
                 pastes = response.json()
@@ -119,7 +104,7 @@ class HIBPBreachSource(BreachSource):
     def _health_check(self) -> SourceHealth:
         start = time.time()
         try:
-            response = requests.head("https://haveibeenpwned.com/api/v3/breaches", timeout=5)
+            response = requests.head(f"{_HIBP_API}/breaches", timeout=5)
             elapsed = int((time.time() - start) * 1000)
             available = response.status_code < 500
             last_error = None if available else f"HTTP {response.status_code}"

@@ -7,7 +7,7 @@ import time
 
 import requests
 
-from .base import BreachResult, BreachSource, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -30,7 +30,7 @@ class SnusbaseBreachSource(BreachSource):
             headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
-                "user-agent": "CrawlLama-OSINT/1.4.8"
+                "user-agent": SOURCE_USER_AGENT
             }
             payload = {"terms": [email], "types": ["email"]}
             response = requests.post(url, headers=headers, json=payload, timeout=15)

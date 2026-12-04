@@ -95,6 +95,33 @@ class LogViewer(ttk.Frame):
         # Initial message
         self._show_empty_message()
 
+    def _begin_entry(self, result: dict[str, Any], status_label: str, status_text: str, status_tag: str):
+        """Unlock the view and write the shared file/status/duration header.
+
+        The first entry replaces the placeholder text; later entries are
+        appended below a separator. Callers must re-disable the widget.
+        """
+        self.text.config(state=tk.NORMAL)
+
+        if self.current_error is None:
+            self.text.delete('1.0', tk.END)
+
+        self.current_error = result
+
+        if self.text.get('1.0', tk.END).strip():
+            self.text.insert(tk.END, "\n" + "=" * 80 + "\n\n")
+
+        filename = result['test_file']['filename']
+        self.text.insert(tk.END, "📁 Test File: ", 'dim')
+        self.text.insert(tk.END, f"{filename}\n", 'file')
+
+        self.text.insert(tk.END, status_label, 'dim')
+        self.text.insert(tk.END, f"{status_text}\n", status_tag)
+
+        duration = result.get('duration', 0)
+        self.text.insert(tk.END, "⏱️  Duration: ", 'dim')
+        self.text.insert(tk.END, f"{duration:.2f}s\n\n", 'line')
+
     def add_skipped(self, result: dict[str, Any]):
         """
         Add skipped test information.
@@ -102,31 +129,7 @@ class LogViewer(ttk.Frame):
         Args:
             result: Test result dictionary with skipped tests
         """
-        self.text.config(state=tk.NORMAL)
-
-        # Clear if this is the first entry
-        if self.current_error is None:
-            self.text.delete('1.0', tk.END)
-
-        self.current_error = result
-
-        # Add separator if not first entry
-        if self.text.get('1.0', tk.END).strip():
-            self.text.insert(tk.END, "\n" + "=" * 80 + "\n\n")
-
-        # Test file name
-        filename = result['test_file']['filename']
-        self.text.insert(tk.END, "📁 Test File: ", 'dim')
-        self.text.insert(tk.END, f"{filename}\n", 'file')
-
-        # Status
-        self.text.insert(tk.END, "⏭️ Status: ", 'dim')
-        self.text.insert(tk.END, "SKIPPED\n", 'skipped')
-
-        # Duration
-        duration = result.get('duration', 0)
-        self.text.insert(tk.END, "⏱️  Duration: ", 'dim')
-        self.text.insert(tk.END, f"{duration:.2f}s\n\n", 'line')
+        self._begin_entry(result, "⏭️ Status: ", "SKIPPED", 'skipped')
 
         # Count
         skipped_count = result.get('skipped', 0)
@@ -167,32 +170,8 @@ class LogViewer(ttk.Frame):
         Args:
             result: Test result dictionary
         """
-        self.text.config(state=tk.NORMAL)
-
-        # Clear if this is the first error
-        if self.current_error is None:
-            self.text.delete('1.0', tk.END)
-
-        self.current_error = result
-
-        # Add separator if not first error
-        if self.text.get('1.0', tk.END).strip():
-            self.text.insert(tk.END, "\n" + "=" * 80 + "\n\n")
-
-        # Test file name
-        filename = result['test_file']['filename']
-        self.text.insert(tk.END, "📁 Test File: ", 'dim')
-        self.text.insert(tk.END, f"{filename}\n", 'file')
-
-        # Status
         status = result.get('status', 'unknown')
-        self.text.insert(tk.END, "❌ Status: ", 'dim')
-        self.text.insert(tk.END, f"{status.upper()}\n", 'error')
-
-        # Duration
-        duration = result.get('duration', 0)
-        self.text.insert(tk.END, "⏱️  Duration: ", 'dim')
-        self.text.insert(tk.END, f"{duration:.2f}s\n\n", 'line')
+        self._begin_entry(result, "❌ Status: ", status.upper(), 'error')
 
         # Failed tests details
         for detail in result.get('details', []):

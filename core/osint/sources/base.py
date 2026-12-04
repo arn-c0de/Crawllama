@@ -8,6 +8,9 @@ from enum import Enum
 
 logger = logging.getLogger("crawllama")
 
+# One User-Agent for every breach-source request, so it cannot drift per source.
+SOURCE_USER_AGENT = "CrawlLama-OSINT/1.4.8"
+
 
 class SourceType(str, Enum):
     API_KEYED = "api_keyed"

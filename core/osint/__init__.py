@@ -39,28 +39,3 @@ __all__ = [
     "CompanyIntelligence",
     "BreachManager"
 ]
-
-# Terms of Use
-OSINT_DISCLAIMER = """
-╔══════════════════════════════════════════════════════════════╗
-║                    OSINT TERMS OF USE                        ║
-╚══════════════════════════════════════════════════════════════╝
-
-By using OSINT features, you agree to:
-
-1. Use OSINT features ONLY for legitimate, legal purposes
-2. Respect privacy laws (GDPR, CCPA, local regulations)
-3. NO harassment, stalking, or intimidation
-4. Comply with rate limits and API terms
-5. All actions are logged for audit purposes
-6. Violations will result in immediate access suspension
-
-OSINT features are provided for:
-✓ Security research and threat intelligence
-✓ Investigative journalism
-✓ Compliance and due diligence
-✓ Academic research
-✓ Legal investigations with proper authorization
-
-Type 'accept' to agree to these terms.
-"""

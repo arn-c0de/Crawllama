@@ -55,6 +55,22 @@ def _validate_memory_value(value: str, label: str, max_len: int, allow_newlines:
 class OperationsMixin:
     """Mixin providing all CRUD operations for memory categories."""
 
+    @staticmethod
+    def _new_entry(value: str, user_id: str, metadata: dict | None, **extra) -> dict:
+        """Build a stored entry for one of the value categories (emails, phones, ...)."""
+        return {
+            'value': value,
+            **extra,
+            'added_at': datetime.now().isoformat(),
+            'user_id': user_id,
+            'metadata': metadata or {},
+        }
+
+    def _store_entry(self, category: str, entry: dict) -> None:
+        """Append *entry* to *category* and persist the store."""
+        self.data[category].append(entry)
+        self._save()
+
     def remember_email(self, email: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
         """
         Remember an email address.
@@ -75,12 +91,7 @@ class OperationsMixin:
         if "@" not in email or "." not in email.split("@")[-1]:
             raise ValueError("Invalid email: not a valid address")
 
-        entry = {
-            'value': email.lower().strip(),
-            'added_at': datetime.now().isoformat(),
-            'user_id': user_id,
-            'metadata': metadata or {}
-        }
+        entry = self._new_entry(email.lower().strip(), user_id, metadata)
 
         # Sanitize email for logging to prevent sensitive data exposure
         sanitized_email = self._sanitize_email_for_logging(email)
@@ -98,20 +109,9 @@ class OperationsMixin:
                 logger.info(f"Email {sanitized_email} already in memory")
             return False
 
-        if not self._check_user_limit('emails', user_id):
-            raise ValueError(
-                f"Per-user quota exceeded for emails. "
-                f"Limit: {self.per_user_limit} entries per user."
-            )
+        self._enforce_quotas('emails', user_id)
 
-        if not self._check_global_limit('emails'):
-            raise ValueError(
-                f"Global quota exceeded for emails. "
-                f"Limit: {self.global_limit} total entries."
-            )
-
-        self.data['emails'].append(entry)
-        self._save()
+        self._store_entry('emails', entry)
         logger.info(f"Remembered email: {sanitized_email} (user: {user_id})")
         return True
 
@@ -137,13 +137,8 @@ class OperationsMixin:
         # Normalize phone for storage and duplicate detection
         normalized_phone = self._normalize_phone(phone)
 
-        entry = {
-            'value': normalized_phone,
-            'original': phone.strip(),  # Keep original format for reference
-            'added_at': datetime.now().isoformat(),
-            'user_id': user_id,
-            'metadata': metadata or {}
-        }
+        # Keep the original format for reference next to the normalized value
+        entry = self._new_entry(normalized_phone, user_id, metadata, original=phone.strip())
 
         # Sanitize phone for logging
         sanitized_phone = self._sanitize_phone_for_logging(phone)
@@ -153,14 +148,9 @@ class OperationsMixin:
             logger.info(f"Phone {sanitized_phone} already in memory")
             return False
 
-        if not self._check_user_limit('phones', user_id):
-            raise ValueError(f"Per-user quota exceeded for phones. Limit: {self.per_user_limit}")
+        self._enforce_quotas('phones', user_id)
 
-        if not self._check_global_limit('phones'):
-            raise ValueError(f"Global quota exceeded for phones. Limit: {self.global_limit}")
-
-        self.data['phones'].append(entry)
-        self._save()
+        self._store_entry('phones', entry)
         logger.info(f"Remembered phone: {sanitized_phone} (user: {user_id})")
         return True
 
@@ -182,26 +172,16 @@ class OperationsMixin:
         ip = _validate_memory_value(ip, "IP", MAX_IP_LEN)
         ipaddress.ip_address(ip)  # raises ValueError on a malformed address
 
-        entry = {
-            'value': ip.strip(),
-            'added_at': datetime.now().isoformat(),
-            'user_id': user_id,
-            'metadata': metadata or {}
-        }
+        entry = self._new_entry(ip.strip(), user_id, metadata)
 
         # Check if already exists
         if any(i['value'] == entry['value'] for i in self.data['ips']):
             logger.info(f"IP {ip} already in memory")
             return False
 
-        if not self._check_user_limit('ips', user_id):
-            raise ValueError(f"Per-user quota exceeded for IPs. Limit: {self.per_user_limit}")
+        self._enforce_quotas('ips', user_id)
 
-        if not self._check_global_limit('ips'):
-            raise ValueError(f"Global quota exceeded for IPs. Limit: {self.global_limit}")
-
-        self.data['ips'].append(entry)
-        self._save()
+        self._store_entry('ips', entry)
         logger.info(f"Remembered IP: {ip} (user: {user_id})")
         return True
 
@@ -222,26 +202,16 @@ class OperationsMixin:
         """
         username = _validate_memory_value(username, "username", MAX_USERNAME_LEN)
 
-        entry = {
-            'value': username.strip(),
-            'added_at': datetime.now().isoformat(),
-            'user_id': user_id,
-            'metadata': metadata or {}
-        }
+        entry = self._new_entry(username.strip(), user_id, metadata)
 
         # Check if already exists
         if any(u['value'] == entry['value'] for u in self.data['usernames']):
             logger.info(f"Username {username} already in memory")
             return False
 
-        if not self._check_user_limit('usernames', user_id):
-            raise ValueError(f"Per-user quota exceeded for usernames. Limit: {self.per_user_limit}")
+        self._enforce_quotas('usernames', user_id)
 
-        if not self._check_global_limit('usernames'):
-            raise ValueError(f"Global quota exceeded for usernames. Limit: {self.global_limit}")
-
-        self.data['usernames'].append(entry)
-        self._save()
+        self._store_entry('usernames', entry)
         logger.info(f"Remembered username: {username} (user: {user_id})")
         return True
 
@@ -264,26 +234,16 @@ class OperationsMixin:
         if "." not in domain or " " in domain:
             raise ValueError("Invalid domain")
 
-        entry = {
-            'value': domain.lower().strip(),
-            'added_at': datetime.now().isoformat(),
-            'user_id': user_id,
-            'metadata': metadata or {}
-        }
+        entry = self._new_entry(domain.lower().strip(), user_id, metadata)
 
         # Check if already exists
         if any(d['value'] == entry['value'] for d in self.data['domains']):
             logger.info("Domain already in memory")  # lgtm[py/clear-text-logging-sensitive-data] - Domain content is not logged to avoid leaking data
             return False
 
-        if not self._check_user_limit('domains', user_id):
-            raise ValueError(f"Per-user quota exceeded for domains. Limit: {self.per_user_limit}")
+        self._enforce_quotas('domains', user_id)
 
-        if not self._check_global_limit('domains'):
-            raise ValueError(f"Global quota exceeded for domains. Limit: {self.global_limit}")
-
-        self.data['domains'].append(entry)
-        self._save()
+        self._store_entry('domains', entry)
         logger.info("Remembered domain (user redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - User identifiers are not logged
         return True
 
@@ -307,11 +267,7 @@ class OperationsMixin:
         if category is not None:
             category = _validate_memory_value(category, "category", MAX_CATEGORY_LEN)
 
-        if not self._check_user_limit('notes', user_id):
-            raise ValueError(f"Per-user quota exceeded for notes. Limit: {self.per_user_limit}")
-
-        if not self._check_global_limit('notes'):
-            raise ValueError(f"Global quota exceeded for notes. Limit: {self.global_limit}")
+        self._enforce_quotas('notes', user_id)
 
         entry = {
             'text': note,
@@ -323,90 +279,76 @@ class OperationsMixin:
         if metadata:
             entry['metadata'] = metadata
 
-        self.data['notes'].append(entry)
-        self._save()
+        self._store_entry('notes', entry)
         # Note bodies may contain PII/sensitive content — log only length, not text.
         logger.info(f"Added note ({len(note)} chars, category: {category}, user: {user_id})")
+        return True
+
+    def _remove_matching(self, category: str, matches) -> bool:
+        """Drop every entry of *category* for which ``matches(entry)`` is true.
+
+        Saves and returns True if anything was removed. Callers log the
+        removal themselves, so each decides how much of the value to show.
+        """
+        entries = self.data[category]
+        kept = [e for e in entries if not matches(e)]
+        if len(kept) == len(entries):
+            return False
+        self.data[category] = kept
+        self._save()
         return True
 
     def forget_email(self, email: str) -> bool:
         """Remove an email from memory."""
         email = email.lower().strip()
-        sanitized_email = self._sanitize_email_for_logging(email)
-        original_count = len(self.data['emails'])
-        self.data['emails'] = [e for e in self.data['emails'] if e['value'] != email]
-
-        if len(self.data['emails']) < original_count:
-            self._save()
-            logger.info(f"Forgot email: {sanitized_email}")
-            return True
-        return False
+        if not self._remove_matching('emails', lambda e: e['value'] == email):
+            return False
+        logger.info(f"Forgot email: {self._sanitize_email_for_logging(email)}")
+        return True
 
     def forget_phone(self, phone: str) -> bool:
         """Remove a phone from memory."""
         phone = phone.strip()
         normalized_phone = self._normalize_phone(phone)
-        sanitized_phone = self._sanitize_phone_for_logging(phone)
-        original_count = len(self.data['phones'])
-        self.data['phones'] = [
-            p for p in self.data['phones']
-            if self._normalize_phone(p['value']) != normalized_phone
-        ]
-
-        if len(self.data['phones']) < original_count:
-            self._save()
-            logger.info(f"Forgot phone: {sanitized_phone}")
-            return True
-        return False
+        if not self._remove_matching(
+            'phones', lambda p: self._normalize_phone(p['value']) == normalized_phone
+        ):
+            return False
+        logger.info(f"Forgot phone: {self._sanitize_phone_for_logging(phone)}")
+        return True
 
     def forget_ip(self, ip: str) -> bool:
         """Remove an IP from memory."""
         ip = ip.strip()
-        original_count = len(self.data['ips'])
-        self.data['ips'] = [i for i in self.data['ips'] if i['value'] != ip]
-
-        if len(self.data['ips']) < original_count:
-            self._save()
-            logger.info(f"Forgot IP: {ip}")
-            return True
-        return False
+        if not self._remove_matching('ips', lambda i: i['value'] == ip):
+            return False
+        logger.info(f"Forgot IP: {ip}")
+        return True
 
     def forget_username(self, username: str) -> bool:
         """Remove a username from memory."""
         username = username.strip()
-        original_count = len(self.data['usernames'])
-        self.data['usernames'] = [u for u in self.data['usernames'] if u['value'] != username]
-
-        if len(self.data['usernames']) < original_count:
-            self._save()
-            logger.info(f"Forgot username: {username}")
-            return True
-        return False
+        if not self._remove_matching('usernames', lambda u: u['value'] == username):
+            return False
+        logger.info(f"Forgot username: {username}")
+        return True
 
     def forget_domain(self, domain: str) -> bool:
         """Remove a domain from memory."""
         domain = domain.lower().strip()
-        original_count = len(self.data['domains'])
-        self.data['domains'] = [d for d in self.data['domains'] if d['value'] != domain]
-
-        if len(self.data['domains']) < original_count:
-            self._save()
-            logger.info("Forgot domain (value redacted)")  # lgtm[py/clear-text-logging-sensitive-data]
-            return True
-        return False
+        if not self._remove_matching('domains', lambda d: d['value'] == domain):
+            return False
+        logger.info("Forgot domain (value redacted)")  # lgtm[py/clear-text-logging-sensitive-data]
+        return True
 
     def forget_note(self, note: str) -> bool:
         """Remove a note from memory by exact text match."""
         note = note.strip()
-        original_count = len(self.data['notes'])
-        self.data['notes'] = [n for n in self.data['notes'] if n['text'] != note]
-
-        if len(self.data['notes']) < original_count:
-            self._save()
-            # Note bodies may contain PII/sensitive content — do not log the text.
-            logger.info("Forgot note (text redacted)")
-            return True
-        return False
+        if not self._remove_matching('notes', lambda n: n['text'] == note):
+            return False
+        # Note bodies may contain PII/sensitive content — do not log the text.
+        logger.info("Forgot note (text redacted)")
+        return True
 
     def clear_all(self) -> bool:
         """Clear all memory data."""

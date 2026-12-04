@@ -79,6 +79,27 @@ def is_safe_url(url: str, allowed_domains: list[str] | None = None) -> bool:
     return is_safe
 
 
+def url_host(url: str) -> str:
+    """Lower-cased host of *url* without port, userinfo or trailing dot ("" if none)."""
+    try:
+        return (urlparse(url).hostname or "").lower().rstrip(".")
+    except (TypeError, ValueError, AttributeError):
+        return ""
+
+
+def host_matches_domain(host: str, domain: str) -> bool:
+    """True if *host* is *domain* or one of its subdomains (label boundary respected).
+
+    ``api.example.com`` matches ``example.com``; ``evil-example.com`` does not.
+    Both sides are compared case-insensitively without a trailing dot.
+    """
+    host = (host or "").lower().rstrip(".")
+    domain = (domain or "").lower().rstrip(".")
+    if not host or not domain:
+        return False
+    return host == domain or host.endswith("." + domain)
+
+
 def _hostname_in_allowlist(hostname: str, allowed_domains: list[str]) -> bool:
     """
     Check if hostname matches any allowed domain, respecting subdomain boundaries.
@@ -89,14 +110,7 @@ def _hostname_in_allowlist(hostname: str, allowed_domains: list[str]) -> bool:
     Blocks:
     - suffix tricks (evil-example.com for example.com)
     """
-    hostname = hostname.lower().rstrip(".")
-    for domain in allowed_domains:
-        dom = domain.lower().rstrip(".")
-        if hostname == dom:
-            return True
-        if hostname.endswith("." + dom):
-            return True
-    return False
+    return any(host_matches_domain(hostname, domain) for domain in allowed_domains)
 
 
 def validate_url_ssrf_safe(
