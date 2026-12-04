@@ -4,6 +4,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from api.models import RoleAssignmentRequest
 from app import API_KEY, _grant_bootstrap_admin_role, app
 from core.api_key_manager import get_api_key_manager
 
@@ -29,11 +30,14 @@ def test_managed_key_lists_and_revokes_its_owners_keys(client):
     admin = _csrf_headers(client, API_KEY)
     issued = client.post("/admin/api-keys/generate", headers=admin, json={"user_id": owner})
     assert issued.status_code == 200
+    assert issued.headers["Cache-Control"] == "no-store"
     managed_key, key_id = issued.json()["api_key"], issued.json()["key_id"]
 
     managed = _csrf_headers(client, managed_key)
 
-    listed = client.get("/admin/api-keys/list", headers=managed).json()
+    response = client.get("/admin/api-keys/list", headers=managed)
+    assert response.headers["Cache-Control"] == "no-store"
+    listed = response.json()
     assert listed["total_keys"] == 1
     assert listed["keys"][0]["key_id"] == key_id
 
@@ -61,3 +65,34 @@ def test_role_assigned_via_key_applies_to_owner(client):
     assert revoked.status_code == 200
     assert client.get("/admin/roles/me", headers={"X-API-Key": managed_key}).json()["role"] == "read_only"
 
+
+
+def test_role_assignment_masks_key():
+    key = "test-role-assignment-key"
+    assignment = RoleAssignmentRequest(api_key_to_manage=key, role="user")
+    assert key not in repr(assignment)
+    assert key not in assignment.model_dump_json()
+
+
+def test_missing_role_does_not_echo_submitted_key(client):
+    key = "test-key-for-role-assignment"
+    response = client.post(
+        "/admin/roles/assign", headers=_csrf_headers(client, API_KEY),
+        json={"api_key_to_manage": key},
+    )
+    assert response.status_code == 422
+    assert key not in response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "role"]
+
+
+def test_rotation_preserves_original_expiry(client):
+    manager = get_api_key_manager()
+    owner = uuid.uuid4().hex
+    original, _ = manager.generate_key(owner, expiry_days=1)
+    response = client.post("/admin/api-keys/rotate", headers=_csrf_headers(client, original))
+    assert response.status_code == 200
+    manager.rotate_key(response.json()["new_api_key"], expiry_days=0)
+    keys = manager.list_keys(owner)
+    assert len(keys) == 3
+    assert keys[0]["expires_at"] is not None
+    assert len({key["expires_at"] for key in keys}) == 1

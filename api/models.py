@@ -6,7 +6,7 @@ query-bearing models share the same ``sanitize_query`` based validation.
 import re
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from api.constants import MAX_QUERY_LENGTH
 from utils.validators import sanitize_query
@@ -98,7 +98,7 @@ class StatsResponse(BaseModel):
 
 class RoleAssignmentRequest(BaseModel):
     """Role assignment request model."""
-    api_key_to_manage: str = Field(..., description="API key (or hash) to assign role to", min_length=8)
+    api_key_to_manage: SecretStr = Field(..., description="API key (or hash) to assign role to", min_length=8)
     role: str = Field(..., description="Role to assign: admin, user, or read_only")
 
     @field_validator('role')
@@ -136,8 +136,16 @@ class MemoryRequest(BaseModel):
 
 class ForgetRequest(BaseModel):
     """Forget operation request model."""
-    category: str | None = Field(None, description="Category to forget (email, phone, etc.) or 'all' for everything")
-    value: str | None = Field(None, description="Specific value to forget")
+    model_config = ConfigDict(extra="forbid")
+    category: str = Field(..., min_length=1, description="Category to forget or 'all' for everything")
+    value: str | None = Field(None, min_length=1, description="Specific value to forget")
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.value is not None and (not self.value.strip() or self.category == "all"):
+            raise ValueError("A specific value requires a single category and a nonblank value")
+        return self
+
 
 
 class OSINTRequest(BaseModel):

@@ -443,6 +443,9 @@ curl -H "X-API-Key: your-key" \
 {
  "available": ["example_plugin"],
  "loaded": ["example_plugin"],
+ "plugins": {
+ "example_plugin": {"name": "ExamplePlugin", "version": "1.0.0", "enabled": true, "tools_count": 1, "commands_count": 1}
+ },
  "count": {
  "available": 1,
  "loaded": 1
@@ -459,6 +462,14 @@ curl -X POST http://localhost:8000/plugins/example_plugin/load \
 #### `POST /plugins/{plugin_name}/unload` - Unload Plugin
 ```bash
 curl -X POST http://localhost:8000/plugins/example_plugin/unload \
+ -H "X-API-Key: your-key"
+```
+
+#### `POST /plugins/{plugin_name}/reload` - Reload Plugin
+Re-reads `config.json` (e.g. the new `sha256` after updating the plugin file) and
+loads the plugin again. Admin role + CSRF token required, like load/unload.
+```bash
+curl -X POST http://localhost:8000/plugins/example_plugin/reload \
  -H "X-API-Key: your-key"
 ```
 

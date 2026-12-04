@@ -1,7 +1,7 @@
 """Cache and session management endpoints."""
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from api import runtime
 from api.dependencies import (
@@ -72,7 +72,8 @@ async def save_session(principal_id: str = Depends(get_principal_id)):
     """Save current session."""
     with http_errors("Failed to save session"):
         if runtime.agent:
-            await _run_agent_session_op("save_session", principal_id)
+            if not await _run_agent_session_op("save_session", principal_id):
+                raise HTTPException(status_code=500, detail="Failed to save session")
             return {
                 "status": "success",
                 "message": "Session saved"
@@ -86,7 +87,8 @@ async def load_session(principal_id: str = Depends(get_principal_id)):
     """Load saved session."""
     with http_errors("Failed to load session"):
         if runtime.agent:
-            await _run_agent_session_op("load_session", principal_id)
+            if not await _run_agent_session_op("load_session", principal_id):
+                raise HTTPException(status_code=409, detail="No readable saved session available")
             return {
                 "status": "success",
                 "message": "Session loaded"

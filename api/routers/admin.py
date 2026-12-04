@@ -40,7 +40,7 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
     """
     with http_errors("Failed to assign role"):
         # Roles belong to the principal the key acts for (owner of managed keys)
-        api_key_hash = principal_for_key(request.api_key_to_manage)
+        api_key_hash = principal_for_key(request.api_key_to_manage.get_secret_value())
         
         # Convert string to Role enum
         role = Role.from_string(request.role)
@@ -147,7 +147,7 @@ async def rbac_stats():
 # ================================
 
 @router.get("/admin/audit/logs", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
-async def query_audit_logs(
+def query_audit_logs(
     event_type: str | None = None,
     user_id: str | None = None,
     status: str | None = None,
@@ -163,7 +163,7 @@ async def query_audit_logs(
     """
     with http_errors("Failed to query audit logs"):
         # Limit max results
-        limit = min(limit, 1000)
+        limit = max(0, min(limit, 1000))
         
         # Search logs
         logs = audit_logger.search_logs(
@@ -187,7 +187,7 @@ async def query_audit_logs(
 
 
 @router.get("/admin/audit/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
-async def audit_stats():
+def audit_stats():
     """Get audit log statistics. (Admin only)"""
     with http_errors("Failed to retrieve audit statistics"):
         stats = audit_logger.get_stats()

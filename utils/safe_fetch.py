@@ -1,12 +1,14 @@
 """Safe fetch wrapper combining all security and reliability features."""
-import logging
 import threading
 import time
+from contextvars import ContextVar
+from io import BytesIO
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import requests
 from requests.adapters import HTTPAdapter
-from tenacity import before_sleep_log, retry, retry_if_exception, stop_after_attempt, wait_exponential
+from requests.utils import select_proxy
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from utils import tor_mode
 from utils.domain_blacklist import is_url_not_blacklisted
@@ -14,14 +16,18 @@ from utils.logger import Logger
 from utils.proxy_validator import ProxyValidator
 from utils.rate_limiter import RequestThrottler
 from utils.validators import (
+    ascii_hostname,
     sanitize_exception_message,
     validate_url_ssrf_safe_pinned,
 )
 
 logger = Logger.get(__name__)
 
-# Headers that must stay on the original HTTP origin.
-_CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "cookie", "x-api-key", "x-csrf-token", "host"}
+# Only ordinary negotiation headers travel to a different origin. Custom
+# headers may contain service-specific tokens under arbitrary names.
+_CROSS_ORIGIN_HEADERS = {"accept", "accept-language", "accept-encoding", "user-agent"}
+_BODY_HEADERS = {"content-length", "content-type", "content-encoding", "transfer-encoding", "expect"}
+_BODY_ARGUMENTS = ("data", "json", "files")
 
 
 def _is_retryable_error(exc: BaseException) -> bool:
@@ -40,6 +46,14 @@ DOWNLOAD_CHUNK_SIZE = 8192
 
 class _ManualRedirectSession(requests.Session):
     """Leave redirect handling and body limits to SafeFetcher."""
+
+    def merge_environment_settings(self, url, proxies, stream, verify, cert):
+        # SafeFetcher already selected the proxy for this hop. Preserve Requests'
+        # other environment settings (including CA bundles) without importing
+        # environment proxies into the caller's mapping.
+        settings = super().merge_environment_settings(url, {}, stream, verify, cert)
+        settings["proxies"] = proxies or {}
+        return settings
 
     def get_redirect_target(self, response: requests.Response) -> str | None:
         # Requests prepares Response.next even with allow_redirects=False.
@@ -62,7 +76,7 @@ class _PinnedIPAdapter(HTTPAdapter):
     """
 
     def __init__(self, hostname: str, pinned_ip: str, **kwargs):
-        self._hostname = hostname
+        self._hostname = ascii_hostname(hostname)
         self._pinned_ip = pinned_ip
         super().__init__(**kwargs)
 
@@ -73,12 +87,25 @@ class _PinnedIPAdapter(HTTPAdapter):
 
     def send(self, request, **kwargs):
         parsed = urlparse(request.url)
-        if (parsed.hostname or "").lower() == self._hostname.lower():
-            ip = f"[{self._pinned_ip}]" if ":" in self._pinned_ip else self._pinned_ip
-            netloc = ip + (f":{parsed.port}" if parsed.port else "")
-            request.url = urlunparse(parsed._replace(netloc=netloc))
-            request.headers["Host"] = parsed.netloc
-        return super().send(request, **kwargs)
+        if parsed.hostname != self._hostname:
+            raise ValueError("Prepared hostname differs from validated hostname")
+        ip = f"[{self._pinned_ip}]" if ":" in self._pinned_ip else self._pinned_ip
+        netloc = ip + (f":{parsed.port}" if parsed.port is not None else "")
+        pinned_request = request.copy()
+        pinned_request.url = urlunparse(parsed._replace(netloc=netloc))
+        pinned_request.headers["Host"] = parsed.netloc.rsplit("@", 1)[-1]
+        response = super().send(pinned_request, **kwargs)
+        response.url = request.url
+        response.request = request
+        return response
+
+
+# Resolver messages for a host that does not exist (Linux/glibc, macOS, Windows)
+_NONEXISTENT_HOST_MARKERS = (
+    "name or service not known", "nodename nor servname", "no address associated",
+    "errno 11001", "[errno -2]", "[errno 8]",
+)
+_TRANSIENT_NETWORK_MARKERS = ("temporary failure", "try again", "errno 11002", "[errno -3]", "unreachable")
 
 
 def _origin(url: str) -> tuple[str, str | None, int]:
@@ -116,6 +143,7 @@ class SafeFetcher:
         self.use_rate_limiting = use_rate_limiting
         self.use_blacklist = use_blacklist
         self.use_robots = use_robots
+        self._request_proxies: ContextVar[dict | None] = ContextVar("request_proxies", default=None)
         self.use_proxy = use_proxy
         self.user_agent = user_agent
         self.circuit_breaker_timeout = circuit_breaker_timeout
@@ -124,8 +152,7 @@ class SafeFetcher:
         # Circuit breaker: track failed domains. The fetcher is shared across
         # worker threads (see AsyncFetcher), so mutations are lock-protected.
         self.failed_domains: dict[str, float] = {}  # domain -> timestamp of last failure
-        self.permanent_failures: set[str] = set()  # domains that consistently fail
-        self._failure_counts: dict[str, int] = {}  # domain -> consecutive failures
+        self.permanent_failures: set[str] = set()  # confirmed nonexistent hosts
         self._failure_lock = threading.Lock()
 
         # Per-instance throttler (rate limiting + robots)
@@ -151,7 +178,7 @@ class SafeFetcher:
             user_agent=self.user_agent,
             allowed_domains=self.allowed_domains,
         )
-        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True)
+        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True, proxies=self._request_proxies.get())
 
     def _get_domain(self, url: str) -> str:
         """Extract domain from URL."""
@@ -168,7 +195,7 @@ class SafeFetcher:
             if last_failure is None:
                 return False
 
-            remaining = self.circuit_breaker_timeout - (time.time() - last_failure)
+            remaining = self.circuit_breaker_timeout - (time.monotonic() - last_failure)
             if remaining > 0:
                 logger.debug(f"Domain blocked for another {remaining:.0f}s")  # lgtm[py/clear-text-logging-sensitive-data] - Domain omitted from logs
                 return True
@@ -185,26 +212,9 @@ class SafeFetcher:
                 logger.warning("Domain marked as permanently failed")  # lgtm[py/clear-text-logging-sensitive-data] - Domain omitted from logs
                 return
 
-            current_time = time.time()
-            # Consecutive failures (reset on success); the 3rd becomes permanent
-            self._failure_counts[domain] = self._failure_counts.get(domain, 0) + 1
-            if self._failure_counts[domain] >= 3:
-                self.permanent_failures.add(domain)
-                logger.warning("Domain failed repeatedly - marked as permanent failure")  # lgtm[py/clear-text-logging-sensitive-data] - Domain omitted from logs
-                return
-
-            self.failed_domains[domain] = current_time
+            self.failed_domains[domain] = time.monotonic()
             logger.debug("Domain marked as temporarily failed")  # lgtm[py/clear-text-logging-sensitive-data] - Domain omitted from logs
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        retry=retry_if_exception(_is_retryable_error),
-        before_sleep=before_sleep_log(logger, logging.WARNING),
-        # Re-raise the original exception so fetch()'s typed handlers (and the
-        # circuit breaker) see it instead of a generic tenacity RetryError.
-        reraise=True
-    )
     def _request_with_retry(
         self,
         method: str,
@@ -233,21 +243,46 @@ class SafeFetcher:
         Raises:
             requests.RequestException: If request fails
         """
+        # A timeout can occur after the server has committed an operation.
+        # Also avoid replaying a consumed upload or generator on a read request.
+        if method.upper() not in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"} or any(
+            kwargs.get(argument) is not None for argument in _BODY_ARGUMENTS
+        ):
+            return self._request_once(method, url, timeout, headers, pinned_ip, allow_client_errors, **kwargs)
+
+        attempts = Retrying(
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=1, min=2, max=10),
+            retry=retry_if_exception(_is_retryable_error),
+            before_sleep=lambda state: logger.warning("Retrying HTTP request after attempt %d", state.attempt_number),
+            reraise=True,
+        )
+        return attempts(self._request_once, method, url, timeout, headers, pinned_ip, allow_client_errors, **kwargs)
+
+    def _request_once(
+        self, method: str, url: str, timeout: int, headers: dict[str, str],
+        pinned_ip: str | None, allow_client_errors: bool, **kwargs,
+    ) -> requests.Response:
         session = _ManualRedirectSession()
         # Pin the connection to the validated IP, but only for direct (non-proxy)
         # requests — when a proxy/Tor is used the proxy performs resolution and
         # local IP pinning neither applies nor is desirable.
-        if pinned_ip and not kwargs.get("proxies"):
+        if pinned_ip and not select_proxy(url, kwargs.get("proxies") or {}):
             hostname = urlparse(url).hostname or ""
             adapter = _PinnedIPAdapter(hostname, pinned_ip)
             session.mount("https://", adapter)
             session.mount("http://", adapter)
+        response = None
         try:
             response = session.request(method, url, timeout=timeout, headers=headers, **kwargs)
             if not (allow_client_errors and 400 <= response.status_code < 500):
                 response.raise_for_status()
         except BaseException:
-            session.close()
+            try:
+                if response is not None:
+                    response.close()
+            finally:
+                session.close()
             raise
         # Session is closed alongside the response (see _close_response_quietly).
         response._transport_session = session
@@ -352,33 +387,45 @@ class SafeFetcher:
                 logger.warning("Redirect without Location header")  # lgtm[py/clear-text-logging-sensitive-data] - Redirect target omitted to avoid logging URL
                 return response  # Return as-is
 
+            if redirect_count == max_redirects:
+                # This hop will not be followed: do not resolve or vet its target.
+                self._close_response_quietly(response)
+                break
+
             logger.info(f"Following redirect {redirect_count + 1}")  # lgtm[py/clear-text-logging-sensitive-data] - Redirect details omitted to avoid logging URLs
 
             # Release this hop's connection/session before the next request
             self._close_response_quietly(response)
 
-            # SECURITY: Validate redirect target against SSRF and pin its IP
-            current_pinned_ip = self._assert_redirect_safe(redirect_url)
+            # Discard every body source when switching to a retrieval request.
+            # In particular, requests builds multipart bodies from files alone.
+            if (
+                (response.status_code == 303 and method.upper() not in {"HEAD", "GET"})
+                or (response.status_code in (301, 302) and method.upper() == "POST")
+            ):
+                method = "GET"
+                for argument in _BODY_ARGUMENTS:
+                    kwargs.pop(argument, None)
+                headers = {k: v for k, v in headers.items() if k.lower() not in _BODY_HEADERS}
 
             if _origin(redirect_url) != _origin(current_url):
-                headers = {k: v for k, v in headers.items() if k.lower() not in _CREDENTIAL_HEADERS}
+                if any(kwargs.get(argument) is not None for argument in _BODY_ARGUMENTS):
+                    raise ValueError("Refusing to forward a request body to a different origin")
+                headers = {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_HEADERS}
                 kwargs.pop("auth", None)
                 kwargs.pop("cert", None)
                 kwargs.pop("cookies", None)
 
+            current_pinned_ip = self._assert_redirect_safe(redirect_url)
+
             # The redirect's Location controls the query string of the next hop.
             kwargs.pop("params", None)
+            # NO_PROXY and the proxy decision apply to each hop's own host.
+            self._apply_proxy(redirect_url, kwargs)
 
             # Update for next iteration
             current_url = redirect_url
             redirect_count += 1
-
-            # For 303, change method to GET
-            if response.status_code == 303 and method != 'GET':
-                method = 'GET'
-                # Remove body for GET requests
-                kwargs.pop('data', None)
-                kwargs.pop('json', None)
 
         # Too many redirects
         logger.warning(f"Exceeded max redirects ({max_redirects})")  # lgtm[py/clear-text-logging-sensitive-data] - Initial URL omitted to avoid logging URLs
@@ -432,15 +479,21 @@ class SafeFetcher:
         # Tor mode takes precedence over any user-configured proxy: every
         # request must go through Tor, regardless of when this fetcher
         # instance was created.
+        self._apply_proxy(url, kwargs)
+        return headers
+
+    def _apply_proxy(self, url: str, kwargs: dict) -> None:
+        """Set (or clear) ``kwargs["proxies"]`` for *url*: Tor, configured proxy or direct."""
+        kwargs.pop("proxies", None)
         tor_proxies = tor_mode.requests_proxies()
         if tor_proxies:
             kwargs["proxies"] = tor_proxies
             logger.debug("Routing request through Tor")
+        elif (explicit := self._request_proxies.get()) is not None:
+            kwargs["proxies"] = explicit
         elif self.proxies and self.proxy_validator.should_use_proxy(url):
             kwargs["proxies"] = self.proxies
             logger.debug("Using proxy for URL")  # lgtm[py/clear-text-logging-sensitive-data] - URL content not logged
-
-        return headers
 
     def _send_request(
         self,
@@ -519,52 +572,35 @@ class SafeFetcher:
             ValueError: If the download exceeds the size limit
         """
         max_size_bytes = max_size_mb * 1024 * 1024
-        downloaded_bytes = 0
-        content_chunks = []
-
-        try:
+        # A single buffer also bounds allocation overhead for tiny HTTP chunks.
+        # Publish only after iter_content finishes, including transport decoding.
+        with BytesIO() as content:
             for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
-                if not chunk:  # filter out keep-alive new chunks
-                    continue
-
-                downloaded_bytes += len(chunk)
-
-                # Check if we've exceeded the limit
-                if downloaded_bytes > max_size_bytes:
-                    downloaded_mb = downloaded_bytes / (1024 * 1024)
-                    logger.error(  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging URLs
-                        f"Response exceeded size limit during download: {downloaded_mb:.2f}MB > {max_size_mb}MB"
-                    )
-                    raise ValueError(
-                        f"Response exceeded {max_size_mb}MB during download. "
-                        f"Downloaded {downloaded_mb:.2f}MB before stopping. "
-                        f"This prevents memory exhaustion attacks."
-                    )
-
-                content_chunks.append(chunk)
-
-        except requests.exceptions.ChunkedEncodingError as e:
-            logger.warning(f"Chunked encoding error (continuing with partial content): {e}")
-            # Continue with partial content - common with interrupted streams
-
-        # Reconstruct response content
-        response._content = b''.join(content_chunks)
-        return downloaded_bytes / (1024 * 1024)
+                if content.tell() + len(chunk) > max_size_bytes:
+                    raise ValueError(f"Response exceeded {max_size_mb}MB during download.")
+                content.write(chunk)
+            response._content = content.getvalue()
+        return len(response._content) / (1024 * 1024)
 
     def _clear_failure_state(self, domain: str) -> None:
         """Remove domain from failure tracking after a successful fetch."""
         with self._failure_lock:
-            had_failures = self._failure_counts.pop(domain, None) is not None
-            if self.failed_domains.pop(domain, None) is None and not had_failures:
+            if self.failed_domains.pop(domain, None) is None:
                 return
         logger.debug("Domain recovered from failure state")
 
     def _handle_connection_error(self, domain: str, error: Exception) -> None:
         """Record a connection failure, permanent for DNS/routing issues."""
         logger.error("✗ Connection error fetching URL")
-        # Connection errors might be permanent (DNS, routing issues)
+        # Only a definite "this name does not exist" is permanent. Transient
+        # resolver/network failures ("Temporary failure in name resolution",
+        # "Network is unreachable" while offline) also mention resolve/
+        # unreachable and used to block every domain tried until a restart;
+        # they go through the normal temporary breaker.
         error_msg = str(error).lower()
-        is_permanent = "resolve" in error_msg or "unreachable" in error_msg
+        is_permanent = any(marker in error_msg for marker in _NONEXISTENT_HOST_MARKERS) and not any(
+            marker in error_msg for marker in _TRANSIENT_NETWORK_MARKERS
+        )
         self._record_failure(domain, is_permanent=is_permanent)
 
     def _handle_http_error(self, domain: str, error: requests.HTTPError) -> None:
@@ -621,6 +657,17 @@ class SafeFetcher:
         Raises:
             ValueError: If URL is blocked by security checks or response too large
         """
+        # The robots callback and every redirect share this call's override.
+        token = self._request_proxies.set(kwargs.pop("proxies", None))
+        try:
+            return self._fetch(url, method, timeout, max_size_mb, allow_redirects, max_redirects, **kwargs)
+        finally:
+            self._request_proxies.reset(token)
+
+    def _fetch(
+        self, url: str, method: str, timeout: int, max_size_mb: int,
+        allow_redirects: bool, max_redirects: int, **kwargs,
+    ) -> requests.Response | None:
         domain, pinned_ip = self._enforce_pre_fetch_policies(url)
 
         # Apply rate limiting
@@ -680,8 +727,7 @@ class SafeFetcher:
             return None
 
         except requests.RequestException as e:
-            sanitized_error = sanitize_exception_message(str(e))
-            logger.error(f"✗ Failed to fetch URL: {sanitized_error}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging URLs
+            logger.error("Failed to fetch URL (%s)", type(e).__name__)
             self._record_failure(domain, is_permanent=False)
             return None
         except Exception as e:

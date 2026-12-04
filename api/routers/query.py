@@ -3,12 +3,11 @@ import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 
 from api import runtime
-from api.app_config import config
 from api.dependencies import check_rate_limit, get_principal_id
-from api.errors import http_errors
+from api.errors import http_errors, require_available
 from api.models import (
     AdaptiveQueryRequest,
     AdaptiveQueryResponse,
@@ -16,38 +15,21 @@ from api.models import (
     QueryResponse,
 )
 from core.agent.constants import QUICK_RESULT_REFERENCE_PATTERN
-from core.langgraph_agent import (
-    DEFAULT_CONFIDENCE_THRESHOLD,
-    DEFAULT_MAX_HOPS,
-    MultiHopReasoningAgent,
-)
 
 logger = logging.getLogger("crawllama")
 
 router = APIRouter()
 
 
-async def _run_multihop_query(request: QueryRequest, start_time: float) -> QueryResponse:
-    """Answer a query with the multi-hop reasoning agent."""
-    if not runtime.multihop_agent:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Multi-hop agent not available"
-        )
+async def _run_multihop_query(request: QueryRequest, start_time: float, principal_id: str) -> QueryResponse:
+    """Run the shared reasoning graph with the caller's memory and hop limit."""
+    agent = require_available(runtime.multihop_agent, "Multi-hop agent not available")
 
-    # Use custom max_hops if provided (pydantic guarantees 1 <= max_hops <= 5)
-    if request.max_hops and request.max_hops != DEFAULT_MAX_HOPS:
-        reasoning_agent = MultiHopReasoningAgent(
-            config=config,
-            max_hops=request.max_hops,
-            confidence_threshold=DEFAULT_CONFIDENCE_THRESHOLD
-        )
-    else:
-        reasoning_agent = runtime.multihop_agent
+    def query():
+        with runtime.principal_memory(principal_id):
+            return agent.query(request.query, max_hops=request.max_hops)
 
-    # Offload the blocking (sync HTTP + LLM) work to a worker thread
-    # so it does not stall the event loop and kill concurrency.
-    result = await asyncio.to_thread(reasoning_agent.query, request.query)
+    result = await asyncio.to_thread(query)
 
     return QueryResponse(
         answer=result["answer"],
@@ -62,14 +44,10 @@ async def _run_multihop_query(request: QueryRequest, start_time: float) -> Query
 
 async def _run_standard_query(request: QueryRequest, start_time: float, principal_id: str) -> QueryResponse:
     """Answer a query with the standard search agent."""
-    if not runtime.agent:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Agent not available"
-        )
+    agent = require_available(runtime.agent, "Agent not available")
 
     answer = await asyncio.to_thread(
-        runtime.run_with_agent_lock, runtime.agent.query, request.query,
+        runtime.run_with_agent_lock, agent.query, request.query,
         use_tools=request.use_tools, principal_id=principal_id,
     )
 
@@ -94,7 +72,7 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
     start_time = time.time()
 
     with http_errors("Query processing failed. Please check your input and try again."):
-        logger.info("Processing query: '%s' (multihop=%s)", request.query, request.use_multihop)  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.info("Processing query (multihop=%s)", request.use_multihop)
 
         # BUGFIX: Check if query is a result reference or uses < prefix
         # These should ALWAYS use SearchAgent, never MultiHopReasoningAgent
@@ -109,7 +87,7 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
             logger.info(f"Forcing SearchAgent (context_mode={is_context_mode}, result_ref={is_result_ref})")
 
         if use_multihop:
-            return await _run_multihop_query(request, start_time)
+            return await _run_multihop_query(request, start_time, principal_id)
         return await _run_standard_query(request, start_time, principal_id)
 
 
@@ -138,23 +116,21 @@ async def adaptive_query_endpoint(
     """
     with http_errors("Adaptive query processing failed"):
         logger.info(
-            "Processing adaptive query: '%s' (force_complexity=%s, enable_escalation=%s)",
-            request.query,
+            "Processing adaptive query (force_complexity=%s, enable_escalation=%s)",
             request.force_complexity,
             request.enable_escalation
-        )  # lgtm[py/log-injection] - parameterized logging; false positive
+        )
 
-        if not runtime.adaptive_query_processor:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Adaptive Hopping System not available. Please check system configuration."
-            )
+        processor = require_available(
+            runtime.adaptive_query_processor,
+            "Adaptive Hopping System not available. Please check system configuration.",
+        )
 
         # Process query with adaptive system (offloaded; it performs blocking
         # sync HTTP + LLM work that must not stall the event loop).
         result = await asyncio.to_thread(
             runtime.run_with_agent_lock,
-            runtime.adaptive_query_processor.process_query,
+            processor.process_query,
             query=request.query,
             force_complexity=request.force_complexity,
             enable_escalation=request.enable_escalation,

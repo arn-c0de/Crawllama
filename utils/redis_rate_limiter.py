@@ -259,7 +259,9 @@ class RedisRateLimiter:
         if limit <= 0:
             return 0.0, 0.0
 
-        elapsed = current_time - last_update
+        # Clamped: with several API servers a clock behind the one that wrote
+        # last_update gave a negative elapsed time, which REMOVED tokens.
+        elapsed = max(0.0, current_time - last_update)
         refill_rate = limit / window  # tokens per second
         # Add tokens (up to limit)
         return min(limit, tokens + elapsed * refill_rate), refill_rate

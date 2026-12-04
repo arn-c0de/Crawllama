@@ -105,7 +105,10 @@ def test_failed_file_update_preserves_existing_key_records(backend, monkeypatch)
 
 def test_concurrent_use_cannot_undo_redis_key_revocation(backend, monkeypatch):
     clients, path = backend
-    clients["redis"] = fakeredis.FakeStrictRedis(decode_responses=True)
+    # Redis may resolve the fake connection's host during the timed handshake.
+    clients["redis"] = fakeredis.FakeStrictRedis(
+        server=fakeredis.FakeServer(), host="127.0.0.1", decode_responses=True
+    )
     manager = APIKeyManager(storage_file=path)
     plaintext, key_id = manager.generate_key("owner")
     read_key = Event()
@@ -129,3 +132,57 @@ def test_concurrent_use_cannot_undo_redis_key_revocation(backend, monkeypatch):
 
     assert manager.validate_key(plaintext) == (False, None)
     assert manager.list_keys("owner")[0]["is_active"] is False
+
+
+@pytest.fixture(params=["file", "redis"])
+def manager_pair(request, backend):
+    clients, path = backend
+    if request.param == "redis":
+        clients["redis"] = fakeredis.FakeStrictRedis(decode_responses=True)
+    return tuple(APIKeyManager(storage_file=path, max_keys_per_user=1) for _ in range(2))
+
+
+def test_concurrent_issue_respects_owner_limit(manager_pair, monkeypatch):
+    first, second = manager_pair
+    store = first._store_key
+
+    def issue_competing_key(key, source_hash):
+        second.generate_key(key.user_id)
+        store(key, source_hash)
+
+    monkeypatch.setattr(first, "_store_key", issue_competing_key)
+    with pytest.raises(ValueError, match="maximum"):
+        first.generate_key("owner")
+    assert len(first.list_keys("owner", active_only=True)) == 1
+
+
+def test_revoke_before_rotation_commit_prevents_new_key(manager_pair, monkeypatch):
+    first, second = manager_pair
+    plaintext, key_id = first.generate_key("owner")
+    store = first._store_key
+
+    def revoke_then_store(key, source_hash):
+        assert second.revoke_key(key_id)
+        store(key, source_hash)
+
+    monkeypatch.setattr(first, "_store_key", revoke_then_store)
+    with pytest.raises(ValueError, match="Invalid or expired"):
+        first.rotate_key(plaintext)
+    assert first.list_keys("owner", active_only=True) == []
+
+
+def test_rotation_lists_public_ids_for_current_and_legacy_records(backend):
+    _, path = backend
+    manager = APIKeyManager(storage_file=path)
+    original, source_id = manager.generate_key("owner")
+    rotated, _ = manager.rotate_key(original)
+    manager.revoke_key(source_id)
+    source_hash = manager._hash_key(original)
+    records = json.loads(path.read_text())
+    metadata = records[manager._hash_key(rotated)]["metadata"]
+    assert metadata["rotated_from"] == source_id
+    metadata["rotated_from"] = source_hash
+    path.write_text(json.dumps(records))
+    listing = manager.list_keys("owner", active_only=True)
+    assert listing[0]["metadata"]["rotated_from"] == source_id
+    assert source_hash not in json.dumps(listing)

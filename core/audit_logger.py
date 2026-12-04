@@ -26,31 +26,18 @@ Example Usage:
 import json
 import logging
 import re
+from collections.abc import Iterator
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 from utils.datetime_utils import ensure_aware, utcnow
-from utils.logger import Logger
+from utils.logger import Logger, SecureRotatingFileHandler
+from utils.sanitize import redact_urls_in_text
+from utils.singleton import lazy_singleton
 
-
-class _SecureRotatingFileHandler(RotatingFileHandler):
-    """RotatingFileHandler that keeps every (re)opened log file owner-only (0o600).
-
-    Audit logs may contain PII (IPs, user ids). The base handler applies only the
-    process umask to the fresh base file it opens after a rollover, which typically
-    yields 0o644 — re-exposing the log. Overriding ``_open`` re-tightens it on the
-    initial open and on every rollover.
-    """
-
-    def _open(self):
-        stream = super()._open()
-        try:
-            Path(self.baseFilename).chmod(0o600)
-        except OSError:  # unsupported filesystem / Windows
-            pass
-        return stream
+# Kept under the old private name for existing imports.
+_SecureRotatingFileHandler = SecureRotatingFileHandler
 
 logger = Logger.get(__name__)
 
@@ -66,7 +53,8 @@ _SENSITIVE_KEY_RE = re.compile(
 # Inline `key=value` / `key: value` secrets embedded in free-text (e.g. error strings).
 _INLINE_SECRET_RE = re.compile(
     r"(?i)\b(pass(?:word|wd|phrase)?|secret|token|api[_-]?key|apikey|"
-    r"authorization|credential|private[_-]?key)\b\s*[=:]\s*\S+"
+    r"authorization|credential|private[_-]?key)\b[^\S\r\n]*[=:][^\S\r\n]*"
+    r"(?:(?:Bearer|Basic)[ \t]+)?(?:\"[^\"\r\n]*(?:\"|$)|'[^'\r\n]*(?:'|$)|\S+)"
 )
 
 
@@ -86,7 +74,7 @@ def _redact_sensitive(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_redact_sensitive(v) for v in value]
     if isinstance(value, str):
-        return _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", value)
+        return _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", redact_urls_in_text(value))
     return value
 
 
@@ -199,7 +187,7 @@ class AuditLogger:
         self._restrict_permissions(self.log_path, 0o600)
         
         # Create logger
-        self.logger = logging.getLogger("audit")
+        self.logger = logging.Logger("audit")
         self.logger.setLevel(logging.INFO)
         self.logger.addHandler(self.handler)
         self.logger.propagate = False  # Don't propagate to root logger
@@ -305,6 +293,11 @@ class AuditLogger:
         ip_address: str | None = None
     ):
         """Log configuration change."""
+        def display_value(value: Any) -> str:
+            if _SENSITIVE_KEY_RE.search(config_key):
+                return _REDACTED
+            return str(_redact_sensitive(value))[:100]
+
         self.log_event(
             event_type="configuration",
             action="config_update",
@@ -313,8 +306,8 @@ class AuditLogger:
             ip_address=ip_address,
             metadata={
                 "config_key": config_key,
-                "old_value": str(old_value)[:100],  # Truncate for safety
-                "new_value": str(new_value)[:100]
+                "old_value": display_value(old_value),
+                "new_value": display_value(new_value)
             }
         )
     
@@ -386,27 +379,50 @@ class AuditLogger:
         """
         results: list[dict[str, Any]] = []
 
-        try:
-            # Newest first: current file (read bottom-up), then .1, .2, ...
-            for log_file in self._log_files_newest_first():
-                with open(log_file, encoding='utf-8') as f:
-                    lines = f.readlines()
-                for line in reversed(lines):
+        if limit <= 0:
+            return results
+
+        for log_file in self._log_files_newest_first():
+            try:
+                for line in self._lines_newest_first(log_file):
                     try:
-                        event = json.loads(line.strip())
+                        event = json.loads(line.decode("utf-8"))
+                        if not isinstance(event, dict):
+                            continue
                         if not self._event_matches(event, event_type, user_id, status, start_time, end_time):
                             continue
-                    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-                        continue  # malformed line or timestamp
+                    except (ValueError, TypeError, RecursionError):
+                        continue
 
                     results.append(event)
                     if len(results) >= limit:
                         return results
-
-        except Exception as e:
-            logger.error(f"Failed to search audit logs: {e}")
+            except FileNotFoundError:
+                continue  # The file may have rotated since listing it.
+            except OSError as error:
+                logger.error("Failed to read audit log (%s)", type(error).__name__)
 
         return results
+
+    @staticmethod
+    def _lines_newest_first(path: Path) -> Iterator[bytes]:
+        """Read backwards in blocks so a small query can stop near EOF."""
+        with path.open("rb") as stream:
+            position = stream.seek(0, 2)
+            tail = []
+            while position:
+                size = min(position, 65536)
+                position -= size
+                stream.seek(position)
+                parts = stream.read(size).split(b"\n")
+                if len(parts) > 1:
+                    tail.append(parts.pop())
+                    yield b"".join(reversed(tail))
+                    tail.clear()
+                    yield from reversed(parts[1:])
+                tail.append(parts[0])
+            if tail:
+                yield b"".join(reversed(tail))
 
     def _log_files_newest_first(self) -> list[Path]:
         """Return the current log file followed by existing rotated files."""
@@ -459,15 +475,19 @@ class AuditLogger:
                 stats["file_size_bytes"] = self.log_path.stat().st_size
                 
                 # Count events by type
-                with open(self.log_path, encoding='utf-8') as f:
+                with self.log_path.open("rb") as f:
                     for line in f:
                         try:
-                            event = json.loads(line.strip())
-                            stats["total_events"] += 1
+                            event = json.loads(line.decode("utf-8"))
+                            if not isinstance(event, dict):
+                                continue
                             
                             event_type = event.get("event_type", "unknown")
+                            if not isinstance(event_type, str):
+                                continue
+                            stats["total_events"] += 1
                             stats["event_types"][event_type] = stats["event_types"].get(event_type, 0) + 1
-                        except json.JSONDecodeError:
+                        except (ValueError, RecursionError):
                             continue
         
         except Exception as e:
@@ -476,16 +496,10 @@ class AuditLogger:
         return stats
 
 
-# Global audit logger instance
-_audit_logger: AuditLogger | None = None
-
-
+@lazy_singleton
 def get_audit_logger() -> AuditLogger:
     """Get the global audit logger instance.
     
     Initializes on first call with default configuration.
     """
-    global _audit_logger
-    if _audit_logger is None:
-        _audit_logger = AuditLogger()
-    return _audit_logger
+    return AuditLogger()

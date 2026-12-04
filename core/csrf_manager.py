@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 from utils.logger import Logger
 from utils.redis_utils import SecurityStoreUnavailable, connect_redis
+from utils.singleton import lazy_singleton
 
 logger = Logger.get(__name__)
 
@@ -138,19 +139,13 @@ class CSRFManager:
         return stats
 
 
-# Global CSRF manager instance
-_csrf_manager: CSRFManager | None = None
-
-
+@lazy_singleton
 def get_csrf_manager() -> CSRFManager:
     """Get the global CSRF manager instance.
     
     Initializes on first call with default configuration.
     """
-    global _csrf_manager
-    if _csrf_manager is None:
-        _csrf_manager = CSRFManager()
-    return _csrf_manager
+    return CSRFManager()
 
 
 def _http_origin(url: str, *, origin_only: bool) -> tuple[str, str, int] | None:

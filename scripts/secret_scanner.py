@@ -34,7 +34,11 @@ DETECTION_PATTERNS = [
 SCAN_EXTENSIONS = {'.py', '.txt', '.md', '.json', '.yaml', '.yml', '.env', '.config', '.ini', '.sh', '.bat'}
 
 # Folders to exclude
-EXCLUDE_DIRS = {'venv', '__pycache__', '.git', 'node_modules', '.pytest_cache'}
+# Do not scan installed third-party sources.  Besides producing thousands of
+# false positives from parameter names and examples, those files are outside
+# the application's source-control boundary and can make a real finding hard
+# to notice.  Support both common virtual-environment names.
+EXCLUDE_DIRS = {'.venv', 'venv', '__pycache__', '.git', 'node_modules', '.pytest_cache'}
 
 # Example values to ignore (placeholders)
 IGNORE_VALUES = {

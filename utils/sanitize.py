@@ -1,7 +1,7 @@
 """Input, LLM-output and log sanitization helpers."""
 import logging
 import re
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 logger = logging.getLogger("crawllama")
 
@@ -12,7 +12,7 @@ DANGEROUS_PATTERNS = [
     r"__import__",
     r"<script[^>]*>",
     r"javascript:",
-    r"on\w+\s*=",  # Event handlers like onclick=
+    r"\bon\w+\s*=",  # Event handlers like onclick=
 ]
 
 
@@ -94,13 +94,18 @@ def sanitize_query(query: str) -> str:
     # Check for suspicious patterns
     suspicious = [
         r"<script",
-        r"</?[\w:-]+\b[^>]*>",
         r"javascript:",
-        r"on\w+\s*=",
+        r"\bon\w+\s*=",
         r"eval\(",
         r"exec\(",
         r"__import__"
     ]
+
+    # Only a tag opening before the last closing bracket can form markup.
+    # Bound the scan once instead of searching for ">" from each opening.
+    last_close = sanitized.rfind(">")
+    if last_close >= 0 and re.search(r"</?[a-z][\w:-]*\b", sanitized[:last_close], re.IGNORECASE):
+        raise ValueError("Query contains forbidden markup")
 
     for pattern in suspicious:
         if re.search(pattern, sanitized, re.IGNORECASE):
@@ -122,8 +127,9 @@ def sanitize_filename(filename: str) -> str:
     """
     # Remove path separators and special characters
     sanitized = re.sub(r'[^\w\s.-]', '', filename)
-    sanitized = sanitized.replace("..", "")
-    sanitized = sanitized.strip()
+    while ".." in sanitized:  # "..." left ".", a directory
+        sanitized = sanitized.replace("..", "")
+    sanitized = sanitized.strip().lstrip(".")
 
     if not sanitized:
         sanitized = "unnamed_file"
@@ -131,72 +137,36 @@ def sanitize_filename(filename: str) -> str:
     return sanitized
 
 
+_SECRET_QUERY_PARTS = (
+    "key", "token", "secret", "password", "pwd", "pass", "auth", "credential",
+    "private", "session", "sid", "jwt", "signature",
+)
+
+
 def sanitize_url_for_logging(url: str) -> str:
-    """
-    Sanitize URL for safe logging by removing sensitive query parameters.
-
-    This prevents logging of API keys, tokens, and other secrets that might
-    be present in URL query parameters.
-
-    Args:
-        url: Original URL that may contain sensitive data
-
-    Returns:
-        Sanitized URL safe for logging
-
-    Examples:
-        >>> sanitize_url_for_logging("https://api.example.com?key=secret123")
-        'https://api.example.com?key=***REDACTED***'
-        >>> sanitize_url_for_logging("https://example.com/path")
-        'https://example.com/path'
-    """
+    """Mask URL credentials while preserving the spelling and order of ordinary query fields."""
     try:
-        parsed = urlparse(url)
+        parts = urlsplit(url)
+        netloc = parts.netloc
+        if "@" in netloc:
+            # Keep the host verbatim, including IPv6 brackets and the port.
+            netloc = "***@" + netloc.rsplit("@", 1)[1]
 
-        # If no query string, return as-is
-        if not parsed.query:
+        fields = parts.query.split("&")
+        for index, field in enumerate(fields):
+            name, separator, _ = field.partition("=")
+            decoded_name = unquote_plus(name).lower()
+            if separator and any(part in decoded_name for part in _SECRET_QUERY_PARTS):
+                fields[index] = name + "=***REDACTED***"
+
+        query = "&".join(fields)
+        if netloc == parts.netloc and query == parts.query and not parts.fragment:
             return url
-
-        # Parse query parameters
-        params = parse_qs(parsed.query, keep_blank_values=True)
-
-        # Sensitive parameter patterns (case-insensitive)
-        sensitive_patterns = [
-            'key', 'apikey', 'api_key', 'token', 'access_token',
-            'secret', 'password', 'pwd', 'pass', 'auth', 'authorization',
-            'credential', 'private', 'session', 'sid', 'jwt'
-        ]
-
-        # Redact sensitive parameters
-        sanitized_params = {}
-        for key, values in params.items():
-            # Check if parameter name matches sensitive pattern
-            is_sensitive = any(pattern in key.lower() for pattern in sensitive_patterns)
-
-            if is_sensitive:
-                # Redact the value but keep parameter name
-                sanitized_params[key] = ['***REDACTED***'] * len(values)
-            else:
-                sanitized_params[key] = values
-
-        # Rebuild query string
-        sanitized_query = urlencode(sanitized_params, doseq=True)
-
-        # Rebuild URL
-        sanitized_url = urlunparse((
-            parsed.scheme,
-            parsed.netloc,
-            parsed.path,
-            parsed.params,
-            sanitized_query,
-            parsed.fragment
-        ))
-
-        return sanitized_url
-
-    except Exception as e:
-        # If parsing fails, return a safe placeholder
-        logger.debug(f"Failed to sanitize URL: {e}")
+        fragment = "***REDACTED***" if parts.fragment else ""
+        return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+    except ValueError:
+        # Parser errors can include the rejected input.
+        logger.debug("Failed to parse URL for redaction")
         return "[URL parsing failed - redacted for security]"
 
 
@@ -237,7 +207,7 @@ def sanitize_for_logging(value: str, value_type: str = 'generic') -> str:
         # For emails, show first char of username and domain
         if '@' in value:
             username, domain = value.split('@', 1)
-            return f"{username[0]}***@{domain[0] if domain else ''}***"
+            return f"{username[:1]}***@{domain[:1]}***"  # "@x.de": no IndexError
         return f"{value[0]}***"
     elif value_type == 'user_id':
         # For user IDs, show first 3 chars
@@ -247,26 +217,53 @@ def sanitize_for_logging(value: str, value_type: str = 'generic') -> str:
         return f"{value[:3]}***"
 
 
+_URL_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_URL_LIST_SEPARATOR = re.compile(r"[,;](?=[A-Za-z][A-Za-z0-9+.\-]*://)")
+_URL_REST = re.compile(r'[^\s<>"]+')
+
+
+def redact_urls_in_text(message: str) -> str:
+    """Mask URL credentials in config strings and diagnostic messages.
+
+    URLs are found by locating "://" and reading the scheme backwards from
+    there, so the scan is linear in the message length (a regex that starts
+    the scheme at every position is quadratic on long letter runs).
+    """
+    # A config value can hold several endpoints without intervening whitespace.
+    # Split only before another scheme: commas in ordinary URL fields are data.
+    boundaries = iter(_URL_LIST_SEPARATOR.finditer(message))
+    boundary = next(boundaries, None)
+    parts = []
+    last = 0
+    for sep in re.finditer("://", message):
+        sep_pos = sep.start()
+        if sep_pos < last:
+            continue  # inside a URL already redacted
+        start = sep_pos
+        while start > last and message[start - 1] in _URL_SCHEME_CHARS:
+            start -= 1
+        if start == sep_pos or not message[start].isascii() or not message[start].isalpha():
+            continue
+        if start == last and start > 0 and message[start - 1] in _URL_SCHEME_CHARS:
+            continue
+        while boundary is not None and boundary.start() < sep.end():
+            boundary = next(boundaries, None)
+        limit = boundary.start() if boundary is not None else len(message)
+        rest = _URL_REST.match(message, sep.end(), limit)
+        if rest is None:
+            continue
+        parts.append(message[last:start])
+        end = rest.end()
+        if start > 0 and message[start - 1] == "'" and message[end - 1] == "'":
+            end -= 1
+        parts.append(sanitize_url_for_logging(message[start:end]))
+        last = end
+    parts.append(message[last:])
+    return "".join(parts)
+
+
 def sanitize_exception_message(message: str) -> str:
-    """
-    Sanitize exception message by redacting URLs that may contain sensitive data.
-
-    Args:
-        message: Original exception message
-
-    Returns:
-        Sanitized message with URLs redacted
-    """
-    # Find all URLs in the message
-    url_pattern = r'https?://[^\s<>"\']+' 
-    
-    def replace_url(match):
-        url = match.group(0)
-        return sanitize_url_for_logging(url)
-    
-    # Replace all URLs with sanitized versions
-    sanitized = re.sub(url_pattern, replace_url, message)
-    return sanitized
+    return redact_urls_in_text(message)
 
 
 def sanitize_for_log_injection(text: str, max_length: int = 200) -> str:

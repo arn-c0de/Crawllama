@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from urllib.parse import urlparse
 
+import idna
+
 logger = logging.getLogger("crawllama")
 
 # Shared worker pool for DNS lookups with timeout. A per-call pool would not
@@ -47,10 +49,16 @@ BLOCKED_IPV4_NETWORKS = (
     (ipaddress.IPv4Network("0.0.0.0/8"), "Blocked current network IP"),
     # 192.0.0.0/24 (IETF protocol assignments)
     (ipaddress.IPv4Network("192.0.0.0/24"), "Blocked IETF protocol IP"),
+    # 100.64.0.0/10 (carrier-grade NAT / shared address space). Not covered by
+    # ip.is_private, but internal: Alibaba Cloud's metadata service lives at
+    # 100.100.100.200 and many clouds/VPNs (e.g. Tailscale) route this range.
+    (ipaddress.IPv4Network("100.64.0.0/10"), "Blocked shared address space IP"),
 )
 BLOCKED_IPV6_NETWORKS = (
     # fc00::/7 (unique local)
     (ipaddress.IPv6Network("fc00::/7"), "Blocked unique local IPv6"),
+    # fec0::/10 (deprecated site-local, still routed internally on some networks)
+    (ipaddress.IPv6Network("fec0::/10"), "Blocked site-local IPv6"),
 )
 
 
@@ -169,6 +177,11 @@ def validate_url_ssrf_safe_pinned(
     return _validate_url_ssrf_core(url, allowed_domains, check_dns_rebinding, dns_timeout)
 
 
+def ascii_hostname(host: str) -> str:
+    """Use the same IDNA encoding as Requests for DNS and transport."""
+    return host.lower() if host.isascii() else idna.encode(host, uts46=True).decode("ascii")
+
+
 def _validate_url_ssrf_core(
     url: str,
     allowed_domains: list[str] | None,
@@ -177,7 +190,11 @@ def _validate_url_ssrf_core(
 ) -> tuple[bool, str | None, str | None]:
     """Shared SSRF-validation body; returns (is_safe, error, pinned_ip)."""
     try:
+        if any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return False, "Invalid control character in URL", None
         parsed = urlparse(url)
+        if "\\" in parsed.netloc:
+            return False, "Invalid backslash in URL authority", None
 
         # Only allow http/https
         if parsed.scheme not in ALLOWED_SCHEMES:
@@ -187,9 +204,11 @@ def _validate_url_ssrf_core(
         if not hostname:
             return False, "Invalid URL: no hostname", None
 
+        hostname = ascii_hostname(hostname)
+
         # Check allowed domains first (fail fast)
         if allowed_domains:
-            if not _hostname_in_allowlist(hostname, allowed_domains):
+            if not _hostname_in_allowlist(hostname, [ascii_hostname(d) for d in allowed_domains]):
                 return False, f"Domain '{hostname}' not in allowlist", None
 
         # Tor mode: hostnames resolve remotely at the Tor exit (socks5h), so
@@ -280,8 +299,42 @@ def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
         return f"Blocked multicast IP: {ip_str} (resolves from {hostname})"
     if ip.is_reserved:
         return f"Blocked reserved IP: {ip_str} (resolves from {hostname})"
+    # Catch-all: anything IANA does not list as globally reachable (special-
+    # purpose ranges the explicit checks above may miss) is not a valid
+    # crawl target.
+    if not ip.is_global:
+        return f"Blocked non-global IP: {ip_str} (resolves from {hostname})"
 
     return None
+
+
+def resolve_public_addresses(hostname: str, dns_timeout: float = 2.0) -> list[str] | None:
+    """Resolve *hostname* for callers that only report on public hosts.
+
+    Returns the addresses when every one is public, ``[]`` when the name does
+    not resolve, and None when it is blocked or any address is non-public
+    (the caller must then report nothing about it: no internal-zone oracle).
+    """
+    hostname = ascii_hostname(hostname.rstrip("."))
+    if hostname in BLOCKED_HOSTNAMES:
+        return None
+    try:
+        addr_infos = _resolve_hostname_with_timeout(hostname, dns_timeout)
+    except (FutureTimeoutError, OSError):
+        return []
+    addresses = list(dict.fromkeys(info[4][0] for info in addr_infos))
+    if any(_get_ip_block_reason(ip, hostname) for ip in addresses):
+        return None
+    return addresses
+
+
+def ip_block_reason(ip_str: str, hostname: str = "") -> str | None:
+    """Why *ip_str* is not a public address (SSRF policy), or None if it is.
+
+    The same policy the fetcher applies, for callers that resolve or connect
+    on their own (e.g. OSINT DNS lookups and port checks).
+    """
+    return _get_ip_block_reason(ip_str, hostname or ip_str)
 
 
 def _validate_without_local_dns(hostname: str) -> tuple[bool, str | None]:

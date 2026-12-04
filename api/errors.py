@@ -2,11 +2,11 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import TypeVar
 
 from fastapi import HTTPException, status
 
 from utils.redis_utils import SecurityStoreUnavailable
-from utils.validators import sanitize_exception_message
 
 logger = logging.getLogger("crawllama")
 
@@ -17,7 +17,6 @@ def http_errors(
     status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR,
     *,
     invalid_request: str | None = None,
-    exc_info: bool = True,
 ) -> Iterator[None]:
     """Run an endpoint body and map unexpected exceptions to an ``HTTPException``.
 
@@ -28,7 +27,7 @@ def http_errors(
       ``detail``.
 
     SECURITY: the client only ever sees the fixed ``detail`` text; exception
-    text goes to the log, sanitized.
+    types identify failures in logs without exposing exception arguments.
     """
     try:
         yield
@@ -36,14 +35,20 @@ def http_errors(
         raise
     except ValueError as e:
         if invalid_request is None:
-            _log_failure(detail, e, exc_info)
+            logger.error("%s (%s)", detail, type(e).__name__)
             raise HTTPException(status_code=status_code, detail=detail) from e
-        logger.warning("%s: %s", invalid_request, sanitize_exception_message(str(e)))
+        logger.warning("%s (%s)", invalid_request, type(e).__name__)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=invalid_request) from e
     except Exception as e:
-        _log_failure(detail, e, exc_info)
+        logger.error("%s (%s)", detail, type(e).__name__)
         raise HTTPException(status_code=status_code, detail=detail) from e
 
 
-def _log_failure(detail: str, exc: Exception, exc_info: bool) -> None:
-    logger.error("%s: %s", detail, sanitize_exception_message(str(exc)), exc_info=exc_info)
+T = TypeVar("T")
+
+
+def require_available(component: T | None, detail: str) -> T:
+    """Return ``component`` or raise a 503 with ``detail`` when it is not set up."""
+    if not component:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+    return component

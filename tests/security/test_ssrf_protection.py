@@ -463,3 +463,28 @@ class TestIntegrationWithSafeFetch:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+def test_ambiguous_authority_rejected_before_dns():
+    from utils.validators import validate_url_ssrf_safe_pinned
+
+    with patch("utils.validators._resolve_hostname_with_timeout") as resolve:
+        for host in [r"first.example\@second.example", "exam\tple.com"]:
+            assert not validate_url_ssrf_safe_pinned(f"https://{host}/")[0]
+        resolve.assert_not_called()
+
+
+def test_transport_requires_validated_idna_hostname():
+    import requests
+
+    from utils.safe_fetch import _PinnedIPAdapter
+
+    adapter = _PinnedIPAdapter("münchen.de", "93.184.216.34")
+    with patch("requests.adapters.HTTPAdapter.send") as send:
+        with pytest.raises(ValueError):
+            adapter.send(requests.Request("GET", "https://other.example").prepare())
+        send.assert_not_called()
+        adapter.send(requests.Request("GET", "https://münchen.de").prepare())
+        prepared = send.call_args.args[0]
+        assert prepared.url == "https://93.184.216.34/"
+        assert prepared.headers["Host"] == "xn--mnchen-3ya.de"

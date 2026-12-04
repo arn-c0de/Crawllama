@@ -7,6 +7,8 @@ from utils.logger import Logger
 
 logger = Logger.get(__name__)
 
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
 
 class DomainBlacklist:
     """Manage domain blacklist for URL filtering."""
@@ -33,7 +35,7 @@ class DomainBlacklist:
         # Social media tracking pixels
         "tracking": [
             r".*\.doubleclick\.net$",
-            r".*\.facebook\.com/tr",
+            r".*\.facebook\.com/tr(?:[/?#]|$)",
             r".*\.google-analytics\.com$",
         ]
     }
@@ -240,15 +242,31 @@ class DomainBlacklist:
         """
         # Extract domain from URL
         try:
-            parsed = urlparse(url)
+            url = url.strip()
+            # Only a scheme at the START makes this a URL: "evil.tk/?r=http://x"
+            # is a schemeless address whose query merely contains "://".
+            has_scheme = _SCHEME_RE.match(url) is not None
+            parsed = urlparse(url if has_scheme or url.startswith("//") else "//" + url)
             # Hostname only: a port, userinfo or trailing dot must not let a
             # domain slip past anchored patterns such as r"\.tk$"
             domain = (parsed.hostname or "").rstrip(".")
-            full_url = url.lower()
+            # host + path, without scheme/userinfo/port, for path patterns
+            host_path = domain + (parsed.path or "/")
+            # Patterns naming a scheme ("https://evil.example/") see
+            # scheme://host/path; a schemeless input is tried with both.
+            schemes = [parsed.scheme.lower()] if has_scheme else ["http", "https"]
+            full_urls = [f"{scheme}://{host_path}" for scheme in schemes]
 
-            # Check against all patterns
+            # Patterns without "/" are DOMAIN patterns and see only the host:
+            # matched against the whole URL, ".*pharma.*" or ".*phishing.*"
+            # blocked every article ABOUT pharmacy or phishing on any site
+            # (wikipedia.org/wiki/Pharmazie). Patterns with "/" target a path.
             for pattern in self.compiled_patterns:
-                if pattern.search(domain) or pattern.search(full_url):
+                if "://" in pattern.pattern:
+                    targets = full_urls
+                else:
+                    targets = [host_path if "/" in pattern.pattern else domain]
+                if any(pattern.search(target) for target in targets):
                     logger.warning("URL blocked by blacklist")  # lgtm[py/clear-text-logging-sensitive-data] - URL content not logged to avoid leaking data
                     return True
 
