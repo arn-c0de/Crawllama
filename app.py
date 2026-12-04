@@ -3,18 +3,18 @@
 This module only assembles the app; the parts live in the ``api`` package:
 config (``api.app_config``), middleware (``api.middleware``), startup and
 security preflight (``api.startup``) and the endpoint routers
-(``api.routers.*``).
+(``api.routers.*``). Importing the ``api`` package loads ``.env`` first.
 """
 import logging
 import os
 from contextlib import asynccontextmanager
 
-import dotenv
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from _version import __version__ as VERSION
+from api.middleware import audit_logger, install_middleware  # noqa: F401 - audit_logger re-exported for tests
 from api.routers.admin import router as admin_router
 from api.routers.config import _is_compatible_config_value  # noqa: F401 - re-exported
 from api.routers.config import router as config_router
@@ -27,18 +27,12 @@ from api.routers.system import router as system_router
 from api.security_config import API_KEY, hash_api_key_for_logging  # noqa: F401 - re-exported
 from api.startup import _grant_bootstrap_admin_role, shutdown, startup  # noqa: F401 - re-exported
 
-# Load environment variables
-dotenv.load_dotenv()
-
 # Setup logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger("crawllama")
-
-# Imported after load_dotenv: reads ALLOWED_HOSTS / ALLOWED_ORIGINS at import time
-from api.middleware import audit_logger, install_middleware  # noqa: E402,F401 - audit_logger re-exported for tests
 
 
 @asynccontextmanager
