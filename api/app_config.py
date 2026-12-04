@@ -16,7 +16,7 @@ try:
 except Exception as e:
     logger.error(f"Failed to load config: {e}")
     config = {
-        "llm": {"model": "qwen2.5:3b"},
+        "llm": {"model": "qwen3:8b"},
         "cache": {"enabled": True}
     }
     # PATCH /config must never write this fallback skeleton over config.json

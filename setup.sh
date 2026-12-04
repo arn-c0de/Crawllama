@@ -277,7 +277,7 @@ chmod +x "$LAUNCHER"
 echo -e "${GREEN}[OK]${NC} Installed: $LAUNCHER"
 case ":$PATH:" in
     *":$BIN_DIR:"*)
-        echo -e "${GREEN}[OK]${NC} You can now run: crawllama --help-extended"
+        echo -e "${GREEN}[OK]${NC} You can now run: crawllama --help"
         ;;
     *)
         echo -e "${YELLOW}[ACTION REQUIRED]${NC} $BIN_DIR is not on your PATH."
@@ -300,7 +300,7 @@ else
     echo ""
     echo "Then run:"
     echo "  ollama serve"
-    echo "  ollama pull qwen2.5:3b"
+    echo "  ollama pull qwen3:8b"
 fi
 echo ""
 
@@ -325,8 +325,8 @@ echo ""
 echo "Next steps:"
 echo "1. Edit .env and add API keys (if needed)"
 echo "2. Make sure Ollama is running: ollama serve"
-echo "3. Pull a model: ollama pull qwen2.5:3b"
-echo "4. Run: crawllama --help-extended   (or ./run.sh --help-extended)"
+echo "3. Pull a model: ollama pull qwen3:8b"
+echo "4. Run: crawllama --help   (or ./run.sh --help)"
 echo ""
 echo "Common commands:"
 echo "  crawllama                    # start CrawlLama from anywhere (system command)"

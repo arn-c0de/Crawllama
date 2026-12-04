@@ -1,5 +1,6 @@
 """Test Runner - Executes pytest tests and provides results."""
 
+import importlib.util
 import json
 import os
 import re
@@ -37,13 +38,15 @@ class TestRunner:
         self.running_tests = {}
         self.lock = Lock()
         self.stop_requested = False
+        if use_json_report and importlib.util.find_spec("pytest_jsonreport") is None:
+            use_json_report = False
         self.use_json_report = use_json_report
         self.timeout = self._resolve_timeout(timeout)
         self.venv_python = self._get_venv_python()
 
         # Print debug info
         print(f"[TestRunner] Using Python: {self.venv_python or 'system python'}")
-        print(f"[TestRunner] JSON Report: {'enabled' if use_json_report else 'disabled'}")
+        print(f"[TestRunner] JSON Report: {'enabled' if self.use_json_report else 'disabled'}")
         print(f"[TestRunner] Per-file timeout: {self.timeout}s")
 
     def _resolve_timeout(self, timeout: int | None) -> int:

@@ -309,7 +309,7 @@ Examples:
   %(prog)s                                    # Interactive mode
   %(prog)s "What is Python?"                  # Direct question
   %(prog)s --no-web "Explain photosynthesis"  # Offline mode
-  %(prog)s --model qwen2.5:3b "Question"      # Different model
+  %(prog)s --model qwen3:8b "Question"        # Different model
         """
     )
 
@@ -333,7 +333,7 @@ Examples:
 
     parser.add_argument(
         "--model",
-        help="Override LLM model (e.g. qwen2.5:3b, gpt-4o-mini)"
+        help="Override LLM model (e.g. qwen3:8b, gpt-4o-mini)"
     )
 
     parser.add_argument(

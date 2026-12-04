@@ -164,7 +164,7 @@ if errorlevel 1 (
     echo [ACTION REQUIRED] %BIN_DIR% is not on your PATH.
     echo          Add it via: setx PATH "%%PATH%%;%BIN_DIR%"  then open a new terminal.
 ) else (
-    echo [OK] You can now run: crawllama --help-extended
+    echo [OK] You can now run: crawllama --help
 )
 echo.
 
@@ -180,7 +180,7 @@ if %errorlevel% equ 0 (
     echo To install Ollama:
     echo 1. Download from: https://ollama.ai/download
     echo 2. Run: ollama serve
-    echo 3. Pull a model: ollama pull qwen2.5:3b
+    echo 3. Pull a model: ollama pull qwen3:8b
 )
 echo.
 
@@ -191,8 +191,8 @@ echo.
 echo Next steps:
 echo 1. Edit .env and add API keys (if needed)
 echo 2. Make sure Ollama is running: ollama serve
-echo 3. Pull a model: ollama pull qwen2.5:3b
-echo 4. Run: crawllama --help-extended   (or run.bat --help-extended)
+echo 3. Pull a model: ollama pull qwen3:8b
+echo 4. Run: crawllama --help   (or run.bat --help)
 echo.
 echo Common commands:
 echo   crawllama                    # start CrawlLama from anywhere (system command)

@@ -221,7 +221,7 @@ def _print_settings_model_suggestions(provider: str, config: dict) -> None:
 
 def _edit_llm_model(config: dict) -> None:
     """Prompt for the LLM model (with provider-specific suggestions)."""
-    current_model = config.get("llm", {}).get("model", "qwen2.5:3b")
+    current_model = config.get("llm", {}).get("model", "qwen3:8b")
     provider = config.get("llm", {}).get("provider", "ollama")
     _print_settings_model_suggestions(provider, config)
 

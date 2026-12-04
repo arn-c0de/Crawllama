@@ -327,7 +327,7 @@ def _suggest_default_model(provider: str, config: dict) -> str:
 
     # ollama
     local_models, fetch_error = fetch_local_ollama_models(config)
-    suggested_models = ["qwen2.5:3b", "qwen3:8b", "deepseek-r1:8b", "llama3:7b"]
+    suggested_models = ["qwen3:8b", "qwen3:4b", "deepseek-r1:8b", "llama3.1:8b"]
 
     if local_models:
         console.print(f"[dim]Ollama Models (local): {', '.join(local_models)}[/dim]")

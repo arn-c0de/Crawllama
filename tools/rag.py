@@ -298,33 +298,63 @@ class RAGManager:
         semantic_weight: float = 0.7
     ) -> list[dict]:
         """
-        Hybrid search combining semantic and keyword matching.
+        Hybrid search combining semantic similarity and lexical keyword overlap.
 
         Args:
             query: Search query
             top_k: Number of results to return
-            semantic_weight: Weight for semantic search (0-1)
+            semantic_weight: Weight for semantic score in [0.0, 1.0];
+                the remaining (1 - semantic_weight) weights keyword overlap.
 
         Returns:
-            Blended search results
+            Blended search results sorted by ``hybrid_score`` descending
         """
-        logger.info(f"Hybrid search: '{query}' (semantic_weight={semantic_weight})")
+        weight = max(0.0, min(1.0, float(semantic_weight)))
+        logger.info(f"Hybrid search: '{query}' (semantic_weight={weight})")
 
-        # Generate query variants for better recall
+        # Generate query variants for better candidate recall
         query_variants = [
             query,
             query.lower(),
             " ".join(query.split()[:3])  # First 3 words
         ]
 
-        # Search with variants
-        all_results = self.multi_query_search(
+        # Retrieve a broader candidate pool before re-ranking
+        candidate_k = max(top_k * 2, top_k)
+        candidates = self.multi_query_search(
             queries=query_variants,
-            top_k=top_k,
+            top_k=candidate_k,
             deduplicate=True
         )
 
-        return all_results[:top_k]
+        # Compute lexical keyword overlap + exact phrase bonus
+        query_lower = query.lower().strip()
+        query_tokens = {
+            tok.strip(".,!?;:\"'()[]{}")
+            for tok in query_lower.split()
+            if len(tok.strip(".,!?;:\"'()[]{}")) >= 2
+        }
+
+        blended = []
+        for item in candidates:
+            text_lower = (item.get("text") or "").lower()
+            semantic_score = max(0.0, min(1.0, float(item.get("relevance", 0.0))))
+
+            if query_tokens:
+                matched = sum(1 for tok in query_tokens if tok in text_lower)
+                keyword_score = matched / len(query_tokens)
+                if query_lower and query_lower in text_lower:
+                    keyword_score = min(1.0, keyword_score + 0.15)
+            else:
+                keyword_score = 0.0
+
+            scored = dict(item)
+            scored["keyword_score"] = keyword_score
+            scored["hybrid_score"] = weight * semantic_score + (1.0 - weight) * keyword_score
+            blended.append(scored)
+
+        blended.sort(key=lambda r: r["hybrid_score"], reverse=True)
+        return blended[:top_k]
 
     def delete_documents(self, ids: list[str]) -> None:
         """

@@ -90,7 +90,7 @@
     "comment": "max_context_length adjusted for GPT-4's 8192 token limit"
   },
   "hallucination_detection": {
-    "enabled": true,
+    "enabled": false,
     "detection_level": "medium",
     "hallucination_threshold": 0.7,
     "context_alignment_threshold": 0.4,

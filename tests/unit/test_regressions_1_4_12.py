@@ -488,3 +488,48 @@ def test_company_domain_picking():
     domains = intel._extract_domains([{"url": "https://example.org/about/index.html?x=1", "title": ""}])
     assert "index.html" not in domains
     assert intel._pick_likely_company_domain("Siemens AG", ["en.wikipedia.org", "www.siemens.com"]) == "www.siemens.com"
+
+
+def test_rag_hybrid_search_applies_semantic_weight():
+    from tools.rag import RAGManager
+
+    rag = RAGManager.__new__(RAGManager)
+    candidates = [
+        {"id": "sem", "text": "Unrelated prose about neural geometry", "metadata": {}, "distance": 0.05, "relevance": 0.95},
+        {"id": "kw", "text": "Quantum cryptography uses entanglement protocols", "metadata": {}, "distance": 0.55, "relevance": 0.45},
+    ]
+    rag.multi_query_search = lambda queries, top_k=5, deduplicate=True: list(candidates)
+
+    sem_heavy = rag.hybrid_search("quantum cryptography", top_k=2, semantic_weight=1.0)
+    kw_heavy = rag.hybrid_search("quantum cryptography", top_k=2, semantic_weight=0.0)
+
+    assert sem_heavy[0]["id"] == "sem"
+    assert kw_heavy[0]["id"] == "kw"
+    assert kw_heavy[0]["hybrid_score"] > kw_heavy[1]["hybrid_score"]
+
+
+def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from api.routers import plugins as plugins_router
+    from core.plugin_manager import PluginManager
+
+    pm = PluginManager.__new__(PluginManager)
+    pm._plugins = {}
+    pm._plugin_modules = {}
+    pm.config = {}  # nothing allowlisted / no sha256
+
+    monkeypatch.setattr(plugins_router, "get_plugin_manager", lambda: pm)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(plugins_router.load_plugin("example_plugin"))
+    assert exc_info.value.status_code == 400
+
+
+def test_test_runner_disables_json_report_when_plugin_missing(monkeypatch):
+    import importlib.util
+    from core.health.test_runner import TestRunner
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    runner = TestRunner(use_json_report=True)
+    assert runner.use_json_report is False

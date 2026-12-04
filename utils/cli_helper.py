@@ -181,24 +181,23 @@ def print_help_extended():
     # Basic usage
     console.print("[bold yellow]Basic Usage:[/bold yellow]")
     console.print("  python main.py \"your question\"")
-    console.print("  python main.py --interactive\n")
+    console.print("  python main.py                  # Interactive mode\n")
 
-    # Arguments table
+    # Arguments table (must stay in sync with main.py._build_arg_parser)
     table = Table(title="Command Line Arguments", box=box.ROUNDED)
     table.add_column("Argument", style="cyan")
     table.add_column("Description", style="white")
 
     args = [
-        ("--debug", "Enable debug logging"),
+        ("query ...", "Direct question (omit to start interactive mode)"),
+        ("--config PATH", "Path to configuration file (default: config.json)"),
         ("--no-web", "Disable web search (offline mode)"),
-        ("--interactive", "Start interactive mode"),
-        ("--setup-keys", "Setup API keys securely"),
-        ("--multihop", "Use multi-hop reasoning for complex queries"),
-        ("--stats", "Show system statistics"),
-        ("--plugins", "List available plugins"),
-        ("--load-plugin NAME", "Load a specific plugin"),
-        ("--api", "Start API server"),
-        ("--help-extended", "Show this extended help"),
+        ("--model MODEL", "Override LLM model (e.g. qwen3:8b, gpt-4o-mini)"),
+        ("--debug", "Enable debug logging"),
+        ("--stats", "Show system statistics and exit"),
+        ("--clear-cache", "Clear cache and exit"),
+        ("--setup-keys", "Interactive setup for API keys"),
+        ("-h, --help", "Show CLI help message and exit"),
     ]
 
     for arg, desc in args:
@@ -210,10 +209,11 @@ def print_help_extended():
     console.print("\n[bold yellow]Examples:[/bold yellow]")
     examples = [
         ("Simple query", 'python main.py "What is Python?"'),
-        ("Multi-hop reasoning", 'python main.py --multihop "Compare Python and JavaScript"'),
+        ("Complex query (auto multi-hop)", 'python main.py "Compare Python and JavaScript"'),
         ("Offline mode", 'python main.py --no-web "Explain machine learning"'),
-        ("Interactive mode", 'python main.py --interactive'),
-        ("API server", 'python main.py --api'),
+        ("Override model", 'python main.py --model qwen3:4b "Quick summary"'),
+        ("Interactive mode", 'python main.py'),
+        ("API server", './run_api.sh  # or: uv run --extra api python app.py'),
     ]
 
     for title, cmd in examples:
@@ -302,10 +302,10 @@ python main.py "Latest news about AI"
 ```
 
 ## Multi-Hop Reasoning
-For complex queries requiring multiple steps:
+Complex queries are routed automatically via the Adaptive System:
 ```bash
-python main.py --multihop "Compare Python and JavaScript for web development"
-python main.py --multihop "What are the pros and cons of electric vehicles?"
+python main.py "Compare Python and JavaScript for web development"
+python main.py "What are the pros and cons of electric vehicles?"
 ```
 
 ## Reading Web Pages
@@ -315,8 +315,8 @@ python main.py "What is on https://example.com"
 
 ## Interactive Mode
 ```bash
-python main.py --interactive
-# Then type your questions interactively
+python main.py
+# Then type your questions or slash commands (/help, /settings, /stats, /exit)
 ```
 
 ## OSINT Intelligence
@@ -340,21 +340,24 @@ python main.py "email:test@example.com"
 ## API Server
 ```bash
 # Start API server
-python main.py --api
+./run_api.sh   # Windows: run_api.bat
 
 # Query via API (in another terminal)
 curl -X POST http://localhost:8000/query \\
+  -H "X-API-Key: your-key" \\
   -H "Content-Type: application/json" \\
   -d '{"query": "What is Python?", "use_multihop": false}'
 ```
 
-## Plugin Management
+## Plugin Management (REST API)
 ```bash
 # List plugins
-python main.py --plugins
+curl -H "X-API-Key: your-key" http://localhost:8000/plugins
 
-# Load plugin
-python main.py --load-plugin example_plugin
+# Load allowlisted plugin (admin role + CSRF token required outside DEV_MODE)
+curl -X POST http://localhost:8000/plugins/example_plugin/load \\
+  -H "X-API-Key: your-admin-key" \\
+  -H "X-CSRF-Token: your-csrf-token"
 ```
 
 ## System Statistics
