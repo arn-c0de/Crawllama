@@ -25,6 +25,7 @@ from core.bootstrap import build_adaptive_system, get_health_monitoring
 from core.health import print_health_summary, shutdown_monitoring
 from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
 from core.memory_store import MemoryStore, get_memory_store
+from core.plugins import get_plugin_manager
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import RedisRateLimiter
 from utils.tor_mode import TorError, initialize_tor_mode
@@ -264,7 +265,23 @@ async def startup(app: FastAPI):
         runtime.agent, runtime.multihop_agent, runtime.system_monitor, runtime.performance_tracker
     )
 
+    _load_enabled_plugins()
+
     logger.info("CrawlLama API started successfully")
+
+
+def _load_enabled_plugins() -> None:
+    """Load plugins allowlisted in config.json; a broken plugin never blocks startup."""
+    try:
+        manager = get_plugin_manager()
+        manager.reload_config()
+        results = manager.load_all_enabled_plugins()
+    except Exception as e:
+        logger.error(f"Plugin startup failed: {e}")
+        return
+    failed = sorted(name for name, loaded in results.items() if not loaded)
+    if failed:
+        logger.warning(f"Plugins not loaded (see log for reasons): {failed}")
 
 
 async def shutdown():
@@ -283,5 +300,10 @@ async def shutdown():
         print_health_summary()
 
     shutdown_monitoring()
+
+    try:
+        get_plugin_manager().shutdown_all()
+    except Exception as e:
+        logger.error(f"Error shutting down plugins: {e}")
 
     logger.info("CrawlLama API shutdown complete")

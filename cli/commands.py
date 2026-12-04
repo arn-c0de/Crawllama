@@ -8,6 +8,7 @@ from rich.prompt import Prompt
 from _version import __version__ as VERSION
 from cli.bootstrap import save_config
 from cli.context_display import show_context_status
+from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.settings_editor import edit_settings, show_settings
 from cli.ui import console
 from core.agent import SearchAgent
@@ -58,6 +59,7 @@ def _print_help() -> None:
         "  [cyan]/status[/cyan]            - Show context usage\n"
         "  [cyan]/settings[/cyan]          - View/change settings\n"
         "  [cyan]/restart[/cyan]           - Restart agent (reload config)\n"
+        "  [cyan]/plugins[/cyan]           - Show loaded plugins and their commands\n"
         "  [cyan]/exit, /quit[/cyan]        - Exit program\n\n"
         "[bold yellow][AI] Adaptive Intelligence (Always Active):[/bold yellow]\n"
         "  [dim]Automatically selects best agent based on query complexity:[/dim]\n"
@@ -344,6 +346,14 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
     if command == "restart":
         _cmd_restart(agent)
         return "restart"
+
+    if command == "plugins":
+        show_plugins()
+        return "handled"
+
+    # Plugin commands come last: a plugin can never replace a built-in command.
+    if run_plugin_command(query):
+        return "handled"
 
     return None
 

@@ -4,7 +4,7 @@ This module consolidates LazyLoader, ToolLoader, PluginLoader, and ResourceManag
 into a single, coherent loading system.
 """
 import importlib
-import inspect
+import json
 import logging
 import sys
 import threading
@@ -12,13 +12,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from core.plugins.loader import discover_plugins, exec_plugin_source, find_plugin_class, forget_module
+from core.plugins.verification import verified_plugin_source
+from utils.singleton import lazy_singleton
+
 logger = logging.getLogger("crawllama")
 
 
 class UnifiedLoader:
     """Unified loader for modules, tools, plugins, and resources."""
 
-    def __init__(self, plugin_dir: str = "plugins"):
+    def __init__(self, plugin_dir: str = "plugins", config_path: str = "config.json"):
         """
         Initialize unified loader.
 
@@ -26,6 +30,7 @@ class UnifiedLoader:
             plugin_dir: Directory containing plugins
         """
         self.plugin_dir = Path(plugin_dir)
+        self.config_path = Path(config_path)
         
         # Separate caches for different resource types
         self._module_cache: dict[str, Any] = {}
@@ -79,6 +84,16 @@ class UnifiedLoader:
         Returns:
             Loaded module
         """
+        # Everything under the plugin directory goes through load_plugin()
+        # and its sha256 check: the package itself ("plugins", which would
+        # run plugins/__init__.py) and nested modules are refused.
+        for prefix in self._plugin_module_prefixes():
+            if module_path == prefix or module_path.startswith(prefix + "."):
+                name = module_path[len(prefix) + 1:]
+                if not name or "." in name:
+                    raise ValueError(f"Refusing to import '{module_path}': load plugins by name")
+                return self.load_plugin(name, reload=reload)
+
         with self._lock:
             if module_path in self._module_cache and not reload:
                 logger.debug(f"Using cached module: {module_path}")
@@ -97,6 +112,17 @@ class UnifiedLoader:
             except Exception as e:
                 logger.error(f"Failed to load module '{module_path}': {e}")
                 raise
+
+    def _plugin_module_prefixes(self) -> set[str]:
+        """Dotted import names that resolve into the plugin directory."""
+        prefixes = {self.plugin_dir.name}
+        try:
+            relative = self.plugin_dir.resolve().relative_to(Path.cwd().resolve())
+            if relative.parts:
+                prefixes.add(".".join(relative.parts))
+        except ValueError:  # plugin_dir outside the working directory
+            pass
+        return prefixes
 
     def load_class(self, module_path: str, class_name: str) -> type:
         """
@@ -207,18 +233,7 @@ class UnifiedLoader:
         Returns:
             List of plugin names
         """
-        if not self.plugin_dir.exists():
-            logger.warning(f"Plugin directory does not exist: {self.plugin_dir}")
-            return []
-
-        plugins = []
-
-        for path in self.plugin_dir.glob("*.py"):
-            if path.stem != "__init__":
-                plugins.append(path.stem)
-
-        logger.info(f"Discovered {len(plugins)} plugins: {plugins}")
-        return plugins
+        return discover_plugins(self.plugin_dir)
 
     def load_plugin(self, plugin_name: str, reload: bool = False) -> Any:
         """
@@ -231,25 +246,33 @@ class UnifiedLoader:
         Returns:
             Plugin module
         """
-        if plugin_name in self._plugin_cache and not reload:
-            return self._plugin_cache[plugin_name]
+        with self._lock:
+            if reload:
+                self.unload_plugin(plugin_name)
+            if plugin_name in self._plugin_cache:
+                return self._plugin_cache[plugin_name]
 
-        try:
-            module_path = f"{self.plugin_dir.name}.{plugin_name}"
-            plugin = self.load_module(module_path, reload=reload)
+            try:
+                try:
+                    with self.config_path.open(encoding="utf-8") as config_file:
+                        plugin_settings = json.load(config_file).get("plugins") or {}
+                except FileNotFoundError:
+                    plugin_settings = {}  # no config: nothing is enabled
+                settings = plugin_settings.get(plugin_name) if isinstance(plugin_settings, dict) else None
+                source = verified_plugin_source(self.plugin_dir, plugin_name, settings)
+                plugin = exec_plugin_source(
+                    self.plugin_dir / f"{plugin_name}.py",
+                    source,
+                    f"{self.plugin_dir.name}.{plugin_name}",
+                )
 
-            # Initialize before caching: a plugin whose init fails must not be
-            # listed as loaded or served half-initialized from the cache.
-            if hasattr(plugin, "init_plugin"):
-                plugin.init_plugin()
+                self._plugin_cache[plugin_name] = plugin
+                logger.info(f"Loaded plugin: {plugin_name}")
+                return plugin
 
-            self._plugin_cache[plugin_name] = plugin
-            logger.info(f"Loaded plugin: {plugin_name}")
-            return plugin
-
-        except Exception as e:
-            logger.error(f"Failed to load plugin '{plugin_name}': {e}")
-            raise
+            except Exception as e:
+                logger.error(f"Failed to load plugin '{plugin_name}': {e}")
+                raise
 
     def get_plugin(self, plugin_name: str) -> Any:
         """Get plugin, loading if necessary."""
@@ -257,19 +280,22 @@ class UnifiedLoader:
 
     def unload_plugin(self, plugin_name: str):
         """Unload a plugin."""
-        if plugin_name in self._plugin_cache:
-            plugin = self._plugin_cache[plugin_name]
-
-            # Call cleanup if available
-            if hasattr(plugin, "cleanup_plugin"):
-                plugin.cleanup_plugin()
-
-            del self._plugin_cache[plugin_name]
-            logger.info(f"Unloaded plugin: {plugin_name}")
+        with self._lock:
+            if plugin_name in self._plugin_cache:
+                plugin = self._plugin_cache.pop(plugin_name)
+                try:
+                    # Call cleanup if available; a failing cleanup must not
+                    # leave the plugin cached and importable.
+                    if hasattr(plugin, "cleanup_plugin"):
+                        plugin.cleanup_plugin()
+                except Exception as e:
+                    logger.error(f"Cleanup of plugin '{plugin_name}' failed: {e}")
+                finally:
+                    forget_module(plugin)
+                logger.info(f"Unloaded plugin: {plugin_name}")
 
     def reload_plugin(self, plugin_name: str) -> Any:
         """Reload a plugin."""
-        self.unload_plugin(plugin_name)
         return self.load_plugin(plugin_name, reload=True)
 
     def get_loaded_plugins(self) -> list[str]:
@@ -287,12 +313,7 @@ class UnifiedLoader:
         Returns:
             Plugin class or None
         """
-        for _name, obj in inspect.getmembers(plugin_module):
-            if (inspect.isclass(obj) and
-                issubclass(obj, base_class) and
-                obj is not base_class):
-                return obj
-        return None
+        return find_plugin_class(plugin_module, base_class)
 
     # ========== Resource Management ==========
     
@@ -355,7 +376,8 @@ class UnifiedLoader:
                 logger.info("Cleared tool cache")
             
             if cache_type == "plugins" or cache_type is None:
-                self._plugin_cache.clear()
+                for plugin_name in list(self._plugin_cache):
+                    self.unload_plugin(plugin_name)
                 logger.info("Cleared plugin cache")
             
             if cache_type == "resources" or cache_type is None:
@@ -375,18 +397,11 @@ class UnifiedLoader:
 
 # ========== Global Instance ==========
 
-_unified_loader = None
-_loader_lock = threading.Lock()
 
-
+@lazy_singleton
 def get_unified_loader() -> UnifiedLoader:
     """Get or create global unified loader instance."""
-    global _unified_loader
-    if _unified_loader is None:
-        with _loader_lock:
-            if _unified_loader is None:
-                _unified_loader = UnifiedLoader()
-    return _unified_loader
+    return UnifiedLoader()
 
 
 # ========== Backwards Compatibility Wrappers ==========

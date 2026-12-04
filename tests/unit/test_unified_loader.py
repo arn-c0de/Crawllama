@@ -78,9 +78,10 @@ def test_plugin_manager_integration():
     assert isinstance(plugins, list), "❌ PluginManager.discover_plugins() failed"
     print(f"✅ PluginManager discovers plugins: {plugins}")
     
-    # Test internal loader
-    assert hasattr(manager, '_unified_loader'), "❌ PluginManager not using UnifiedLoader"
-    print("✅ PluginManager uses UnifiedLoader internally")
+    # Both use the shared discovery in core.plugins.loader
+    from core.unified_loader import UnifiedLoader
+    assert plugins == UnifiedLoader(plugin_dir="plugins").discover_plugins(), "❌ PluginManager and UnifiedLoader disagree"
+    print("✅ PluginManager and UnifiedLoader share plugin discovery")
     
     print("✅ PluginManager integration successful!")
 
@@ -101,3 +102,36 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+
+def test_module_plugin_loader_verifies_each_load_and_reload(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    import pytest
+
+    from core.unified_loader import UnifiedLoader
+
+    directory = tmp_path / "plugins"
+    directory.mkdir()
+    source = b"def init_plugin():\n    global ready\n    ready = True\n"
+    path = directory / "demo.py"
+    path.write_bytes(source)
+    config = tmp_path / "config.json"
+    loader = UnifiedLoader(str(directory), str(config))
+    monkeypatch.delitem(sys.modules, "plugins.demo", raising=False)
+    for enabled in (False, "false", True):
+        settings = {"enabled": enabled, "sha256": hashlib.sha256(source).hexdigest()}
+        config.write_text(json.dumps({"plugins": {"demo": settings}}))
+        if enabled is not True:
+            with pytest.raises(ValueError):
+                loader.get_plugin("demo")
+            with pytest.raises(ValueError):
+                loader.load_module("plugins.demo")
+            assert not loader.get_loaded_plugins()
+    assert loader.get_plugin("demo").ready
+    path.write_bytes(b"ready = False\n")
+    with pytest.raises(ValueError, match="sha256"):
+        loader.reload_plugin("demo")
+    assert not loader.get_loaded_plugins()
+    assert "plugins.demo" not in sys.modules
