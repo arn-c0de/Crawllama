@@ -58,6 +58,48 @@ class AdaptiveConfig:
     degraded_mode_max_hops: int = 2
 
 
+
+# Words hinting at a multi-part question
+MULTI_PART_INDICATORS = ["and", "also", "additionally", "compare", "versus", "vs"]
+# Temporal/sequential indicators
+TEMPORAL_INDICATORS = ["after", "before", "then", "first", "next", "finally", "steps"]
+# Explicit search/lookup intent (EN + DE)
+SEARCH_INTENT_INDICATORS = [
+    "search", "google", "look up", "lookup", "find", "web", "internet", "online",
+    "latest", "current", "news",
+    "suche", "suchen", "finde", "finden", "recherche", "recherchier", "im netz",
+]
+
+COMPLEXITY_PROMPT_TEMPLATE = """Analyze this query and classify its complexity:
+
+Query: "{query}"
+
+Classification criteria:
+- LOW: Simple factual question, single-step answer (e.g., "What is the capital of France?")
+- MID: Requires web search or specific information (e.g., "Latest news about AI")
+- HIGH: Multi-step reasoning, comparisons, or complex analysis (e.g., "Compare the economic impact of X and Y, then analyze trends")
+
+Respond ONLY with: LOW, MID, or HIGH"""
+
+
+def _length_bucket(query_length: int) -> str:
+    """Query length heuristic: simple / medium / complex."""
+    if query_length < 50:
+        return "simple"
+    if query_length < 150:
+        return "medium"
+    return "complex"
+
+
+def _heuristic_complexity(query_length: int, has_multi_parts: bool, has_temporal: bool) -> ComplexityLevel:
+    """Fallback classification when the LLM is unavailable."""
+    if has_temporal or has_multi_parts or query_length > 150:
+        return ComplexityLevel.HIGH
+    if query_length > 50:
+        return ComplexityLevel.MID
+    return ComplexityLevel.LOW
+
+
 class AdaptiveHopManager:
     """
     Manages adaptive agent selection based on query complexity and system state.
@@ -103,85 +145,32 @@ class AdaptiveHopManager:
         Returns:
             Tuple of (complexity_level, analysis_metadata)
         """
+        query_length = len(query)
         metadata = {
-            "query_length": len(query),
-            "factors": []
+            "query_length": query_length,
+            "factors": [f"length: {_length_bucket(query_length)}"]
         }
 
-        # Factor 1: Query length heuristic
-        query_length = len(query)
-        if query_length < 50:
-            length_score = "simple"
-        elif query_length < 150:
-            length_score = "medium"
-        else:
-            length_score = "complex"
-        metadata["factors"].append(f"length: {length_score}")
-
-        # Factor 2: Multi-part question detection
-        multi_part_indicators = ["and", "also", "additionally", "compare", "versus", "vs"]
-        has_multi_parts = _contains_any_word(query, multi_part_indicators)
+        has_multi_parts = _contains_any_word(query, MULTI_PART_INDICATORS)
         if has_multi_parts:
             metadata["factors"].append("multi_part: yes")
 
-        # Factor 3: Temporal/sequential indicators
-        temporal_indicators = ["after", "before", "then", "first", "next", "finally", "steps"]
-        has_temporal = _contains_any_word(query, temporal_indicators)
+        has_temporal = _contains_any_word(query, TEMPORAL_INDICATORS)
         if has_temporal:
             metadata["factors"].append("temporal: yes")
 
-        # Factor 3b: Explicit search/lookup intent (EN + DE). An explicit request
-        # to look something up on the web must use tools, so it can never be
-        # classified below MID regardless of length or the LLM's judgement.
-        search_intent_indicators = [
-            "search", "google", "look up", "lookup", "find", "web", "internet", "online",
-            "latest", "current", "news",
-            "suche", "suchen", "finde", "finden", "recherche", "recherchier", "im netz",
-        ]
-        has_search_intent = _contains_any_word(query, search_intent_indicators)
+        # An explicit request to look something up on the web must use tools,
+        # so it can never be classified below MID (see floor below).
+        has_search_intent = _contains_any_word(query, SEARCH_INTENT_INDICATORS)
         if has_search_intent:
             metadata["factors"].append("search_intent: yes")
 
-        # Factor 4: LLM-based complexity analysis
-        complexity_prompt = f"""Analyze this query and classify its complexity:
-
-Query: "{query}"
-
-Classification criteria:
-- LOW: Simple factual question, single-step answer (e.g., "What is the capital of France?")
-- MID: Requires web search or specific information (e.g., "Latest news about AI")
-- HIGH: Multi-step reasoning, comparisons, or complex analysis (e.g., "Compare the economic impact of X and Y, then analyze trends")
-
-Respond ONLY with: LOW, MID, or HIGH"""
-
         try:
-            llm_decision = self.llm.generate(
-                prompt=complexity_prompt,
-                system_prompt="You are a query complexity classifier.",
-                temperature=0.0,  # deterministic routing — do not inherit chat temperature
-            ).strip().upper()
-
+            complexity, llm_decision = self._classify_with_llm(query)
             metadata["llm_classification"] = llm_decision
-
-            # Map LLM decision to complexity level (whole words: "BELOW" or
-            # "FOLLOW" must not read as LOW)
-            if re.search(r"\bLOW\b", llm_decision):
-                complexity = ComplexityLevel.LOW
-            elif re.search(r"\bHIGH\b", llm_decision):
-                complexity = ComplexityLevel.HIGH
-            else:
-                complexity = ComplexityLevel.MID
-
         except Exception as e:
             logger.warning(f"LLM complexity analysis failed: {e}")
-            # Fallback to heuristic-based classification
-            if has_temporal or has_multi_parts or query_length > 150:
-                complexity = ComplexityLevel.HIGH
-            elif query_length > 50 or has_multi_parts:
-                complexity = ComplexityLevel.MID
-            else:
-                complexity = ComplexityLevel.LOW
-
+            complexity = _heuristic_complexity(query_length, has_multi_parts, has_temporal)
             metadata["fallback"] = "heuristic"
 
         # Floor: an explicit web-search request must use tools. A LOW classification
@@ -193,6 +182,21 @@ Respond ONLY with: LOW, MID, or HIGH"""
 
         logger.info(f"Query complexity: {complexity.value} | Factors: {metadata['factors']}")
         return complexity, metadata
+
+    def _classify_with_llm(self, query: str) -> tuple[ComplexityLevel, str]:
+        """Ask the LLM for LOW/MID/HIGH; return (level, raw decision). Raises on LLM failure."""
+        llm_decision = self.llm.generate(
+            prompt=COMPLEXITY_PROMPT_TEMPLATE.format(query=query),
+            system_prompt="You are a query complexity classifier.",
+            temperature=0.0,  # deterministic routing — do not inherit chat temperature
+        ).strip().upper()
+
+        # Whole words: "BELOW" or "FOLLOW" must not read as LOW
+        if re.search(r"\bLOW\b", llm_decision):
+            return ComplexityLevel.LOW, llm_decision
+        if re.search(r"\bHIGH\b", llm_decision):
+            return ComplexityLevel.HIGH, llm_decision
+        return ComplexityLevel.MID, llm_decision
 
     def check_resource_constraints(self) -> dict[str, Any]:
         """
