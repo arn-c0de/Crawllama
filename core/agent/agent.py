@@ -255,16 +255,8 @@ class SearchAgent:
         Returns:
             Generated response
         """
-        # Validate and sanitize input
-        is_valid, error_msg = validate_input(
-            user_query,
-            min_length=1,
-            max_length=5000,
-            allowed_types=(str,),
-            not_empty=True
-        )
-        if not is_valid:
-            logger.error(f"Invalid query: {error_msg}")
+        error_msg = self._validate_query_input(user_query)
+        if error_msg:
             return f"Invalid input: {error_msg}"
 
         user_query = sanitize_query(user_query)
@@ -281,25 +273,7 @@ class SearchAgent:
         if any(keyword in user_query.lower() for keyword in INTEL_STORE_KEYWORDS):
             self._auto_store_intel(user_query)
 
-        # Result references (quelle/source N) must always be answered fresh
-        is_result_ref = self._is_result_reference(user_query)
-        if is_result_ref:
-            logger.info("Result reference detected - cache disabled for: '%s'", user_query)  # lgtm[py/log-injection] - parameterized logging; false positive
-
-        # Cache is skipped for context-only mode, explicit web search, and result references
-        is_explicit_web_search = self._is_explicit_web_search_intent(user_query)
-        cache_allowed = (
-            self.cache is not None
-            and not force_context_mode
-            and not is_result_ref
-            and not is_explicit_web_search
-            and not self._depends_on_conversation(user_query)
-        )
-
-        # Direct (no-tools) and tool-assisted answers differ, so they are cached
-        # separately: otherwise an adaptive escalation from use_tools=False to
-        # use_tools=True just returned the cached tool-less answer again.
-        cache_key = user_query if (use_tools and self.enable_web) else f"[direct] {user_query}"
+        cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
 
         if cache_allowed:
             cached_response = self._get_cached_response(cache_key)
@@ -325,6 +299,47 @@ class SearchAgent:
             logger.error(f"Query failed: {sanitized_error}")  # lgtm[py/stack-trace-exposure] - Error message sanitized and generic message returned to user
             logger.debug("Full query exception details (suppressed)")
             return "Sorry, an error occurred while processing your query. Please try again later."
+
+    @staticmethod
+    def _validate_query_input(user_query) -> str | None:
+        """Return an error message if the raw query is not acceptable, else None."""
+        is_valid, error_msg = validate_input(
+            user_query,
+            min_length=1,
+            max_length=5000,
+            allowed_types=(str,),
+            not_empty=True
+        )
+        if is_valid:
+            return None
+        logger.error(f"Invalid query: {error_msg}")
+        return error_msg
+
+    def _cache_policy(self, user_query: str, use_tools: bool, force_context_mode: bool) -> tuple[bool, str]:
+        """Return ``(cache_allowed, cache_key)`` for a query.
+
+        The cache is skipped for context-only mode, result references (which
+        must always be answered fresh), explicit web searches and queries that
+        depend on the conversation.
+        """
+        is_result_ref = self._is_result_reference(user_query)
+        if is_result_ref:
+            logger.info("Result reference detected - cache disabled for: '%s'", user_query)  # lgtm[py/log-injection] - parameterized logging; false positive
+
+        is_explicit_web_search = self._is_explicit_web_search_intent(user_query)
+        cache_allowed = (
+            self.cache is not None
+            and not force_context_mode
+            and not is_result_ref
+            and not is_explicit_web_search
+            and not self._depends_on_conversation(user_query)
+        )
+
+        # Direct (no-tools) and tool-assisted answers differ, so they are cached
+        # separately: otherwise an adaptive escalation from use_tools=False to
+        # use_tools=True just returned the cached tool-less answer again.
+        cache_key = user_query if (use_tools and self.enable_web) else f"[direct] {user_query}"
+        return cache_allowed, cache_key
 
     @staticmethod
     def _strip_context_mode_prefix(user_query: str) -> tuple[str, bool]:
