@@ -51,6 +51,11 @@ def _store(args: argparse.Namespace) -> ArenaStore:
     return ArenaStore(args.root) if args.root else ArenaStore()
 
 
+def _log_stderr(message: str) -> None:
+    """Progress output for long eval runs; stdout stays free for results."""
+    print(message, file=sys.stderr)
+
+
 def _runs_complete(store: ArenaStore, *run_ids: str) -> bool:
     """True if every run exists and is complete; otherwise report the first gap."""
     for run_id in run_ids:
@@ -288,7 +293,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
         repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
     )
-    log = (lambda m: print(m, file=sys.stderr))
+    log = _log_stderr
     try:
         outcome = run_eval(profile, opts, store, log=log)
     except (JudgeBackendError, ScenarioError, ValueError) as exc:
@@ -367,7 +372,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     from arena.scoring.backends import JudgeBackendError
 
     store = _store(args)
-    log = (lambda m: print(m, file=sys.stderr))
+    log = _log_stderr
     opts = _eval_options(args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
                          repeats=args.repeats, seed=args.seed)
     rows = []

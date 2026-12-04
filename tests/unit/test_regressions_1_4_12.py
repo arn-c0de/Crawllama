@@ -512,7 +512,9 @@ def test_rag_hybrid_search_applies_semantic_weight():
 
 def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch):
     import asyncio
+
     from fastapi import HTTPException
+
     from api.routers import plugins as plugins_router
     from core.plugin_manager import PluginManager
 
@@ -530,6 +532,7 @@ def test_api_plugin_load_uses_plugin_manager_verification(monkeypatch):
 
 def test_test_runner_disables_json_report_when_plugin_missing(monkeypatch):
     import importlib.util
+
     from core.health.test_runner import TestRunner
 
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)

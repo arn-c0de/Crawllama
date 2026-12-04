@@ -1,7 +1,7 @@
 """Ollama LLM client with streaming support, retry logic, and hallucination detection."""
 import json
-import re
 import logging
+import re
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
