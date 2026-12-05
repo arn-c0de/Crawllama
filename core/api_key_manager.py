@@ -30,7 +30,7 @@ Example Usage:
 import json
 import os
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +44,7 @@ from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger
 from utils.redis_utils import connect_redis
 from utils.secure_hash import hmac_sha256_hex
+from utils.singleton import lazy_singleton
 
 logger = Logger.get(__name__)
 
@@ -204,20 +205,24 @@ class APIKeyManager:
         Returns:
             Tuple of (plaintext_key, key_id)
         """
-        # Check key limit
-        active_keys = self.list_keys(user_id, active_only=True)
-        if len(active_keys) >= self.max_keys_per_user:
-            raise ValueError(f"User already has maximum of {self.max_keys_per_user} active keys")
-        
+        # Calculate expiry
+        expiry_days = expiry_days if expiry_days is not None else self.default_expiry_days
+        if expiry_days < 0:
+            # A negative value used to mean "never expires" (only > 0 set a date)
+            raise ValueError("expiry_days must be 0 (no expiry) or positive")
+        expires_at = utcnow() + timedelta(days=expiry_days) if expiry_days > 0 else None
+
+        return self._issue_key(user_id, expires_at, metadata)
+
+    def _issue_key(
+        self, user_id: str, expires_at: datetime | None, metadata: dict[str, Any] | None,
+        *, source_hash: str | None = None,
+    ) -> tuple[str, str]:
         # Generate key
         plaintext_key = secrets.token_urlsafe(32)
         key_hash = self._hash_key(plaintext_key)
         key_id = secrets.token_urlsafe(16)
         
-        # Calculate expiry
-        expiry_days = expiry_days if expiry_days is not None else self.default_expiry_days
-        expires_at = utcnow() + timedelta(days=expiry_days) if expiry_days > 0 else None
-
         # Create API key object
         api_key = APIKey(
             key_id=key_id,
@@ -229,7 +234,7 @@ class APIKeyManager:
         )
         
         # Store key
-        self._store_key(api_key)
+        self._store_key(api_key, source_hash)
         
         logger.info(f"Generated API key, expires: {expires_at}")
         
@@ -273,20 +278,21 @@ class APIKeyManager:
         Returns:
             Tuple of (new_plaintext_key, new_key_id)
         """
-        # Validate old key
-        is_valid, user_id = self.validate_key(old_key)
-        if not is_valid:
+        source = self._update_key(self._hash_key(old_key), self._record_key_use)
+        if source is None or not source.is_active:
             raise ValueError("Invalid or expired API key")
-        
-        # Generate new key
-        new_key, new_key_id = self.generate_key(
-            user_id=user_id,
-            expiry_days=expiry_days,
-            metadata={"rotated_from": self._hash_key(old_key)}
+
+        days = self.default_expiry_days if expiry_days is None else expiry_days
+        if days < 0:
+            raise ValueError("expiry_days must be 0 (no expiry) or positive")
+        expires_at = utcnow() + timedelta(days=days) if days > 0 else None
+        if source.expires_at is not None and (expires_at is None or source.expires_at < expires_at):
+            expires_at = source.expires_at
+
+        new_key, new_key_id = self._issue_key(
+            source.user_id, expires_at, {"rotated_from": source.key_id}, source_hash=source.key_hash
         )
-        
-        logger.info(f"Rotated API key for user {user_id[:8]}..., new key_id: {new_key_id}")
-        
+        logger.info("Rotated API key, new key_id: %s", new_key_id)
         return new_key, new_key_id
     
     def get_key_owner(self, key_id: str) -> str | None:
@@ -339,12 +345,24 @@ class APIKeyManager:
         """
         keys = self._get_keys_by_user(user_id)
         
+        # Older records stored the source hash in rotation metadata. Resolve it
+        # against all owned keys, including revoked ones, before filtering.
+        source_ids = {key.key_hash: key.key_id for key in keys}
+        public_ids = set(source_ids.values())
         if active_only:
             keys = [k for k in keys if k.is_active and not k.is_expired()]
         
         # Convert to display format (hide key hash)
         result = []
         for key in keys:
+            metadata = dict(key.metadata)
+            if "rotated_from" in metadata:
+                source = metadata.pop("rotated_from")
+                if isinstance(source, str):
+                    if source in source_ids:
+                        metadata["rotated_from"] = source_ids[source]
+                    elif source in public_ids:
+                        metadata["rotated_from"] = source
             result.append({
                 "key_id": key.key_id,
                 "created_at": key.created_at.isoformat() if key.created_at else None,
@@ -352,7 +370,7 @@ class APIKeyManager:
                 "last_used": key.last_used.isoformat() if key.last_used else None,
                 "is_active": key.is_active,
                 "is_expired": key.is_expired(),
-                "metadata": key.metadata
+                "metadata": metadata
             })
         
         return result
@@ -401,13 +419,35 @@ class APIKeyManager:
         pipe.set(f"apikey:id:{key.key_id}", key.key_hash)
         pipe.sadd(f"apikey:user:{key.user_id}", key.key_id)
 
-    def _store_key(self, key: APIKey) -> None:
+    def _check_issuance(self, owner_keys: Iterable[APIKey], source_hash: str | None) -> None:
+        active = {key.key_hash for key in owner_keys if key.is_active and not key.is_expired()}
+        if source_hash is not None and source_hash not in active:
+            raise ValueError("Invalid or expired API key")
+        if len(active) >= self.max_keys_per_user:
+            raise ValueError(f"User already has maximum of {self.max_keys_per_user} active keys")
+
+    def _store_key(self, key: APIKey, source_hash: str | None) -> None:
         if self.redis_client is not None:
-            with self.redis_client.pipeline() as pipe:
-                self._queue_redis_key(pipe, key)
-                pipe.execute()
-            return
+            # Additions change the owner set. Revocations update the source record.
+            watched = [f"apikey:user:{key.user_id}"]
+            if source_hash is not None:
+                watched.append(f"apikey:hash:{source_hash}")
+            for _ in range(5):
+                with self.redis_client.pipeline() as pipe:
+                    try:
+                        pipe.watch(*watched)
+                        self._check_issuance(self._redis_owner_keys(pipe, key.user_id), source_hash)
+                        pipe.multi()
+                        self._queue_redis_key(pipe, key)
+                        pipe.execute()
+                        return
+                    except WatchError:
+                        continue
+            raise RuntimeError("API keys were modified concurrently")
+
         with self._file_keys() as keys:
+            owner_keys = (APIKey.from_dict(data) for data in keys.values() if data["user_id"] == key.user_id)
+            self._check_issuance(owner_keys, source_hash)
             keys[key.key_hash] = key.to_dict()
             self._save_file_keys(keys)
 
@@ -467,23 +507,26 @@ class APIKeyManager:
                 None,
             )
 
+    @staticmethod
+    def _redis_owner_keys(client, user_id: str) -> list[APIKey]:
+        key_ids = client.smembers(f"apikey:user:{user_id}")
+        if not key_ids:
+            return []
+        hashes = client.mget([f"apikey:id:{key_id}" for key_id in key_ids])
+        records = [f"apikey:hash:{key_hash}" for key_hash in hashes if key_hash is not None]
+        if not records:
+            return []
+        return [APIKey.from_dict(json.loads(value)) for value in client.mget(records) if value is not None]
+
     def _get_keys_by_user(self, user_id: str) -> list[APIKey]:
         if self.redis_client is not None:
-            key_ids = self.redis_client.smembers(f"apikey:user:{user_id}")
-            keys = (self._get_key_by_id(key_id) for key_id in key_ids)
-            return [key for key in keys if key is not None]
+            return self._redis_owner_keys(self.redis_client, user_id)
 
         with self._file_keys() as keys:
             return [APIKey.from_dict(data) for data in keys.values() if data["user_id"] == user_id]
 
 
-# Global API key manager instance
-_api_key_manager: APIKeyManager | None = None
-
-
+@lazy_singleton
 def get_api_key_manager() -> APIKeyManager:
     """Get the global API key manager instance."""
-    global _api_key_manager
-    if _api_key_manager is None:
-        _api_key_manager = APIKeyManager()
-    return _api_key_manager
+    return APIKeyManager()

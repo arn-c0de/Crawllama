@@ -10,22 +10,25 @@ import sys
 import time
 
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.constants import MAX_REQUEST_BODY_BYTES
 from api.dependencies import DistributedRateLimitExceeded
 from api.security_config import (
+    RATE_LIMIT_SECRET,
     _dev_bypass_allowed,
     _short_id,
     client_ip,
-    hash_api_key_for_logging,
 )
 from core.audit_logger import get_audit_logger
 from core.csrf_manager import validate_origin_header, validate_referer_header
+from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
 
@@ -90,20 +93,24 @@ class RequestBodyLimitMiddleware:
             return
 
         detail = f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."
-        content_length = Headers(scope=scope).get("content-length")
-        if content_length is not None:
-            try:
-                declared_bytes = int(content_length)
-            except ValueError:
-                declared_bytes = -1
-            if declared_bytes < 0:
+        headers = Headers(scope=scope)
+        lengths = headers.getlist("content-length")
+        declared_bytes = None
+        if lengths:
+            # At the ASGI boundary a declared length must be unambiguous ASCII decimal.
+            length = lengths[0]
+            if (len(lengths) != 1 or "transfer-encoding" in headers
+                    or not length.isascii() or not length.isdecimal()):
                 response = JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
                 await response(scope, receive, send)
                 return
-            if declared_bytes > MAX_REQUEST_BODY_BYTES:
+            digits = length.lstrip("0") or "0"
+            maximum = str(MAX_REQUEST_BODY_BYTES)
+            if (len(digits), digits) > (len(maximum), maximum):
                 response = JSONResponse({"detail": detail}, status_code=413)
                 await response(scope, receive, send)
                 return
+            declared_bytes = int(digits)
 
         received_bytes = 0
 
@@ -114,6 +121,11 @@ class RequestBodyLimitMiddleware:
                 received_bytes += len(message.get("body", b""))
                 if received_bytes > MAX_REQUEST_BODY_BYTES:
                     raise HTTPException(status_code=413, detail=detail)
+                if declared_bytes is not None and (
+                    received_bytes > declared_bytes
+                    or (not message.get("more_body", False) and received_bytes != declared_bytes)
+                ):
+                    raise HTTPException(status_code=400, detail="Content-Length does not match request body.")
             return message
 
         await self.app(scope, receive_with_limit, send)
@@ -122,6 +134,10 @@ class RequestBodyLimitMiddleware:
 async def add_security_headers(request: Request, call_next):
     """Add security headers to all responses."""
     response = await call_next(request)
+
+    # Protected responses can depend on X-API-Key even for the same URL.
+    if request.url.path not in PUBLIC_PATHS:
+        response.headers["Cache-Control"] = "no-store"
 
     # Content Security Policy - Prevent XSS attacks
     response.headers["Content-Security-Policy"] = (
@@ -211,6 +227,18 @@ async def csrf_origin_referer_middleware(request: Request, call_next):
     )
 
 
+def _log_endpoint(request: Request) -> str:
+    """Use a server-defined route template even for pre-routing rejections."""
+    route = request.scope.get("route")
+    if route is None:
+        for candidate in request.app.routes:
+            match, child_scope = candidate.matches(request.scope)
+            if match == Match.FULL:
+                route = child_scope.get("route", candidate)
+                break
+    return getattr(route, "path", None) or "<unmatched>"
+
+
 async def audit_logging_middleware(request: Request, call_next):
     """
     Audit logging middleware for security and compliance.
@@ -225,8 +253,8 @@ async def audit_logging_middleware(request: Request, call_next):
 
     # Get user identifier
     api_key = request.headers.get("X-API-Key", "")
-    if api_key and api_key != "dev":
-        user_id = _short_id(hash_api_key_for_logging(api_key))
+    if api_key:
+        user_id = _short_id(hmac_sha256_hex(api_key, key=RATE_LIMIT_SECRET))
     else:
         user_id = client_ip(request)
 
@@ -238,7 +266,7 @@ async def audit_logging_middleware(request: Request, call_next):
         response = await call_next(request)
         return response
     except Exception as e:
-        error = str(e)
+        error = type(e).__name__
         raise
     finally:
         response_time = time.time() - start_time
@@ -246,7 +274,7 @@ async def audit_logging_middleware(request: Request, call_next):
         try:
             audit_logger.log_api_request(
                 user_id=user_id,
-                endpoint=request.url.path,
+                endpoint=_log_endpoint(request),
                 method=request.method,
                 status_code=status_code,
                 response_time=response_time,
@@ -254,7 +282,16 @@ async def audit_logging_middleware(request: Request, call_next):
                 error=error
             )
         except Exception as audit_error:
-            logger.error(f"Audit logging failed: {audit_error}")
+            logger.error("Audit logging failed (%s)", type(audit_error).__name__)
+
+
+async def request_validation_response(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # A missing field can attach the entire submitted body to the error's input.
+    details = [
+        {key: error[key] for key in ("loc", "msg", "type")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
 
 
 async def distributed_rate_limit_response(request: Request, exc: DistributedRateLimitExceeded) -> JSONResponse:
@@ -268,19 +305,18 @@ async def distributed_rate_limit_response(request: Request, exc: DistributedRate
 async def log_requests(request: Request, call_next):
     """Log all requests with timing."""
     start_time = time.time()
-    logger.info(f"Request: {request.method} {request.url.path}")
 
     try:
         response = await call_next(request)
         duration = time.time() - start_time
         logger.info(
-            f"Response: {request.method} {request.url.path} "
+            f"Response: {request.method} {_log_endpoint(request)} "
             f"Status: {response.status_code} Duration: {duration:.3f}s"
         )
         response.headers["X-Process-Time"] = str(duration)
         return response
     except Exception as e:
-        logger.error(f"Request failed: {request.method} {request.url.path} Error: {e}")
+        logger.error("Request failed: %s %s (%s)", request.method, _log_endpoint(request), type(e).__name__)
         raise
 
 
@@ -298,6 +334,7 @@ def install_middleware(app: FastAPI) -> None:
     app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS_LIST)
     app.middleware("http")(csrf_origin_referer_middleware)
+    app.add_exception_handler(RequestValidationError, request_validation_response)
     app.add_exception_handler(DistributedRateLimitExceeded, distributed_rate_limit_response)
     app.middleware("http")(audit_logging_middleware)
     app.middleware("http")(log_requests)

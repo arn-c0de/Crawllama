@@ -40,9 +40,11 @@ class ContextAnalyzer:
         context_concepts = self._extract_concepts(context)
         response_concepts = self._extract_concepts(response)
         
-        # Calculate coverage (how many context concepts are addressed)
+        # Coverage = how much of the RESPONSE the context supports. Measured
+        # the other way round (share of context concepts the response
+        # repeats), every concise answer to a long page scored as misaligned.
         covered_concepts = context_concepts.intersection(response_concepts)
-        coverage = len(covered_concepts) / len(context_concepts) if context_concepts else 1.0
+        coverage = len(covered_concepts) / len(response_concepts) if response_concepts else 1.0
         
         # Find missing important concepts
         missing_concepts = context_concepts - response_concepts
@@ -64,7 +66,8 @@ class ContextAnalyzer:
     def _extract_concepts(self, text: str) -> set[str]:
         """Extract key concepts from text."""
         # Simple concept extraction (could be enhanced with NLP)
-        words = re.findall(r'\b[a-zA-Z]{4,}\b', text.lower())
+        # Unicode letters: [a-zA-Z] split "größe" into fragments
+        words = re.findall(r'\b[^\W\d_]{4,}\b', text.lower())
 
         return set(word for word in words if word not in CONCEPT_STOP_WORDS)
     
@@ -81,9 +84,12 @@ class ContextAnalyzer:
             
             for match in neg_matches:
                 negated_concept = match.group(1)
+                # The context says the same negated thing: agreement, not conflict
+                if re.search(rf'\b{re.escape(match.group(0))}\b', context_lower):
+                    continue
                 
                 # Check if positive form exists in context
-                if re.search(rf'\b{negated_concept}\b', context_lower):
+                if re.search(rf'\b{re.escape(negated_concept)}\b', context_lower):
                     contradictions.append({
                         "type": "negation_conflict",
                         "response_phrase": match.group(0),

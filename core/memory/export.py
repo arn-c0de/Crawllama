@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from utils.logger import Logger
+from utils.private_files import private_file_writer
 
 from .constants import CATEGORIES
 
@@ -32,7 +33,7 @@ class ExportImportMixin:
             True on success
         """
         try:
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with private_file_writer(filepath) as f:
                 json.dump(self.data, f, indent=2, ensure_ascii=False)
             logger.info(f"Exported memory to {filepath}")
             return True
@@ -60,12 +61,12 @@ class ExportImportMixin:
             json_file = export_path / f"memory_export_{timestamp}.json"
             txt_file = export_path / f"memory_export_{timestamp}.txt"
 
-            # Export JSON (complete data)
-            with open(json_file, 'w', encoding='utf-8') as f:
+            # Export JSON (complete data); both files hold PII -> owner-only
+            with private_file_writer(json_file) as f:
                 json.dump(self.data, f, indent=2, ensure_ascii=False)
 
             # Export human-readable text
-            with open(txt_file, 'w', encoding='utf-8') as f:
+            with private_file_writer(txt_file) as f:
                 stats = self._write_snapshot_header_and_summary(f)
                 for section in self._snapshot_sections():
                     self._write_snapshot_section(f, *section)

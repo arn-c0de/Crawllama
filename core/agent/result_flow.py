@@ -12,18 +12,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from core.agent.constants import (
-    PATTERN_1A,
-    PATTERN_1B,
-    PATTERN_2,
     URL_PATTERN,
+    extract_result_numbers,
 )
 from utils.validators import sanitize_exception_message, sanitize_url_for_logging
 
 logger = logging.getLogger("crawllama")
 
-# Result reference keywords ("quellen 2, 3 und 5")
-PLURAL_RESULT_KEYWORDS = ['quellen', 'ergebnisse', 'results', 'sources']
-SINGULAR_RESULT_KEYWORDS = ['quelle', 'ergebnis', 'result', 'source']
 
 # Keywords indicating the user wants to search WITHIN loaded page(s)
 SINGLE_PAGE_SEARCH_KEYWORDS = ["suche nach", "finde", "kontakt", "informationen über"]
@@ -121,31 +116,7 @@ class ResultFlow:
     @staticmethod
     def _extract_result_numbers(query: str) -> list[int]:
         """Extract all referenced result numbers (e.g. "quelle 2, 3 und 6")."""
-        query_lower = query.lower()
-        all_nums = []
-
-        # Pattern 1a: "quelle 2", "ergebnis 3", "quellen 5", etc. (with space)
-        all_nums.extend(int(m) for m in PATTERN_1A.findall(query_lower))
-
-        # Pattern 1b: "quellen: 1", "quelle: 2", etc. (with colon)
-        all_nums.extend(int(m) for m in PATTERN_1B.findall(query_lower))
-
-        # Plural forms or colon notation usually mean multiple bare numbers follow
-        has_plural = any(kw in query_lower for kw in PLURAL_RESULT_KEYWORDS)
-        has_colon = ':' in query_lower and any(
-            f"{kw}:" in query_lower
-            for kw in PLURAL_RESULT_KEYWORDS + SINGULAR_RESULT_KEYWORDS
-        )
-
-        # If plural form, colon format, OR we already found keyword-based numbers,
-        # extract all bare numbers as well
-        if has_plural or has_colon or all_nums:
-            for num in (int(m) for m in PATTERN_2.findall(query_lower)):
-                if 1 <= num <= 20 and num not in all_nums:  # Reasonable range
-                    all_nums.append(num)
-
-        # Remove duplicates and sort
-        return sorted(set(all_nums))
+        return extract_result_numbers(query)
 
     def _validate_result_numbers(self, result_nums: list[int]) -> tuple[list[int], str | None]:
         """
@@ -599,6 +570,12 @@ Return ONLY the search term."""
                 # Avoid logging or storing specific URLs
                 logger.info(f"[{i}/2] Loading page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
                 content = read_page(item["url"])
+                if content is None:
+                    # read_page returns None for robots.txt/blacklist/network failures
+                    return [], (
+                        f"Error: Page {i} could not be loaded. Possible reasons: blocked by "
+                        "robots.txt, URL on blacklist, or network error."
+                    )
                 pages.append({
                     "url": "REDACTED",
                     "title": item["title"],

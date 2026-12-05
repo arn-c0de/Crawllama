@@ -5,6 +5,7 @@ from typing import Any
 
 from core.model_registry import get_model_context_window
 from utils.text_cleaner import get_text_cleaner
+from utils.tokens import CHARS_PER_TOKEN
 
 logger = logging.getLogger("crawllama")
 
@@ -119,8 +120,7 @@ class ContextManager:
         Returns:
             List of text chunks
         """
-        # Convert tokens to characters (approximate: 4 chars per token)
-        CHARS_PER_TOKEN = 4
+        # Convert tokens to characters (approximate, see utils.tokens)
         chunk_chars = chunk_size * CHARS_PER_TOKEN
         overlap_chars = overlap * CHARS_PER_TOKEN
 
@@ -248,20 +248,19 @@ class ContextManager:
         """
         budget = self.allocate_budget(system_prompt, user_query, max_context_tokens)
 
-        prompt_parts = [system_prompt]
-
-        if context and budget.context_available > 0:
-            context = self.truncate(context, budget.context_available)
-            prompt_parts.append(f"\n\n**Context:**\n{context}")
-        elif context and budget.context_available <= 0:
+        context_budget = budget.context_available
+        if context and context_budget <= 0:
             logger.warning("Context dropped entirely - no budget remaining")
 
-        prompt_parts.append(f"\n\n**Question:** {user_query}")
+        full_prompt = self._assemble_prompt(system_prompt, user_query, context, context_budget)
 
-        full_prompt = "\n".join(prompt_parts)
-
-        # Final safety check
+        # Final safety check. Shrink the CONTEXT first: truncating the whole
+        # prompt cuts its tail, which is the question itself.
         prompt_tokens = self.estimate_tokens(full_prompt)
+        if prompt_tokens > self.prompt_budget and context and context_budget > 0:
+            context_budget = max(0, context_budget - (prompt_tokens - self.prompt_budget) - 20)
+            full_prompt = self._assemble_prompt(system_prompt, user_query, context, context_budget)
+            prompt_tokens = self.estimate_tokens(full_prompt)
         if prompt_tokens > self.prompt_budget:
             logger.warning(
                 "Prompt exceeds budget after allocation: %d > %d. Force-truncating.",
@@ -270,6 +269,16 @@ class ContextManager:
             full_prompt = self.truncate(full_prompt, self.prompt_budget)
 
         return full_prompt
+
+    def _assemble_prompt(
+        self, system_prompt: str, user_query: str, context: str | None, context_budget: int
+    ) -> str:
+        """Join system prompt, context truncated to ``context_budget`` and question."""
+        prompt_parts = [system_prompt]
+        if context and context_budget > 0:
+            prompt_parts.append(f"\n\n**Context:**\n{self.truncate(context, context_budget)}")
+        prompt_parts.append(f"\n\n**Question:** {user_query}")
+        return "\n".join(prompt_parts)
 
     def build_prioritized_context(
         self,

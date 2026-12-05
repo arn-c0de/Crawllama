@@ -4,7 +4,7 @@ import logging
 from langchain_core.tools import StructuredTool
 
 from core import telemetry
-from tools.page_reader import read_page
+from tools.page_reader import read_page, sanitize_crawled_content_for_llm
 from tools.rag import RAGManager, format_rag_results
 from tools.web_search import format_search_results, search_with_fallback
 from tools.wiki_lookup import wiki_lookup
@@ -44,57 +44,72 @@ class ToolRegistry:
 
         logger.info(f"Tool registry initialized (RAG: {self.rag_enabled}, max_results: {self.max_results}, region: {self.search_region})")
 
+    @staticmethod
+    def _run_tool(
+        span_name: str,
+        span_input: str,
+        call,
+        error_label: str,
+        failure_text: str,
+        empty_text: str | None = None,
+    ) -> str:
+        """Run one tool call inside its telemetry span.
+
+        An exception is logged as ``"<error_label> tool error"`` and returned to
+        the agent as ``"<failure_text>: <error>"``; an empty result becomes
+        ``empty_text`` when one is given.
+        """
+        with telemetry.tool_span(span_name, span_input):
+            try:
+                result = call()
+            except Exception as e:
+                logger.error(f"{error_label} tool error: {e}")
+                return f"{failure_text}: {e}"
+            if empty_text is not None and not result:
+                return empty_text
+            return result
+
     def _web_search_wrapper(self, query: str) -> str:
         """Web search tool wrapper."""
-        with telemetry.tool_span("web_search", query):
-            try:
-                results = search_with_fallback(
-                    query,
-                    max_results=self.max_results,
-                    region=self.search_region,
-                    ranking_profile=self.ranking_profile,
-                )
-                return format_search_results(results)
-            except Exception as e:
-                logger.error(f"Web search tool error: {e}")
-                return f"Search failed: {e}"
+        return self._run_tool(
+            "web_search", query,
+            lambda: format_search_results(search_with_fallback(
+                query,
+                max_results=self.max_results,
+                region=self.search_region,
+                ranking_profile=self.ranking_profile,
+            )),
+            "Web search", "Search failed",
+        )
 
     def _page_reader_wrapper(self, url: str) -> str:
         """Page reader tool wrapper."""
-        with telemetry.tool_span("read_page", url):
-            try:
-                content = read_page(url)
-                if content:
-                    return content
-                return "Failed to read page or page is empty."
-            except Exception as e:
-                logger.error(f"Page reader tool error: {e}")
-                return f"Page read failed: {e}"
+        return self._run_tool(
+            "read_page", url, lambda: read_page(url),
+            "Page reader", "Page read failed",
+            empty_text="Failed to read page or page is empty.",
+        )
 
     def _wiki_lookup_wrapper(self, query: str) -> str:
         """Wikipedia lookup tool wrapper."""
-        with telemetry.tool_span("wiki_lookup", query):
-            try:
-                result = wiki_lookup(query, lang="de", sentences=5)
-                if result:
-                    return result
-                return "No Wikipedia article found."
-            except Exception as e:
-                logger.error(f"Wikipedia tool error: {e}")
-                return f"Wikipedia lookup failed: {e}"
+        return self._run_tool(
+            "wiki_lookup", query,
+            # Anyone can edit Wikipedia: same injection filter and trust-boundary
+            # markers as crawled pages and search snippets.
+            lambda: sanitize_crawled_content_for_llm(wiki_lookup(query, lang="de", sentences=5) or ""),
+            "Wikipedia", "Wikipedia lookup failed",
+            empty_text="No Wikipedia article found.",
+        )
 
     def _rag_search_wrapper(self, query: str) -> str:
         """RAG search tool wrapper."""
         if not self.rag_enabled or not self.rag_manager:
             return "RAG is not enabled."
-
-        with telemetry.tool_span("rag_search", query):
-            try:
-                results = self.rag_manager.search(query, top_k=5)
-                return format_rag_results(results)
-            except Exception as e:
-                logger.error(f"RAG tool error: {e}")
-                return f"RAG search failed: {e}"
+        return self._run_tool(
+            "rag_search", query,
+            lambda: format_rag_results(self.rag_manager.search(query, top_k=5)),
+            "RAG", "RAG search failed",
+        )
 
     def get_tools(self) -> list[StructuredTool]:
         """

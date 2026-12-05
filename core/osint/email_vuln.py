@@ -7,13 +7,15 @@ BreachManager sources, and renders a vulnerability report.
 import hashlib
 import logging
 import os
+import re
 
+from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
 
 
-class EmailVulnerabilityIntel:
+class EmailVulnerabilityIntel(BreachManagerMixin):
     """
     Email Vulnerability Intelligence - Check for leaked credentials.
 
@@ -39,7 +41,7 @@ class EmailVulnerabilityIntel:
         self._breach_manager = None
         logger.info("Email Vulnerability Intelligence initialized")
 
-    def check_vulnerability(self, email: str) -> dict:
+    def check_vulnerability(self, email: str, manager_results: dict | None = None) -> dict:
         """
         Check if email appears in public vulnerability/breach databases.
 
@@ -79,12 +81,14 @@ class EmailVulnerabilityIntel:
         }
 
         try:
-            breach_sources = self._collect_breach_sources(email)
+            breach_sources, answered = self._collect_breach_sources(email, manager_results)
 
             results['breach_sources'] = breach_sources
             results['leak_count'] = len(breach_sources)
             results['vulnerable'] = results['leak_count'] > 0
             results['found_in'] = list(set(s['source'] for s in breach_sources))
+            if not results['vulnerable'] and not answered:
+                results['inconclusive'] = True
             results['severity'] = self._calculate_vulnerability_severity(results)
             results['recommendations'] = self._generate_security_recommendations(results)
 
@@ -93,27 +97,39 @@ class EmailVulnerabilityIntel:
         except Exception as e:
             logger.error(f"Error checking vulnerability for {email}: {e}")
             results['error'] = str(e)
+            if not results['vulnerable']:
+                results['inconclusive'] = True
+                results['severity'] = 'unknown'
+                results['recommendations'] = self._generate_security_recommendations(results)
 
         return results
 
-    def _collect_breach_sources(self, email: str) -> list[dict]:
-        """Gather breach records for an email from all configured sources."""
-        # 1. Local TXT lists (active - works immediately)
-        breach_sources = list(self._check_public_lists(email))
+    def _collect_breach_sources(self, email: str, manager_results: dict | None = None) -> tuple[list[dict], bool]:
+        """Gather breach records for an email from all configured sources.
 
-        # 2. LeakCheck.io free API (3 requests/day)
-        breach_sources.extend(self._check_leakcheck_api(email))
-
-        # 3. Additional breach sources via BreachManager
-        if self._breach_manager is None:
-            from core.osint.sources import create_default_manager
-            self._breach_manager = create_default_manager()
-
-        manager_results = self._breach_manager.query_all(email)
+        ``manager_results``: a BreachManager.query_all() result the caller
+        already has (the email flow runs the breach check first).
+        """
+        manager_results = self._breach_query(email, manager_results)
+        queried = manager_results.get("sources_queried", [])
+        answered = any_source_answered(manager_results)
+        breach_sources = []
+        # With an index, LocalDB checks SQLite only. Keep the text-file
+        # scan in that case as the directory can contain additional lists,
+        # but skip lists already imported into the index: the importer
+        # stores the file name as the row's source, so the same leak would
+        # otherwise be counted twice.
+        if "local_db" in queried and os.path.isfile("data/breaches/breach_index.db"):
+            indexed_files = {
+                breach.get('Name')
+                for breach in manager_results.get('breaches', [])
+                if breach.get('Source') == "LocalDB"
+            }
+            local, local_answered = self._check_public_lists(email)
+            breach_sources.extend(s for s in local if s.get('file') not in indexed_files)
+            answered |= local_answered
         for breach in manager_results.get('breaches', []):
             source_name = breach.get('Source', 'Unknown')
-            if source_name in ("LeakCheck", "LocalDB"):
-                continue  # already covered by the checks above
             breach_sources.append({
                 'source': source_name,
                 'date': breach.get('BreachDate', 'Unknown'),
@@ -121,7 +137,7 @@ class EmailVulnerabilityIntel:
                 'description': breach.get('Description') or breach.get('Title', 'Unknown'),
                 'metadata': breach.get('Metadata')
             })
-        return breach_sources
+        return breach_sources, answered
 
     def _generate_email_hashes(self, email: str) -> dict[str, str]:
         """
@@ -148,7 +164,7 @@ class EmailVulnerabilityIntel:
         logger.debug(f"Generated hashes for email lookup: MD5={hashes['md5'][:8]}...")
         return hashes
 
-    def _check_public_lists(self, email: str) -> list[dict]:
+    def _check_public_lists(self, email: str) -> tuple[list[dict], bool]:
         """
         Check public TXT lists and combo lists.
 
@@ -163,9 +179,10 @@ class EmailVulnerabilityIntel:
             email: Email address
 
         Returns:
-            List of findings from public lists
+            Findings and whether a list was successfully read
         """
         logger.info(f"Checking public lists for: {sanitize_for_logging(email, 'email')}")
+        answered = False
         found_in_lists = []
 
         # Check if local breach files exist
@@ -174,9 +191,14 @@ class EmailVulnerabilityIntel:
         if not os.path.exists(breach_dir):
             logger.info(f"Breach data directory not found: {breach_dir}")
             logger.info("To enable: Create ./data/breaches/ and add public breach lists")
-            return found_in_lists
+            return found_in_lists, answered
 
         logger.info(f"Scanning {breach_dir} for breach data...")
+        # The address as a whole field: a substring test also "found"
+        # a@b.de inside xa@b.de or a@b.dev.
+        email_re = re.compile(
+            rf"(?<![\w.%+-]){re.escape(email.strip())}(?![\w-]|\.\w)", re.IGNORECASE
+        )
 
         try:
             # Scan all TXT files in breach directory
@@ -192,7 +214,7 @@ class EmailVulnerabilityIntel:
                     with open(file_path, encoding='utf-8', errors='ignore') as f:
                         for line_num, line in enumerate(f, 1):
                             # Check if email is in the line
-                            if email.lower() in line.lower():
+                            if email_re.search(line):
                                 found_in_lists.append({
                                     'source': f'Local List: {filename}',
                                     'file': filename,
@@ -204,82 +226,14 @@ class EmailVulnerabilityIntel:
                                 logger.warning(f"Email found in {filename} at line {line_num}")
                                 break  # Stop after first match per file
 
+                    answered = True
                 except Exception as e:
                     logger.error(f"Error scanning {filename}: {e}")
 
         except Exception as e:
             logger.error(f"Error accessing breach directory: {e}")
 
-        return found_in_lists
-
-    def _check_leakcheck_api(self, email: str) -> list[dict]:
-        """
-        Check LeakCheck.io API (FREE tier available).
-
-        FREE API: 3 requests/day without auth
-        Returns: Source names, sometimes password hashes/parts
-
-        Args:
-            email: Email address
-
-        Returns:
-            List of breach findings with password info if available
-        """
-        found_breaches = []
-
-        try:
-            import requests
-
-            # LeakCheck public API (free tier)
-            url = "https://leakcheck.io/api/public"
-
-            logger.info(f"Checking LeakCheck.io for: {sanitize_for_logging(email, 'email')}")
-
-            # Pass the address as a query parameter so "+" etc. are encoded
-            response = requests.get(url, params={'check': email}, timeout=10)
-
-            if response.status_code == 200:
-                data = response.json()
-
-                if data.get('found'):
-                    # Parse results with password info
-                    results = data.get('result', [])
-                    
-                    for result in results:
-                        breach_data = {
-                            'source': f"LeakCheck: {result.get('source', 'Unknown')}",
-                            'date': result.get('date', 'Unknown'),
-                            'type': 'breach',
-                            'description': f"Email found in {result.get('source', 'breach')}"
-                        }
-                        
-                        # Add password info if available (masked)
-                        if result.get('password'):
-                            pw = result.get('password')
-                            # Mask password: show first char + asterisks
-                            breach_data['password_hint'] = pw[0] + '*' * min(len(pw)-1, 8) if pw else None
-                            breach_data['password_length'] = len(pw)
-                        
-                        # Add hash if available
-                        if result.get('hash'):
-                            breach_data['password_hash'] = result.get('hash')[:12] + '...'
-                        
-                        found_breaches.append(breach_data)
-                    
-                    logger.warning(f"LeakCheck: Email found in {len(found_breaches)} breaches")
-                else:
-                    logger.info("LeakCheck: No breaches found")
-            elif response.status_code == 429:
-                logger.warning("LeakCheck: Rate limit reached (3/day free tier)")
-            else:
-                logger.warning(f"LeakCheck API returned status {response.status_code}")
-
-        except ImportError:
-            logger.info("requests library not installed - LeakCheck check skipped")
-        except Exception as e:
-            logger.error(f"LeakCheck API error: {e}")
-
-        return found_breaches
+        return found_in_lists, answered
 
     def _calculate_vulnerability_severity(self, results: dict) -> str:
         """
@@ -293,6 +247,8 @@ class EmailVulnerabilityIntel:
         """
         leak_count = results['leak_count']
 
+        if results.get('inconclusive'):
+            return 'unknown'
         if leak_count == 0:
             return 'none'
         elif leak_count == 1:
@@ -340,6 +296,11 @@ class EmailVulnerabilityIntel:
             if 'paste' in found_in:
                 recommendations.append("📋 Found in paste dump - credentials may be actively exploited")
 
+        elif results.get('inconclusive'):
+            recommendations.extend([
+                "❔ Check could not be completed: no breach source answered",
+                "🔁 Retry later or configure a breach source",
+            ])
         else:
             recommendations.extend([
                 "✅ No vulnerabilities found in public databases",
@@ -374,6 +335,9 @@ class EmailVulnerabilityIntel:
             report += f"   Leak Count: {results['leak_count']}\n"
             report += f"   Severity: {results['severity'].upper()}\n"
             report += f"   Found In: {', '.join(results['found_in']) if results['found_in'] else 'N/A'}\n\n"
+        elif results.get('inconclusive'):
+            report += "❔ STATUS: UNKNOWN\n\n"
+            report += "   No breach source could be queried\n\n"
         else:
             report += "✅ STATUS: CLEAN\n\n"
             report += "   No vulnerabilities detected in public databases\n\n"

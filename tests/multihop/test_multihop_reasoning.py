@@ -80,7 +80,6 @@ class TestMultiHopReasoning:
         # Mock LLM responses
         mock_ollama_instance = Mock()
         mock_ollama_instance.generate = Mock(side_effect=[
-            "EINFACH",  # Router classification
             "Initial search result",  # Initial search
             "VOLLSTÄNDIG: JA\nFEHLENDE_INFO: None\nVERTRAUEN: 90",  # Analysis
             "Final answer to the question"  # Synthesis
@@ -115,9 +114,9 @@ class TestMultiHopReasoning:
         # NOTE: markers must match the actual (English) analysis/critique prompts
         # the agent emits (COMPLETE/CONFIDENCE). The search nodes call the tool,
         # not the LLM, so only LLM (generate) calls appear here in order:
-        # router -> analyze#1 -> follow-up-query -> analyze#2 -> synthesize -> critique.
+        # analyze#1 -> follow-up-query -> analyze#2 -> synthesize -> critique
+        # (the router node makes no LLM call).
         mock_ollama_instance.generate = Mock(side_effect=[
-            "KOMPLEX",  # Router: complex query
             "COMPLETE: NO\nMISSING_INFO: Need more details\nCONFIDENCE: 40",  # analyze #1 -> continue
             "Follow-up query",  # follow-up query generation
             "COMPLETE: YES\nMISSING_INFO: None\nCONFIDENCE: 85",  # analyze #2 -> complete
@@ -155,7 +154,6 @@ class TestMultiHopReasoning:
         # Always say we need more info
         mock_ollama_instance = Mock()
         mock_ollama_instance.generate = Mock(side_effect=[
-            "KOMPLEX",
             "",
             "VOLLSTÄNDIG: NEIN\nFEHLENDE_INFO: Need more\nVERTRAUEN: 30",
             "query 1",

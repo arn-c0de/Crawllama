@@ -52,11 +52,24 @@ def _lookup_in(subject: str, lang: str, sentences: int) -> str | None:
         titles = wikipedia.search(subject, results=3)
         if not titles:
             return None
-        try:
-            page = wikipedia.page(titles[0], auto_suggest=False)
-        except wikipedia.DisambiguationError as e:
-            options = ", ".join(e.options[:5])
-            return f"Ambiguous term. Possible meanings: {options}"
+        # A disambiguation page as first hit is common ("Merkur"); the next
+        # hits are often the actual article, so try them before giving up.
+        page = None
+        ambiguous_options: list[str] = []
+        for title in titles:
+            try:
+                page = wikipedia.page(title, auto_suggest=False)
+                break
+            except wikipedia.DisambiguationError as e:
+                ambiguous_options = ambiguous_options or list(e.options[:5])
+            except wikipedia.PageError:
+                # A search hit without a loadable page (renamed/deleted):
+                # try the next hit instead of giving up on all of them.
+                continue
+        if page is None:
+            if ambiguous_options:
+                return f"Ambiguous term. Possible meanings: {', '.join(ambiguous_options)}"
+            return None
         summary = wikipedia.summary(page.title, sentences=sentences, auto_suggest=False)
     logger.info(f"Found Wikipedia page: {page.title} ({lang})")
     return f"Wikipedia ({lang}): {page.title} - {page.url}\n{summary}"
@@ -111,7 +124,7 @@ def wiki_search(query: str, lang: str = "de", results: int = 5) -> list[str]:
     Returns:
         List of page titles
     """
-    logger.info(f"Wikipedia search: '{query}'")
+    logger.info("Starting Wikipedia search")
 
     try:
         with _wikipedia_language(lang):

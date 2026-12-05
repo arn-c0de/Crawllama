@@ -38,6 +38,7 @@ class FactChecker:
         self.wikipedia_timeout = config.get("wikipedia_timeout", 5.0)  # 5 seconds default timeout
         self.max_cache_size = config.get("max_cache_size", 100)  # Default: 100 entries
         self.cache = LRUCache(max_size=self.max_cache_size)
+        self._compared = False
         
     def _call_with_timeout(self, func, timeout: float, *args, **kwargs):
         """
@@ -93,12 +94,16 @@ class FactChecker:
                 "verified": False,
                 "confidence": 0.0,
                 "sources": [],
-                "contradictions": []
+                "contradictions": [],
+                # False if no source could actually compare the claim (library
+                # missing, offline, timeout): unchecked, not refuted.
+                "checked": False,
             }
             
             # Wikipedia fact check
             if self.wikipedia_enabled:
                 wiki_result = self._check_wikipedia(claim)
+                result["checked"] = result["checked"] or wiki_result.get("checked", False)
                 result["sources"].extend(wiki_result["sources"])
                 if wiki_result["verified"]:
                     result["verified"] = True
@@ -107,6 +112,7 @@ class FactChecker:
             # Web search fact check (if enabled)
             if self.web_search_enabled:
                 web_result = self._check_web_search(claim)
+                result["checked"] = result["checked"] or web_result.get("checked", False)
                 result["sources"].extend(web_result["sources"])
                 if web_result["verified"]:
                     result["verified"] = True
@@ -122,12 +128,14 @@ class FactChecker:
             logger.debug("Wikipedia module not available")
             return self._unverified_result()
 
+        self._compared = False  # set once a Wikipedia text was compared
         try:
             key_terms = self._extract_key_terms(claim)
 
             for term in key_terms[:2]:  # Limited to 2 terms for speed
                 cached = self.cache.get(term)
                 if cached:
+                    self._compared = True
                     # Cached terms are never re-fetched, even on a similarity miss
                     result = self._match_cached_entry(claim, cached)
                     if result:
@@ -141,7 +149,7 @@ class FactChecker:
         except Exception as e:
             logger.warning(f"Wikipedia fact check failed: {e}")
 
-        return self._unverified_result()
+        return {**self._unverified_result(), "checked": self._compared}
 
     def _match_cached_entry(self, claim: str, cached: dict[str, Any]) -> dict[str, Any] | None:
         """Verify claim against a cached Wikipedia entry, if similar enough."""
@@ -187,6 +195,7 @@ class FactChecker:
                 logger.debug(f"Wikipedia page fetch timed out for '{page_title}'")
                 return None
 
+            self._compared = True
             content = page.content[:300]  # Small content slice for speed
             similarity = self._calculate_similarity(claim.lower(), content.lower())
 
@@ -211,6 +220,7 @@ class FactChecker:
         """Build a verified fact-check result with a single Wikipedia source."""
         return {
             "verified": True,
+            "checked": True,
             "confidence": similarity,
             "sources": [{
                 "type": "wikipedia",

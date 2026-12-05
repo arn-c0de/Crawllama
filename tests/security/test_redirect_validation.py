@@ -70,7 +70,7 @@ def test_redirect_drops_credentials_on_origin_change(monkeypatch):
 
     fetcher._validate_and_follow_redirects(
         "https://example.com/page", "GET", 5,
-        {"Authorization": "test-auth", "X-API-Key": "test-key", "Accept": "text/html"},
+        {"Authorization": "test-auth", "X-API-Key": "test-key", "X-Service-Token": "custom", "Accept": "text/html"},
         auth=("user", "test-password"), cookies={"session": "test-session"},
         cert="test-cert.pem", params={"token": "test-token"},
     )
@@ -524,3 +524,39 @@ class TestEdgeCases:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+@pytest.mark.parametrize("status", [301, 302, 303])
+def test_redirect_to_get_discards_upload_and_payload_headers(monkeypatch, status):
+    fetcher = SafeFetcher(use_robots=False)
+    monkeypatch.setattr(fetcher, "_assert_redirect_safe", lambda url: None)
+    transport = Mock(side_effect=[
+        Mock(status_code=status, headers={"Location": "/result"}), Mock(status_code=200),
+    ])
+    monkeypatch.setattr(fetcher, "_request_with_retry", transport)
+    fetcher._validate_and_follow_redirects(
+        "https://example.com/upload", "post", 5,
+        {"Content-Type": "multipart/form-data", "Content-Length": "10", "Accept": "text/plain"},
+        files={"document": ("test.txt", b"sample")},
+    )
+    forwarded = transport.call_args.kwargs
+    assert forwarded["method"] == "GET"
+    assert "files" not in forwarded
+    assert forwarded["headers"] == {"Accept": "text/plain"}
+
+
+@pytest.mark.parametrize("status", [307, 308])
+def test_redirect_preserves_body_only_on_same_origin(monkeypatch, status):
+    fetcher = SafeFetcher(use_robots=False)
+    monkeypatch.setattr(fetcher, "_assert_redirect_safe", lambda url: None)
+    transport = Mock(side_effect=[
+        Mock(status_code=status, headers={"Location": "/next"}),
+        Mock(status_code=status, headers={"Location": "https://other.example/next"}),
+    ])
+    monkeypatch.setattr(fetcher, "_request_with_retry", transport)
+    with pytest.raises(ValueError, match="different origin"):
+        fetcher._validate_and_follow_redirects(
+            "https://example.com/form", "POST", 5, {}, json={"field": "sample"},
+        )
+    assert transport.call_count == 2
+    assert transport.call_args.kwargs["json"] == {"field": "sample"}

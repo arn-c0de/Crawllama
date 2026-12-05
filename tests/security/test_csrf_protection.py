@@ -408,3 +408,25 @@ class TestCSRFSecurity:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Real-IP"])
+def test_forwarded_requests_require_auth_even_from_local_proxy(monkeypatch, header):
+    monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "true")
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345))
+    headers = {header: "127.0.0.1"}
+    assert client.get("/admin/roles/me", headers=headers).status_code == 401
+    assert client.get("/dev/api-key", headers=headers).status_code == 404
+
+
+def test_dev_key_uses_startup_key_origin(monkeypatch):
+    from api.routers import system
+
+    monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "true")
+    monkeypatch.delenv("CRAWLLAMA_API_KEY", raising=False)
+    monkeypatch.setattr(system, "API_KEY_EPHEMERAL", False)
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345))
+    response = client.get("/dev/api-key")
+    assert response.status_code == 200
+    assert response.json()["status"] == "info"
+    assert "api_key" not in response.json()

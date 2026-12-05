@@ -16,6 +16,10 @@ class GlobalRegistry:
     
     _instances: dict[str, Any] = {}
     _factories: dict[str, Callable[[], Any]] = {}
+    # Instances whose factory is itself a process-wide singleton: the registry
+    # does not keep its own copy, so clearing either side cannot leave the
+    # registry and the API holding different instances.
+    _delegated: set[str] = set()
     _lock = threading.Lock()
     
     @classmethod
@@ -29,6 +33,7 @@ class GlobalRegistry:
         """
         with cls._lock:
             cls._factories[name] = factory
+            cls._delegated.discard(name)
             logger.debug(f"Registered factory: {name}")
     
     @classmethod
@@ -52,6 +57,9 @@ class GlobalRegistry:
                 logger.debug(f"Using cached instance: {name}")
                 return cls._instances[name]
             
+            if name in cls._delegated and factory is None:
+                return cls._factories[name]()
+
             # Get factory
             factory_func = factory or cls._factories.get(name)
             if factory_func is None:
@@ -93,16 +101,52 @@ class GlobalRegistry:
             else:
                 cls._instances.clear()
                 logger.info("Cleared all instances")
+            delegated = [n for n in cls._delegated if name in (None, n)]
+        for delegated_name in delegated:
+            # Reset the underlying singleton too (outside the registry lock:
+            # its cache_clear takes its own lock). Shut the current instance
+            # down first, so plugin shutdown/cleanup hooks run and their
+            # modules leave sys.modules instead of lingering unreachable.
+            singleton = _DELEGATED_SINGLETONS.get(delegated_name, lambda: None)()
+            peek = getattr(singleton, "peek", None)
+            current = peek() if peek else None
+            shutdown = getattr(current, "shutdown_all", None)
+            if callable(shutdown):
+                try:
+                    shutdown()
+                except Exception as e:
+                    logger.error(f"Error shutting down {delegated_name}: {e}")
+            cache_clear = getattr(singleton, "cache_clear", None)
+            if cache_clear:
+                cache_clear()
     
     @classmethod
     def has(cls, name: str) -> bool:
         """Check if instance exists in registry."""
-        return name in cls._instances
+        with cls._lock:
+            return name in cls._instances or cls._delegated_is_initialized(name)
+
+    @classmethod
+    def _delegated_is_initialized(cls, name: str) -> bool:
+        singleton = _DELEGATED_SINGLETONS.get(name)
+        return name in cls._delegated and singleton is not None and singleton().peek() is not None
+
+    @classmethod
+    def register_delegated(cls, name: str, factory: Callable[[], Any]) -> None:
+        """Register a factory that is a singleton itself (see ``_delegated``)."""
+        with cls._lock:
+            cls._factories[name] = factory
+            cls._delegated.add(name)
+            cls._instances.pop(name, None)
     
     @classmethod
     def list_instances(cls) -> list:
         """Get list of all registered instance names."""
-        return list(cls._instances.keys())
+        with cls._lock:
+            return list(cls._instances) + [
+                name for name in cls._delegated
+                if name not in cls._instances and cls._delegated_is_initialized(name)
+            ]
     
     @classmethod
     def list_factories(cls) -> list:
@@ -139,9 +183,18 @@ def _create_unified_loader():
 
 
 def _create_plugin_manager():
-    """Factory for PluginManager."""
-    from core.plugin_manager import PluginManager
-    return PluginManager()
+    """Factory for PluginManager (the same instance the API uses)."""
+    from core.plugins import get_plugin_manager as _shared_plugin_manager
+    return _shared_plugin_manager()
+
+
+def _shared_plugin_manager_singleton():
+    """The lazy singleton behind ``_create_plugin_manager`` (for clearing it)."""
+    from core.plugins import get_plugin_manager as _shared_plugin_manager
+    return _shared_plugin_manager
+
+
+_DELEGATED_SINGLETONS = {"plugin_manager": _shared_plugin_manager_singleton}
 
 
 def _create_safe_fetcher():
@@ -155,7 +208,7 @@ GlobalRegistry.register_factory("performance_tracker", _create_performance_track
 GlobalRegistry.register_factory("alert_system", _create_alert_system)
 GlobalRegistry.register_factory("system_monitor", _create_system_monitor)
 GlobalRegistry.register_factory("unified_loader", _create_unified_loader)
-GlobalRegistry.register_factory("plugin_manager", _create_plugin_manager)
+GlobalRegistry.register_delegated("plugin_manager", _create_plugin_manager)
 GlobalRegistry.register_factory("safe_fetcher", _create_safe_fetcher)
 
 

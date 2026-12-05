@@ -1,4 +1,5 @@
 """RAG (Retrieval-Augmented Generation) with ChromaDB."""
+import functools
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,6 +18,32 @@ def _dedupe_by_id(texts: list[str], metadatas: list[dict], ids: list[str]):
     seen: set[str] = set()
     kept = [(t, m, i) for t, m, i in zip(texts, metadatas, ids, strict=False) if not (i in seen or seen.add(i))]
     return [t for t, _, _ in kept], [m for _, m, _ in kept], [i for _, _, i in kept]
+
+
+def _fallback_stats() -> dict:
+    return {"name": "fallback", "document_count": 0}
+
+
+def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
+    """Shared ChromaDB guard for RAGManager methods (graceful degradation).
+
+    In fallback mode (ChromaDB unavailable) log ``skipped`` and return
+    ``default()``; an exception from the method is logged as ``failed`` and
+    also yields ``default()`` instead of propagating.
+    """
+    def decorator(method):
+        @functools.wraps(method)
+        def wrapper(self, *args, **kwargs):
+            if self.fallback_mode:
+                logger.warning(f"ChromaDB not available - {skipped}")
+                return default()
+            try:
+                return method(self, *args, **kwargs)
+            except Exception as e:
+                logger.error(f"{failed}: {e}")
+                return default()
+        return wrapper
+    return decorator
 
 
 class RAGManager:
@@ -83,6 +110,7 @@ class RAGManager:
             self.client = None
             self.collection = None
 
+    @_chroma_guarded("skipping document addition", "Failed to add documents")
     def add_documents(
         self,
         texts: list[str],
@@ -99,10 +127,6 @@ class RAGManager:
             ids: Optional custom IDs (auto-generated if not provided)
             use_batch: Use batch processing for large document sets
         """
-        if self.fallback_mode:
-            logger.warning("ChromaDB not available - skipping document addition")
-            return
-            
         if not texts:
             logger.warning("No texts to add")
             return
@@ -118,22 +142,17 @@ class RAGManager:
         # Duplicate IDs (e.g. the same text twice) make Chroma reject the whole add
         texts, metadatas, ids = _dedupe_by_id(texts, metadatas, ids)
 
-        try:
-            # Use batch processing for large sets
-            if use_batch and len(texts) > self.batch_size:
-                logger.info(f"Using batch processing for {len(texts)} documents")
-                self._add_documents_batch(texts, metadatas, ids)
-            else:
-                self.collection.add(
-                    documents=texts,
-                    metadatas=metadatas,
-                    ids=ids
-                )
-                logger.info(f"Added {len(texts)} documents to RAG")
-
-        except Exception as e:
-            logger.error(f"Failed to add documents: {e}")
-            # Don't raise - graceful degradation
+        # Use batch processing for large sets
+        if use_batch and len(texts) > self.batch_size:
+            logger.info(f"Using batch processing for {len(texts)} documents")
+            self._add_documents_batch(texts, metadatas, ids)
+        else:
+            self.collection.add(
+                documents=texts,
+                metadatas=metadatas,
+                ids=ids
+            )
+            logger.info(f"Added {len(texts)} documents to RAG")
 
     def _add_documents_batch(
         self,
@@ -173,6 +192,7 @@ class RAGManager:
 
         logger.info(f"Batch processing complete: {added_count} documents added")
 
+    @_chroma_guarded("returning empty search results", "RAG search failed", default=list)
     def search(
         self,
         query: str,
@@ -192,50 +212,41 @@ class RAGManager:
         Returns:
             List of result dictionaries with text, metadata, distance, relevance
         """
-        if self.fallback_mode:
-            logger.warning("ChromaDB not available - returning empty search results")
-            return []
-            
-        logger.info(f"RAG search: '{query}' (top_k={top_k}, min_relevance={min_relevance})")
+        logger.info("RAG search (top_k=%s, min_relevance=%s)", top_k, min_relevance)
 
-        try:
-            query_params = {
-                "query_texts": [query],
-                "n_results": top_k
-            }
+        query_params = {
+            "query_texts": [query],
+            "n_results": top_k
+        }
 
-            if filter_metadata:
-                query_params["where"] = filter_metadata
+        if filter_metadata:
+            query_params["where"] = filter_metadata
 
-            results = self.collection.query(**query_params)
+        results = self.collection.query(**query_params)
 
-            # Format results with relevance score
-            formatted_results = []
-            for text, metadata, distance, doc_id in zip(
-                results["documents"][0],
-                results["metadatas"][0],
-                results["distances"][0],
-                results["ids"][0],
-                strict=False,
-            ):
-                relevance = 1.0 - distance  # Convert distance to relevance score
+        # Format results with relevance score
+        formatted_results = []
+        for text, metadata, distance, doc_id in zip(
+            results["documents"][0],
+            results["metadatas"][0],
+            results["distances"][0],
+            results["ids"][0],
+            strict=False,
+        ):
+            relevance = 1.0 - distance  # Convert distance to relevance score
 
-                # Filter by minimum relevance
-                if relevance >= min_relevance:
-                    formatted_results.append({
-                        "text": text,
-                        "metadata": metadata,
-                        "distance": distance,
-                        "relevance": relevance,
-                        "id": doc_id,
-                    })
+            # Filter by minimum relevance
+            if relevance >= min_relevance:
+                formatted_results.append({
+                    "text": text,
+                    "metadata": metadata,
+                    "distance": distance,
+                    "relevance": relevance,
+                    "id": doc_id,
+                })
 
-            logger.info(f"Found {len(formatted_results)} relevant documents (after filtering)")
-            return formatted_results
-
-        except Exception as e:
-            logger.error(f"RAG search failed: {e}")
-            return []
+        logger.info(f"Found {len(formatted_results)} relevant documents (after filtering)")
+        return formatted_results
 
     def multi_query_search(
         self,
@@ -259,7 +270,7 @@ class RAGManager:
         logger.info(f"Multi-query search: {len(queries)} queries")
 
         all_results = []
-        seen_ids = set()
+        best_by_id: dict[str, dict] = {}
 
         # Use ThreadPoolExecutor for parallel searches
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
@@ -269,21 +280,23 @@ class RAGManager:
             }
 
             for future in as_completed(future_to_query):
-                query = future_to_query[future]
                 try:
                     results = future.result()
 
                     if deduplicate:
+                        # Keep each document's BEST score: the futures finish in
+                        # arbitrary order, so "first seen" was a random variant.
                         for result in results:
-                            doc_id = result["id"]
-                            if doc_id not in seen_ids:
-                                seen_ids.add(doc_id)
-                                all_results.append(result)
+                            kept = best_by_id.get(result["id"])
+                            if kept is None or result.get("relevance", 0) > kept.get("relevance", 0):
+                                best_by_id[result["id"]] = result
                     else:
                         all_results.extend(results)
 
                 except Exception as e:
-                    logger.error(f"Search failed for query '{query}': {e}")
+                    logger.error("Search failed (%s)", type(e).__name__)
+
+        all_results.extend(best_by_id.values())
 
         # Sort by relevance
         all_results.sort(key=lambda x: x.get("relevance", 0), reverse=True)
@@ -310,7 +323,7 @@ class RAGManager:
             Blended search results sorted by ``hybrid_score`` descending
         """
         weight = max(0.0, min(1.0, float(semantic_weight)))
-        logger.info(f"Hybrid search: '{query}' (semantic_weight={weight})")
+        logger.info("Hybrid search (semantic_weight=%s)", weight)
 
         # Generate query variants for better candidate recall
         query_variants = [
@@ -356,6 +369,7 @@ class RAGManager:
         blended.sort(key=lambda r: r["hybrid_score"], reverse=True)
         return blended[:top_k]
 
+    @_chroma_guarded("skipping document deletion", "Failed to delete documents")
     def delete_documents(self, ids: list[str]) -> None:
         """
         Delete documents by ID.
@@ -363,34 +377,20 @@ class RAGManager:
         Args:
             ids: List of document IDs to delete
         """
-        if self.fallback_mode:
-            logger.warning("ChromaDB not available - skipping document deletion")
-            return
-            
-        try:
-            self.collection.delete(ids=ids)
-            logger.info(f"Deleted {len(ids)} documents")
+        self.collection.delete(ids=ids)
+        logger.info(f"Deleted {len(ids)} documents")
 
-        except Exception as e:
-            logger.error(f"Failed to delete documents: {e}")
-
+    @_chroma_guarded("skipping collection clearing", "Failed to clear collection")
     def clear_collection(self) -> None:
         """Clear all documents from the collection."""
-        if self.fallback_mode:
-            logger.warning("ChromaDB not available - skipping collection clearing")
-            return
-            
-        try:
-            self.client.delete_collection(self.collection.name)
-            self.collection = self.client.create_collection(
-                name=self.collection.name,
-                metadata={"hnsw:space": "cosine"}
-            )
-            logger.info("Collection cleared")
+        self.client.delete_collection(self.collection.name)
+        self.collection = self.client.create_collection(
+            name=self.collection.name,
+            metadata={"hnsw:space": "cosine"}
+        )
+        logger.info("Collection cleared")
 
-        except Exception as e:
-            logger.error(f"Failed to clear collection: {e}")
-
+    @_chroma_guarded("returning fallback stats", "Failed to get stats", default=_fallback_stats)
     def get_stats(self) -> dict:
         """
         Get collection statistics.
@@ -398,20 +398,11 @@ class RAGManager:
         Returns:
             Dictionary with stats
         """
-        if self.fallback_mode:
-            logger.warning("ChromaDB not available - returning fallback stats")
-            return {"name": "fallback", "document_count": 0}
-            
-        try:
-            count = self.collection.count()
-            return {
-                "name": self.collection.name,
-                "document_count": count
-            }
-
-        except Exception as e:
-            logger.error(f"Failed to get stats: {e}")
-            return {"name": "fallback", "document_count": 0}
+        count = self.collection.count()
+        return {
+            "name": self.collection.name,
+            "document_count": count
+        }
 
 
 def format_rag_results(results: list[dict], max_length: int = 300) -> str:

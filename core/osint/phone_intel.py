@@ -78,7 +78,7 @@ class PhoneIntelligence:
             results = self._analyze_basic(phone, region)
 
         # Generate variations
-        results['variations'] = self.generate_variations(phone)
+        results['variations'] = self.generate_variations(phone, region)
 
         # Calculate confidence
         results['confidence'] = self._calculate_confidence(results)
@@ -126,7 +126,10 @@ class PhoneIntelligence:
                     logger.debug(f"Auto-detected region {parse_region} for number")
 
             # Parse number
-            parsed = phonenumbers.parse(phone, parse_region)
+            # Parse the normalized form: it turns "0049 ..." into "+49 ...",
+            # which phonenumbers cannot read from the raw input without a region.
+            dial_string = re.sub(r"^00", "+", phone.strip())
+            parsed = phonenumbers.parse(dial_string, parse_region)
 
             # Validate
             results['valid'] = phonenumbers.is_valid_number(parsed)
@@ -272,7 +275,8 @@ class PhoneIntelligence:
             '0301234567'
         """
         # Remove everything except digits and +
-        normalized = re.sub(r'[^\d+]', '', phone)
+        main_number = re.split(r"\s*(?:ext(?:ension)?\.?|x|#)\s*\d+\s*$", phone, flags=re.I)[0]
+        normalized = re.sub(r'[^\d+]', '', main_number)
         # "0049..." is the international dialing prefix for "+49..."
         if normalized.startswith('00'):
             normalized = '+' + normalized[2:]
@@ -304,7 +308,7 @@ class PhoneIntelligence:
         }
         return types.get(num_type, 'unknown')
 
-    def generate_variations(self, phone: str) -> list[str]:
+    def generate_variations(self, phone: str, region: str | None = None) -> list[str]:
         """
         Generate phone number format variations.
 
@@ -332,7 +336,25 @@ class PhoneIntelligence:
 
         # Country-specific formats (order matters: first matching country wins;
         # ambiguous 0-prefixed national numbers default to German formats)
-        if normalized.startswith('+49') or (normalized.startswith('0') and len(normalized) >= 10):
+        # A national number ("0...") is ambiguous: use the given region, or the
+        # one phonenumbers validates it for. The length heuristics below sent
+        # every 10+ digit national number down the German branch, so a UK
+        # "07700 900123" became "+497700900123".
+        national_region = None
+        if not normalized.startswith('+'):
+            national_region = (region or '').upper() or (
+                self._detect_region(normalized) if self.has_phonenumbers else None
+            )
+        builders = {
+            'DE': self._german_variations, 'GB': self._uk_variations,
+            'PL': self._polish_variations, 'US': self._us_variations,
+            'CA': self._us_variations, 'FR': self._french_variations,
+        }
+        if national_region:
+            builder = builders.get(national_region)
+            if builder:
+                variations.extend(builder(normalized))
+        elif normalized.startswith('+49') or (normalized.startswith('0') and len(normalized) >= 10):
             variations.extend(self._german_variations(normalized))
         elif normalized.startswith('+44') or (normalized.startswith('0') and len(normalized) == 11):
             variations.extend(self._uk_variations(normalized))
@@ -343,7 +365,6 @@ class PhoneIntelligence:
         elif normalized.startswith('+33'):
             variations.extend(self._french_variations(normalized))
 
-        # Remove duplicates and empty strings
         variations = [v for v in list(set(variations)) if v]
 
         logger.debug(f"Generated {len(variations)} phone variations")
@@ -411,6 +432,8 @@ class PhoneIntelligence:
     @staticmethod
     def _french_variations(normalized: str) -> list[str]:
         """French format variations (+33 international and 0-prefixed national)."""
+        if normalized.startswith("0"):
+            normalized = "+33" + normalized[1:]
         # Replace +33 with 0
         variations = [f"0{normalized[3:]}"]
         # French format: +33 1 42 86 82 00

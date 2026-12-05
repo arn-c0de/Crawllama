@@ -28,19 +28,22 @@ class RateLimiter:
         self.last_request_time: dict[str, float] = {}
         self.lock = Lock()
 
-    def wait(self, domain: str):
+    def wait(self, domain: str, min_interval: float | None = None):
         """
         Wait if necessary to respect rate limit.
 
         Args:
             domain: Domain to check
+            min_interval: Longer per-domain spacing (e.g. a robots.txt
+                Crawl-delay); the configured rate still applies as a floor.
         """
+        interval = self.min_interval if min_interval is None else max(self.min_interval, min_interval)
         # Reserve this domain's next slot under the lock, but sleep outside it:
         # sleeping while holding the single lock serialized ALL domains.
         with self.lock:
             now = time.time()
             last_time = self.last_request_time.get(domain, 0)
-            slot = max(now, last_time + self.min_interval)
+            slot = max(now, last_time + interval)
             self.last_request_time[domain] = slot
 
         sleep_time = slot - now
@@ -245,6 +248,10 @@ class RobotsChecker:
 class RequestThrottler:
     """Combined rate limiting and robots.txt checking."""
 
+    #: Upper bound for a robots.txt Crawl-delay: the value comes from the
+    #: remote site, and "Crawl-delay: 86400" must not stall a worker for a day.
+    MAX_CRAWL_DELAY = 30.0
+
     def __init__(
         self,
         requests_per_second: float = 1.0,
@@ -288,16 +295,16 @@ class RequestThrottler:
         """
         domain = self.rate_limiter.get_domain(url)
 
-        # Check for crawl delay from robots.txt
+        # A robots.txt Crawl-delay is the minimum spacing between requests to
+        # the domain, not a fixed sleep before each one.
+        crawl_delay = None
         if self.respect_robots:
             crawl_delay = self.robots_checker.get_crawl_delay(url)
             if crawl_delay:
+                crawl_delay = min(crawl_delay, self.MAX_CRAWL_DELAY)
                 logger.debug(f"Using crawl delay from robots.txt: {crawl_delay}s")
-                time.sleep(crawl_delay)
-                return
 
-        # Use standard rate limiting
-        self.rate_limiter.wait(domain)
+        self.rate_limiter.wait(domain, min_interval=crawl_delay)
 
     def throttled_request(
         self,

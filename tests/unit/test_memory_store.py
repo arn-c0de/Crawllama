@@ -484,3 +484,12 @@ class TestEdgeCases:
         """Test clearing nonexistent category."""
         result = memory_store.clear_category('nonexistent')
         assert result is False
+
+
+def test_existing_ipv6_spelling_can_be_forgotten(temp_memory_file):
+    with open(temp_memory_file, "w", encoding="utf-8") as stream:
+        json.dump({"ips": [{"value": "2001:DB8::1"}]}, stream)
+    store = MemoryStore(memory_file=temp_memory_file)
+    assert not store.remember_ip("2001:db8::1")
+    assert store.forget_ip("2001:DB8::1")
+    assert MemoryStore(memory_file=temp_memory_file).data["ips"] == []

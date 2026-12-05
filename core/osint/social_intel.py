@@ -21,6 +21,7 @@ from urllib.robotparser import RobotFileParser
 from bs4 import BeautifulSoup
 
 from core.osint._common import DEFAULT_BROWSER_HEADERS, DEFAULT_USER_AGENTS, run_async
+from core.osint.query_parser import FREEMAIL_DOMAINS
 from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
 from utils.safe_fetch import SafeFetcher
 
@@ -32,6 +33,17 @@ except ImportError:
     _LINKEDIN_API_MODULE = False
 
 logger = logging.getLogger("crawllama")
+
+
+def _linkedin_profile_data(profile: dict, **raw_extra) -> dict:
+    """Map a LinkedIn API profile onto the common ``profile_data`` shape."""
+    return {
+        'display_name': profile.get('display_name'),
+        'bio': profile.get('bio'),
+        'location': profile.get('location'),
+        'verified': False,
+        'raw_data': {'source': 'linkedin_api', **raw_extra},
+    }
 
 
 class SocialIntelligence:
@@ -139,8 +151,10 @@ class SocialIntelligence:
         """
         logger.info(f"Starting profile discovery for email: {email}")
         
-        username = email.split('@')[0]  # Extract username part
-        domain = email.split('@')[1] if '@' in email else ''
+        local_part, _, domain = email.strip().rpartition('@') if '@' in email else (email, '', '')
+        domain = domain.lower()
+        # "max+news@..." is a sub-address of "max": the tag is not part of a username
+        username = local_part.split('+', 1)[0] or local_part
         
         results = {
             'email': email,
@@ -156,7 +170,9 @@ class SocialIntelligence:
         results['username_matches'] = username_results['platforms_found']
 
         # Domain analysis for corporate/organization profiles
-        if domain and domain not in ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com']:
+        # Not for mail providers (web.de, gmx.de, proton.me, ...): their brand's
+        # social accounts say nothing about the person behind the address.
+        if domain and domain not in FREEMAIL_DOMAINS:
             domain_analysis = await self._analyze_domain_social_presence(domain)
             results['domain_analysis'] = domain_analysis
 
@@ -222,8 +238,9 @@ class SocialIntelligence:
             if await self._probe_profile_url(check_url, i, method_name, platform, result):
                 break
 
-        # If no method worked, try alternative detection methods
-        if not result['exists']:
+        # If no method worked, try alternative detection methods (the only one
+        # is the LinkedIn API: not again if it was just asked above)
+        if not result['exists'] and 'linkedin_api' not in result['methods_tried']:
             alternative_result = await self._try_alternative_detection(username, platform)
             if alternative_result['exists']:
                 result.update(alternative_result)
@@ -256,12 +273,8 @@ class SocialIntelligence:
             result['exists'] = True
             result['success_method'] = 'linkedin_api'
             result['profile_data'] = {
-                'display_name': profile.get('display_name'),
-                'bio': profile.get('bio'),
-                'location': profile.get('location'),
-                'verified': False,
+                **_linkedin_profile_data(profile, title=profile.get('title', '')),
                 'follower_count': profile.get('connections'),
-                'raw_data': {'source': 'linkedin_api', 'title': profile.get('title', '')},
             }
             return True
         except Exception as e:
@@ -508,6 +521,11 @@ class SocialIntelligence:
             if response is not None and response.status_code == 200:
                 parser = RobotFileParser()
                 parser.parse(response.text.splitlines())
+            elif response is not None and response.status_code in (401, 403):
+                # Same as urllib.robotparser / utils.rate_limiter.RobotsChecker:
+                # a protected robots.txt forbids everything
+                parser = RobotFileParser()
+                parser.disallow_all = True
         except Exception as e:
             logger.debug(f"robots.txt fetch failed for {robots_url}: {e}")
 
@@ -531,13 +549,7 @@ class SocialIntelligence:
                 if profile:
                     result['exists'] = True
                     result['method'] = 'linkedin_api_alternative'
-                    result['profile_data'] = {
-                        'display_name': profile.get('display_name'),
-                        'bio': profile.get('bio'),
-                        'location': profile.get('location'),
-                        'verified': False,
-                        'raw_data': {'source': 'linkedin_api'},
-                    }
+                    result['profile_data'] = _linkedin_profile_data(profile)
                     return result
 
             logger.debug(f"Alternative detection attempted for {username} on {platform}")

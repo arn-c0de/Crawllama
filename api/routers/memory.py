@@ -9,7 +9,7 @@ from api.dependencies import (
     verify_csrf_token,
     verify_role,
 )
-from api.errors import http_errors
+from api.errors import http_errors, require_available
 from api.models import ForgetRequest, MemoryRequest
 from api.validation import validate_memory_category
 from core.memory_store import MemoryStore, get_memory_store
@@ -48,11 +48,7 @@ def _store_method(store: MemoryStore, action: str, category: str):
 
 
 def _require_memory_store() -> MemoryStore:
-    if runtime.memory_store is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Memory store not available",
-        )
+    require_available(runtime.memory_store, "Memory store not available")
     return get_memory_store()
 
 
@@ -127,7 +123,7 @@ def forget(request: ForgetRequest, principal_id: str = Depends(get_principal_id)
     with http_errors("Failed to delete memory data"), runtime.principal_memory(principal_id):
         store = _require_memory_store()
 
-        if request.category == "all" or (not request.category and not request.value):
+        if request.category == "all":
             # Clear all memory
             success = store.clear_all()
             return {
@@ -135,16 +131,9 @@ def forget(request: ForgetRequest, principal_id: str = Depends(get_principal_id)
                 "message": "All memory cleared" if success else "Failed to clear memory"
             }
 
-        # Validate category if provided and not "all"
-        if request.category:
-            validate_memory_category(request.category)
+        validate_memory_category(request.category)
 
-        if request.value:
-            if not request.category:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="A category is required when forgetting a specific value"
-                )
+        if request.value is not None:
             success = _store_method(store, 'forget', request.category)(request.value)
             return {
                 "status": "success" if success else "failed",
@@ -153,17 +142,10 @@ def forget(request: ForgetRequest, principal_id: str = Depends(get_principal_id)
                 "message": f"Deleted {request.category}: {request.value}" if success else "Value not found"
             }
 
-        if request.category:
-            # Forget entire category
-            success = store.clear_category(request.category)
-            return {
-                "status": "success" if success else "failed",
-                "category": request.category,
-                "message": f"Cleared {request.category} category" if success else "Failed to clear category"
-            }
-
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Must provide category, value, or 'all'"
-        )
-
+        # Forget entire category
+        success = store.clear_category(request.category)
+        return {
+            "status": "success" if success else "failed",
+            "category": request.category,
+            "message": f"Cleared {request.category} category" if success else "Failed to clear category"
+        }

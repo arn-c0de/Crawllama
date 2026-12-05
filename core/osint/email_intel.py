@@ -12,11 +12,11 @@ Provides:
 
 import logging
 import re
-import socket
 
-from core.osint._common import weighted_confidence
+from core.osint._common import tor_blocks_local_lookup, weighted_confidence
+from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.tor_mode import is_tor_enabled
-from utils.validators import sanitize_for_logging
+from utils.validators import resolve_public_addresses, sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
 
@@ -29,7 +29,7 @@ DISPOSABLE_DOMAINS = {
 }
 
 
-class EmailIntelligence:
+class EmailIntelligence(BreachManagerMixin):
     """Email OSINT capabilities."""
 
     def __init__(self):
@@ -38,7 +38,7 @@ class EmailIntelligence:
         self._breach_manager = None
         logger.info("Email Intelligence initialized")
 
-    def analyze_email(self, email: str) -> dict:
+    def analyze_email(self, email: str, *, include_breaches: bool = True) -> dict:
         """
         Comprehensive email analysis.
 
@@ -104,7 +104,8 @@ class EmailIntelligence:
         results['variations'] = self.generate_variations(email)
 
         # NEW: Check data breaches
-        results['breach_info'] = self.check_data_breaches(email)
+        if include_breaches:
+            results['breach_info'] = self.check_data_breaches(email)
 
         # Calculate confidence
         results['confidence'] = self._calculate_confidence(results)
@@ -174,24 +175,70 @@ class EmailIntelligence:
         try:
             # Tor mode: a local DNS lookup would leak the target domain to the
             # local resolver, so skip the check entirely.
-            if is_tor_enabled():
-                logger.info("Tor mode active: skipping local DNS check for domain")
+            if tor_blocks_local_lookup("local DNS check for domain"):
                 return [f"{domain} (DNS check skipped in Tor mode)"]
 
-            # Try to resolve domain first
-            socket.gethostbyname(domain)
+            # SECURITY (internal DNS oracle): a domain or mail server that
+            # resolves into this host's networks is reported as not found, so
+            # the lookup cannot map internal zones. Mail-only domains without
+            # an address record stay valid.
+            domain_addresses = resolve_public_addresses(domain)
+            if domain_addresses is None:
+                logger.warning("MX check skipped: domain resolves to a non-public address")
+                return []
 
-            # Note: Full MX lookup requires dnspython library
-            # For now, we just check if domain resolves
-            logger.info(f"Domain {domain} resolves successfully")
-            return [f"{domain} (DNS verified)"]
+            mx_hosts = self._query_mx(domain)
+            if mx_hosts is not None:
+                for mx_host in mx_hosts:
+                    if resolve_public_addresses(mx_host.split()[-1]) is None:
+                        logger.warning("MX check skipped: mail server resolves to a non-public address")
+                        return []
+                return mx_hosts
 
-        except socket.gaierror:
-            logger.warning(f"Domain {domain} does not resolve")
-            return []
+            # Confirmed absence of MX records: RFC 5321 falls back to the
+            # domain's address record ("implicit MX").
+            if not domain_addresses:
+                logger.warning(f"Domain {sanitize_for_logging(domain, 'domain')} does not resolve")
+                return []
+            logger.info(f"Domain {sanitize_for_logging(domain, 'domain')} resolves (no MX record)")
+            return [f"{domain} (A record, implicit MX)"]
         except Exception as e:
             logger.error(f"MX lookup error for {domain}: {e}")
             return []
+
+    @staticmethod
+    def _query_mx(domain: str) -> list[str] | None:
+        """Real MX lookup via dnspython.
+
+        Returns the mail servers (``"10 mx.example.com"``), ``[]`` if the domain
+        does not exist or publishes a null MX ("accepts no mail"), and None
+        only when DNS confirms there is no MX record. An unavailable resolver
+        yields no verified mail servers.
+        """
+        try:
+            import dns.resolver
+        except ImportError:
+            return []
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = 5.0
+        resolver.lifetime = 5.0
+        try:
+            answers = resolver.resolve(domain, 'MX')
+        except dns.resolver.NXDOMAIN:
+            logger.warning(f"Domain {sanitize_for_logging(domain, 'domain')} does not exist")
+            return []
+        except dns.resolver.NoAnswer:
+            return None
+        except dns.exception.DNSException as e:
+            logger.debug(f"MX query failed for {domain}: {e}")
+            return []
+        hosts = [
+            f"{r.preference} {r.exchange.to_text().rstrip('.')}"
+            for r in sorted(answers, key=lambda r: r.preference)
+            if r.exchange.to_text() != "."  # RFC 7505 null MX
+        ]
+        logger.info(f"Found {len(hosts)} MX records for {sanitize_for_logging(domain, 'domain')}")
+        return hosts
 
     def is_disposable(self, domain: str) -> bool:
         """
@@ -257,13 +304,13 @@ class EmailIntelligence:
                 variations.append(f"{parts[0][0]}.{parts[1]}@{domain}")
                 variations.append(f"{parts[0]}{parts[1][0]}@{domain}")
 
-        # Remove duplicates
-        variations = list(set(variations))
+        # Remove duplicates (order-preserving: the original address stays first)
+        variations = list(dict.fromkeys(variations))
 
         logger.debug(f"Generated {len(variations)} email variations")
         return variations
 
-    def check_data_breaches(self, email: str) -> dict:
+    def check_data_breaches(self, email: str, manager_results: dict | None = None) -> dict:
         """
         Check if email appears in known data breaches.
 
@@ -304,11 +351,9 @@ class EmailIntelligence:
         }
 
         try:
-            if self._breach_manager is None:
-                from core.osint.sources import create_default_manager
-                self._breach_manager = create_default_manager()
-
-            manager_results = self._breach_manager.query_all(email)
+            # manager_results: a query_all() result the caller already has,
+            # so one lookup does not query every breach source twice.
+            manager_results = self._breach_query(email, manager_results)
             breaches = manager_results.get('breaches', [])
             paste_count = manager_results.get('paste_count', 0)
 
@@ -316,6 +361,11 @@ class EmailIntelligence:
             results['paste_count'] = paste_count
             results['pwned'] = results['breach_count'] > 0 or results['paste_count'] > 0
             results['breaches'] = breaches
+            # "Not pwned" only means something if at least one source answered:
+            # with every source failing (or none configured) it is unknown.
+            results['sources_failed'] = list(manager_results.get('sources_failed', []))
+            if not results['pwned'] and not any_source_answered(manager_results):
+                results['inconclusive'] = True
 
             # Find most recent breach
             if breaches:
@@ -338,6 +388,9 @@ class EmailIntelligence:
         except Exception as e:
             logger.error(f"Error checking breaches for {email}: {e}")
             results['error'] = str(e)
+            results['inconclusive'] = True
+            results['severity'] = 'unknown'
+            results['recommendations'] = self._generate_breach_recommendations(results)
 
         return results
 
@@ -354,6 +407,8 @@ class EmailIntelligence:
         breach_count = results['breach_count']
         paste_count = results['paste_count']
 
+        if results.get('inconclusive'):
+            return 'unknown'
         if breach_count == 0 and paste_count == 0:
             return 'none'
         elif breach_count <= 2 and paste_count <= 1:
@@ -391,6 +446,9 @@ class EmailIntelligence:
             recommendations.append("🔍 Use a password manager to generate unique passwords")
             recommendations.append("📧 Monitor accounts for unauthorized access")
 
+        elif results.get('inconclusive'):
+            recommendations.append("❔ Breach check could not be completed (no breach source answered)")
+            recommendations.append("🔁 Retry later or configure a breach source (e.g. HIBP API key)")
         else:
             recommendations.append("✅ No breaches found in public databases")
             recommendations.append("💡 Continue practicing good security hygiene")
@@ -420,6 +478,9 @@ class EmailIntelligence:
             report += f"    Severity: {results['severity'].upper()}\n"
             if results['last_breach']:
                 report += f"    Last Breach: {results['last_breach']}\n"
+        elif results.get('inconclusive'):
+            report += "❔ STATUS: UNKNOWN\n"
+            report += "    No breach source could be queried\n"
         else:
             report += "✅ STATUS: CLEAN\n"
             report += "    No breaches found in public databases\n"

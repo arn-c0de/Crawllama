@@ -126,7 +126,8 @@ STRICT_FACTUAL_HINTS = (
 
 def _tokenize_query_text(text: str) -> list[str]:
     """Tokenize text for simple lexical relevance scoring."""
-    return re.findall(r"[a-z0-9]{2,}", text.lower())
+    # Unicode letters/digits: "[a-z0-9]" turned "München" into "nchen".
+    return re.findall(r"[^\W_]{2,}", text.lower())
 
 
 def _domain_trust_score(url: str) -> float:
@@ -245,6 +246,7 @@ def resolve_search_preferences(query: str, default_region: str = "de-de") -> tup
     region_hint, cleaned_query = _extract_inline_operator(cleaned_query, "region")
     country_hint, cleaned_query = _extract_inline_operator(cleaned_query, "country")
     lang_hint, cleaned_query = _extract_inline_operator(cleaned_query, "lang")
+    cleaned_query = strip_ranking_operators(cleaned_query)
 
     effective_region = resolve_region_from_preferences(
         default_region=default_region,
@@ -254,6 +256,32 @@ def resolve_search_preferences(query: str, default_region: str = "de-de") -> tup
     )
 
     return cleaned_query, effective_region
+
+
+def strip_ranking_operators(query: str) -> str:
+    """Remove ``ranking:<profile>`` / ``profile:<profile>`` (known profiles only).
+
+    They steer the local reranking and must not be sent to the search engine
+    as search terms. Resolve the profile from the raw query first.
+    """
+    for operator in ("ranking", "profile"):
+        value, cleaned = _extract_inline_operator(query, operator)
+        if value and value.lower() in RANKING_PROFILES:
+            query = cleaned
+    return query
+
+
+def resolve_query_settings(
+    query: str, ranking_profile: str = "balanced", default_region: str = "de-de"
+) -> tuple[str, str, str]:
+    """Resolve ``(cleaned_query, region, ranking_profile)`` for a raw query.
+
+    The profile is resolved from the RAW query: ``resolve_search_preferences``
+    strips the ``ranking:``/``profile:`` operators it is read from.
+    """
+    effective_profile = resolve_ranking_profile(query, ranking_profile)
+    cleaned_query, effective_region = resolve_search_preferences(query, default_region=default_region)
+    return cleaned_query, effective_region, effective_profile
 
 
 def resolve_ranking_profile(query: str, requested_profile: str = "balanced") -> str:

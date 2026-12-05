@@ -14,7 +14,19 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from utils.patterns import EMAIL_RE
+
 logger = logging.getLogger("crawllama")
+
+# Mail providers: an address there is never published on the provider's own
+# site, so "site:gmail.com" would only filter out every useful result.
+FREEMAIL_DOMAINS = frozenset({
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.de", "hotmail.com", "hotmail.de",
+    "outlook.com", "outlook.de", "live.com", "live.de", "msn.com", "icloud.com", "me.com",
+    "aol.com", "gmx.de", "gmx.net", "gmx.at", "gmx.ch", "web.de", "t-online.de",
+    "freenet.de", "posteo.de", "mailbox.org", "proton.me", "protonmail.com", "pm.me",
+    "tutanota.com", "tuta.io", "yandex.com", "yandex.ru", "mail.ru", "zoho.com",
+})
 
 
 @dataclass
@@ -83,11 +95,17 @@ class SearchQuery:
         return f"SearchQuery({', '.join(parts)})"
 
 
+def _cut(text: str, match: re.Match) -> str:
+    """Remove exactly the matched span: str.replace also removed the same
+    text inside other words ("site:a" inside "website:a.com")."""
+    return text[:match.start()] + " " + text[match.end():]
+
+
 class OSINTQueryParser:
     """Parse OSINT search queries with operators."""
 
-    # Operator patterns
-    # Operator patterns. ``(?<![\w-])`` keeps operators from matching inside
+    # Operator patterns (matched case-insensitively, like the routing in
+    # core.agent.constants.has_osint_operators). ``(?<![\w-])`` keeps operators from matching inside
     # other words (``ip:`` in ``zip:``, ``site:`` in ``website:``).
     OPERATORS = {
         'site': r'(?<![\w-])site:([^\s]+)',
@@ -97,10 +115,10 @@ class OSINTQueryParser:
         'filetype': r'(?<![\w-])filetype:([^\s]+)',
         'email': (
             r'(?<![\w-])email:(.+?)(?=\s(?:site:|inurl:|intext:|intitle:|filetype:|phone:|domain:|ip:|'
-            r'username:|country:|lang:|region:|remember\s|recall|forget\s)|$)'
+            r'username:|country:|lang:|region:|phonenumber:|remember\s|recall\b|forget\s)|$)'
         ),  # Support multiple emails without swallowing following operators
         # Quoted, or digits/separators only so following operators are not swallowed
-        'phone': r'(?<![\w-])(?:phone|phonenumber):(?:"([^"]+)"|([+(]?\d[\d\s/().,;-]*\d))',
+        'phone': r'(?<![\w-])(?:phone|phonenumber):(?:"([^"]+)"|([+(]?\d[\d\s/().,;-]*\d(?:\s*(?:ext(?:ension)?\.?|x|#)\s*\d+)?))',
         'domain': r'(?<![\w-])domain:([^\s]+)',
         'ip': r'(?<![\w-])ip:([^\s]+)',
         'username': r'(?<![\w-])username:([^\s]+)',
@@ -110,13 +128,20 @@ class OSINTQueryParser:
         'exclude': r'(?<!\S)-([^\s]+)',
         # Memory operators: notes take the rest of the query, other types one token
         'remember': r'(?<!\S)remember\s+(\w+):(?:(?<=note:)(.+)$|(\S+))',
-        # Only a command at the start of the query ("toyota recalled cars" is not one)
-        'recall': r'^\s*recall\b(?:\s+(\w+))?(?:\s+search:(.+))?',
+        # Only a whole-query command with a known category: "toyota recalled
+        # cars" and "Recall election results 2024" are searches, not commands
+        'recall': (
+            r'^\s*recall(?:\s+((?:email|phone|ip|username|domain|note)s?|all))?'
+            r'(?:\s+search:(.+))?\s*$'
+        ),
         'forget': r'(?<!\S)forget\s+(\w+):(?:(?<=note:)(.+)$|(\S+))'
     }
 
+    # Compiled once, case-insensitive ("Site:", "EMAIL:" are operators too)
+    _COMPILED_OPERATORS = {name: re.compile(p, re.IGNORECASE) for name, p in OPERATORS.items()}
+
     # Pattern to detect multiple emails/phones in text
-    EMAIL_PATTERN = re.compile(r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b')
+    EMAIL_PATTERN = EMAIL_RE
     PHONE_PATTERN = re.compile(r'(?:\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}')
 
     def __init__(self):
@@ -171,62 +196,72 @@ class OSINTQueryParser:
         # Clean up remaining text
         parsed.text = ' '.join(remaining.split()).strip()
 
-        logger.info(f"Parsed query: {parsed}")
         return parsed
+
+    def _search_operator(self, name: str, text: str) -> re.Match | None:
+        """Search ``text`` for operator ``name`` (case-insensitive)."""
+        return self._COMPILED_OPERATORS[name].search(text)
+
+    def _extract_typed_memory_operator(self, name: str, remaining: str) -> tuple[str | None, str | None, str]:
+        """Extract ``remember type:value`` / ``forget type:value``.
+
+        Returns (lower-cased type, value, remaining text); type and value are
+        None when the operator is absent.
+        """
+        match = self._search_operator(name, remaining)
+        if not match:
+            return None, None, remaining
+        value = (match.group(2) or match.group(3)).strip()
+        return match.group(1).lower(), value, _cut(remaining, match)
 
     def _extract_memory_operators(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract memory operators (remember, recall, forget) from the query."""
         # Remember
-        remember_match = re.search(self.OPERATORS['remember'], remaining)
-        if remember_match:
-            parsed.remember_type = remember_match.group(1)  # email, phone, ip, username, category, note
-            parsed.remember_value = (remember_match.group(2) or remember_match.group(3)).strip()
-            remaining = remaining.replace(remember_match.group(0), '')
-            logger.debug(f"Extracted remember: {parsed.remember_type}={parsed.remember_value}")
+        # type: email, phone, ip, username, category, note
+        remember_type, remember_value, remaining = self._extract_typed_memory_operator('remember', remaining)
+        if remember_type:
+            parsed.remember_type, parsed.remember_value = remember_type, remember_value
 
         # Recall
-        recall_match = re.search(self.OPERATORS['recall'], remaining)
+        recall_match = self._search_operator('recall', remaining)
         if recall_match:
-            parsed.recall_category = recall_match.group(1) if recall_match.group(1) else 'all'
+            category = recall_match.group(1).lower() if recall_match.group(1) else 'all'
+            # "recall email" means the emails category
+            parsed.recall_category = category if category == 'all' or category.endswith('s') else category + 's'
             parsed.recall_query = recall_match.group(2).strip() if recall_match.group(2) else None
-            remaining = remaining.replace(recall_match.group(0), '')
-            logger.debug(f"Extracted recall: category={parsed.recall_category}, query={parsed.recall_query}")
+            remaining = _cut(remaining, recall_match)
 
         # Forget
-        forget_match = re.search(self.OPERATORS['forget'], remaining)
-        if forget_match:
-            parsed.forget_type = forget_match.group(1)  # email, phone, ip, username, category, all
-            parsed.forget_value = (forget_match.group(2) or forget_match.group(3)).strip()
-            remaining = remaining.replace(forget_match.group(0), '')
-            logger.debug(f"Extracted forget: {parsed.forget_type}={parsed.forget_value}")
+        # type: email, phone, ip, username, category, all
+        forget_type, forget_value, remaining = self._extract_typed_memory_operator('forget', remaining)
+        if forget_type:
+            parsed.forget_type, parsed.forget_value = forget_type, forget_value
 
         return remaining
 
     def _extract_plain_operator(self, parsed: SearchQuery, name: str, remaining: str) -> str:
         """Extract an operator with a single unquoted value (e.g. site:example.com)."""
-        match = re.search(self.OPERATORS[name], remaining)
+        match = self._search_operator(name, remaining)
         if not match:
             return remaining
 
         setattr(parsed, name, match.group(1))
-        logger.debug(f"Extracted {name}: {match.group(1)}")
-        return remaining.replace(match.group(0), '')
+        return _cut(remaining, match)
 
     def _extract_quoted_operator(self, parsed: SearchQuery, name: str, remaining: str) -> str:
         """Extract an operator that supports quoted or unquoted values (intext, intitle)."""
-        match = re.search(self.OPERATORS[name], remaining)
+        match = self._search_operator(name, remaining)
         if not match:
             return remaining
 
         # Handle both quoted and unquoted values
         value = match.group(1) if match.group(1) else match.group(2)
         setattr(parsed, name, value)
-        logger.debug(f"Extracted {name}: {value}")
-        return remaining.replace(match.group(0), '')
+        return _cut(remaining, match)
 
     def _extract_email_operator(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract the email operator, supporting multiple emails in one value."""
-        email_match = re.search(self.OPERATORS['email'], remaining)
+        email_match = self._search_operator('email', remaining)
         if not email_match:
             return remaining
 
@@ -236,18 +271,16 @@ class OSINTQueryParser:
         if emails:
             parsed.email = emails[0]  # Keep first for backward compatibility
             parsed.emails = emails
-            logger.debug(f"Extracted {len(emails)} emails: {emails}")
         else:
             # Single email without proper format
             parsed.email = email_string.strip()
             parsed.emails = [email_string.strip()]
-        remaining = remaining.replace(email_match.group(0), '')
-        logger.debug(f"Extracted email(s): {parsed.emails}")
+        remaining = _cut(remaining, email_match)
         return remaining
 
     def _extract_phone_operator(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract the phone operator, supporting multiple comma/semicolon-separated numbers."""
-        phone_match = re.search(self.OPERATORS['phone'], remaining)
+        phone_match = self._search_operator('phone', remaining)
         if not phone_match:
             return remaining
 
@@ -258,9 +291,7 @@ class OSINTQueryParser:
         if phones:
             parsed.phone = phones[0]  # Keep first for backward compatibility
             parsed.phones = phones
-            logger.debug(f"Extracted {len(phones)} phone numbers: {phones}")
-        remaining = remaining.replace(phone_match.group(0), '')
-        logger.debug(f"Extracted phone(s): {parsed.phones}")
+        remaining = _cut(remaining, phone_match)
         return remaining
 
     def _extract_exclusions(self, parsed: SearchQuery, remaining: str) -> str:
@@ -275,7 +306,6 @@ class OSINTQueryParser:
         # Remove exclusions from remaining text
         for exc in exclude_matches:
             remaining = re.sub(rf'\s-{re.escape(exc)}(?=\s|$)', '', remaining)
-        logger.debug(f"Extracted exclusions: {parsed.exclude}")
         return remaining
 
     def build_search_query(self, parsed: SearchQuery) -> str:
@@ -314,8 +344,8 @@ class OSINTQueryParser:
             parts.append(f'"{parsed.email}"')
             # Add contact/impressum keywords to find relevant pages
             if '@' in parsed.email:
-                domain = parsed.email.split('@')[1] if '@' in parsed.email else ''
-                if domain and not parsed.site:
+                domain = parsed.email.rsplit('@', 1)[1].lower()
+                if domain and not parsed.site and domain not in FREEMAIL_DOMAINS:
                     # If no site specified, search within that domain
                     parts.append(f'site:{domain}')
                 parts.append('(contact OR impressum OR kontakt OR about)')
@@ -354,10 +384,7 @@ class OSINTQueryParser:
         Returns:
             True if query contains any OSINT operator
         """
-        for operator_pattern in self.OPERATORS.values():
-            if re.search(operator_pattern, query):
-                return True
-        return False
+        return any(pattern.search(query) for pattern in self._COMPILED_OPERATORS.values())
 
     def extract_targets(self, query: str) -> dict:
         """

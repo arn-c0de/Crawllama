@@ -23,7 +23,9 @@ def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
     """MB/s between two psutil counter snapshots (0.0 if unavailable)."""
     if current is None or previous is None or time_delta <= 0:
         return 0.0
-    return (getattr(current, attr) - getattr(previous, attr)) / time_delta / (1024 ** 2)
+    # A counter reset (interface restart, wrap) must not show a negative rate
+    delta = getattr(current, attr) - getattr(previous, attr)
+    return max(0.0, delta) / time_delta / (1024 ** 2)
 
 
 @dataclass
@@ -59,6 +61,9 @@ class SystemMetrics:
     memory_store_usernames: int
     memory_store_domains: int
     memory_store_notes: int
+    # Space usable by this process (psutil "free"): total - used also counts
+    # the blocks reserved for root (ext4: 5 %)
+    disk_free_gb: float | None = None
 
 
 class SystemMonitor:
@@ -191,7 +196,8 @@ class SystemMonitor:
             memory_store_ips=memory_store_metrics['ips'],
             memory_store_usernames=memory_store_metrics['usernames'],
             memory_store_domains=memory_store_metrics['domains'],
-            memory_store_notes=memory_store_metrics['notes']
+            memory_store_notes=memory_store_metrics['notes'],
+            disk_free_gb=disk.free / (1024 ** 3),
         )
 
     def _check_gpu_availability(self) -> bool:

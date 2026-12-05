@@ -1,4 +1,5 @@
 """Pytest tests for OSINT module - Category: osint"""
+import os
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -83,12 +84,14 @@ class TestQueryEnhancer:
         assert isinstance(result, list)
 
 class TestOSINTCompliance:
-    def test_compliance_initialization(self):
-        compliance = OSINTCompliance()
+    def test_compliance_initialization(self, tmp_path):
+        compliance = OSINTCompliance(log_dir=str(tmp_path))
         assert compliance is not None
-    
-    def test_query_compliance_check(self):
-        compliance = OSINTCompliance()
+        if os.name == "posix":
+            assert (compliance.rate_db.stat().st_mode & 0o777) == 0o600
+
+    def test_query_compliance_check(self, tmp_path):
+        compliance = OSINTCompliance(log_dir=str(tmp_path))
         result = compliance.check_query("site:github.com python")
         assert result is not None
 

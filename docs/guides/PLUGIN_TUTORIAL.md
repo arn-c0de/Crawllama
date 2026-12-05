@@ -167,7 +167,7 @@ class GitHubPlugin(Plugin):
  version="1.0.0",
  description="GitHub API integration",
  author="CrawlLama Team",
- dependencies=["requests"]
+ dependencies=[]  # Other CrawlLama plugins. Install requests in the Python environment.
  )
 
  def initialize(self, config: Dict[str, Any]):
@@ -362,7 +362,7 @@ plugin_manager.unload_plugin("github_plugin")
 
 ## Security Requirements (Mandatory)
 
-All plugins loaded through `PluginManager` (`core/plugin_manager.py`) — including dynamic loads via `POST /plugins/{name}/load` — are **allowlisted** and **SHA-256 hash-verified** (executing the exact file bytes whose hash was checked, and caching only after initialization succeeds):
+All plugins loaded through `PluginManager` (`core/plugins/manager.py`) — including dynamic loads via `POST /plugins/{name}/load` — are **allowlisted** and **SHA-256 hash-verified** (executing the exact file bytes whose hash was checked, and caching only after initialization succeeds):
 
 Rules:
 1. A plugin **must** be present in `config.json` under `plugins`.
@@ -371,6 +371,70 @@ Rules:
 4. Plugin names are additionally validated against path traversal (`api/validation.py`) and REST API load/unload require the **admin** role + CSRF token.
 
 If any of these checks fail, loading is refused (`400 Bad Request` on the REST API).
+
+The reason for the last refused or failed load is available via
+`get_plugin_manager().get_load_errors()` (it is logged, never sent to API clients).
+
+## Package Layout
+
+The plugin system lives in `core/plugins/` (`core.plugin_manager` remains as a
+backward-compatible import path):
+
+| Module | Purpose |
+|---|---|
+| `base.py` | `Plugin`, `PluginMetadata`, `PluginError` — the contract for plugin authors |
+| `verification.py` | allowlist + SHA-256 check; the only place plugin bytes are read |
+| `config.py` | reads the `plugins` section of `config.json` |
+| `loader.py` | discovery, executing verified bytes, finding the plugin class |
+| `manager.py` | `PluginManager`: lifecycle, dependencies, tools/commands |
+| `tools.py` | `PluginTool`: plugin tools under unique, router-safe names |
+| `routing.py` | lets an agent consult plugin tools (one decision, one call) |
+
+Lifecycle features:
+
+- **Metadata from class attributes** — `version`, `description` (defaults to the
+  first docstring line), `author`, `dependencies` can be set as class attributes
+  instead of overriding `get_metadata()`.
+- **Dependencies** — names in `dependencies` are loaded first (they must be
+  allowlisted too); cycles are refused; unloading a plugin unloads its dependents.
+- **Isolation** — a plugin whose `initialize()` fails is never registered and its
+  `cleanup_plugin()` runs; a plugin whose `get_tools()`/`get_commands()` raises is
+  skipped without affecting the others.
+- **Command clashes** — if two plugins register the same command, the first loaded
+  wins and a warning is logged.
+- **Thread safety** — load/unload/reload run under one lock.
+- `shutdown_all()` unloads everything in reverse load order.
+
+How plugins are used at runtime:
+
+- **API startup** loads every plugin enabled in `config.json`; a broken plugin is
+  logged and skipped, it never blocks startup. API shutdown calls `shutdown_all()`.
+- **Agent tools** — tools returned by `get_tools()` are offered to the agent's tool
+  router under their function name (lower-cased, `[a-z0-9_]`), described by the
+  first docstring line. The router calls the tool with the search query as its only
+  argument; exceptions are caught and output is capped at 8000 characters. Names of
+  built-in tools (`web_search`, `wiki_lookup`, `rag_search`, `read_page`) and
+  duplicates are refused. Write a precise docstring: it is what the router reads.
+- **Multi-hop agent** — after its initial web search the LangGraph agent asks the
+  LLM once whether one of the loaded plugin tools is relevant and adds that tool's
+  output to its context. Without loaded plugin tools no extra LLM call is made.
+- **Reload after an update** — `POST /plugins/{name}/reload` re-reads the config
+  (new `sha256`), reloads the plugin, then restores its previously loaded
+  dependents if their configuration still enables them.
+- **CLI** — `main.py` loads plugins from the configuration selected by `--config`
+  (default `config.json`) in direct and interactive mode. It rereads that file
+  on `/restart` and unloads plugins on exit. `/plugins` lists
+  loaded plugins, their commands and the last load errors. Each command from
+  `get_commands()` runs as `/<name> [args...]` (arguments are split shell-style
+  and passed positionally); built-in commands such as `/help` always take
+  precedence over plugin commands with the same name.
+
+Compute the hash for the config with:
+
+```python
+from core.plugins import plugin_sha256
+print(plugin_sha256("plugins/my_plugin.py"))
+```
 
 ## Best Practices
 

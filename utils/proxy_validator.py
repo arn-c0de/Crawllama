@@ -1,11 +1,12 @@
 """Proxy validation and management for web requests."""
+import ipaddress
 import os
 from urllib.parse import urlparse
+from urllib.request import getproxies
 
 import requests
 
 from utils.logger import Logger
-from utils.validators import host_matches_domain
 
 logger = Logger.get(__name__)
 
@@ -14,7 +15,8 @@ def _redact_proxy_url(proxy_url: str) -> str:
     try:
         parsed = urlparse(proxy_url)
         if parsed.username or parsed.password:
-            return f"{parsed.scheme}://***:***@{parsed.hostname}:{parsed.port}"
+            port = f":{parsed.port}" if parsed.port else ""
+            return f"{parsed.scheme}://***:***@{parsed.hostname}{port}"
         return proxy_url
     except Exception:
         return "[invalid proxy url]"
@@ -42,9 +44,10 @@ class ProxyValidator:
             ProxyValidator instance
         """
         validator = cls()
+        environment = getproxies()
         validator.proxies = {
-            "http": os.getenv("HTTP_PROXY"),
-            "https": os.getenv("HTTPS_PROXY")
+            scheme: environment.get(scheme) or environment.get("all")
+            for scheme in ("http", "https")
         }
         return validator
 
@@ -162,11 +165,8 @@ class ProxyValidator:
         Returns:
             List of hostnames/patterns
         """
-        no_proxy = os.getenv("NO_PROXY", "")
-        if not no_proxy:
-            return []
-
-        return [host.strip() for host in no_proxy.split(",")]
+        no_proxy = os.getenv("NO_PROXY") or os.getenv("no_proxy") or ""
+        return [host.strip() for host in no_proxy.split(",") if host.strip()]
 
     def should_use_proxy(self, url: str) -> bool:
         """
@@ -187,19 +187,41 @@ class ProxyValidator:
         if not hostname:
             return False
 
-        # Check NO_PROXY list
-        no_proxy_list = self.get_no_proxy_list()
-        for pattern in no_proxy_list:
-            if pattern.startswith("."):
-                # Domain suffix match on a label boundary (".example.com" must
-                # not match "evilexample.com")
-                domain = pattern[1:]
-                if host_matches_domain(hostname, domain):
-                    return False
-            elif pattern == hostname:
-                return False
+        # Same rules requests/curl apply to their own env proxies: suffix
+        # match also without leading dot ("example.com" covers
+        # api.example.com), "*", CIDR ranges, host:port, NO_PROXY or no_proxy.
+        no_proxy_entries = self.get_no_proxy_list()
+        port = parsed.port if parsed.port is not None else {"http": 80, "https": 443}.get(parsed.scheme)
+        if _ipv6_in_no_proxy(hostname, no_proxy_entries, port):
+            return False
+        no_proxy = ",".join(no_proxy_entries)
+        return not requests.utils.should_bypass_proxies(url, no_proxy=no_proxy or None)
 
-        return True
+
+def _ipv6_in_no_proxy(hostname: str, entries: list[str], port: int | None = None) -> bool:
+    """True if an IPv6 *hostname* matches a NO_PROXY address or CIDR.
+
+    requests only matches IPv4 literals against CIDR entries, so "::1",
+    "[::1]" or "fd00::/8" never bypassed the proxy for an IPv6 target.
+    """
+    try:
+        address = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        return False
+    if address.version != 6:
+        return False
+    for entry in entries:
+        entry = entry.strip()
+        if entry.startswith("["):  # "[::1]" or "[::1]:8080"
+            entry, closing, suffix = entry[1:].partition("]")
+            if not closing or (suffix and suffix != f":{port}"):
+                continue
+        try:
+            if address in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def get_proxy_config() -> dict[str, str | None]:

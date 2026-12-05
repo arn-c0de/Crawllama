@@ -10,6 +10,8 @@ from core.agent.constants import (
     URL_PATTERN,
     has_osint_operators,
 )
+from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
+from core.plugins.tools import PluginTool
 from core.robustness import safe_execute
 
 logger = logging.getLogger("crawllama")
@@ -30,17 +32,25 @@ def _parse_tool_choice(raw: str, options: list[str]) -> str | None:
     """Map a free-form one-word reply onto a tool name (None for "none")."""
     text = raw.strip().lower().replace("-", "_")
     # The first word decides: "none (no web needed)" must not match "web".
-    first = re.split(r"[^a-z_]+", text.lstrip("\"'`*"), maxsplit=1)[0] if text else ""
+    first = re.split(r"[^a-z0-9_]+", text.lstrip("\"'`*"), maxsplit=1)[0] if text else ""
+    if first in options:
+        return None if first == "none" else first
     if first in ("none", "no", "no_tool", "nothing", "nein", "keins", "keine"):
         return None
     for name in options[1:]:
         if first in (name, name.split("_")[0]):
             return name
+    # Whole names or whole words only: as substrings a short prefix such as
+    # "os" (os_info) matched inside "choose none".
     flat = text.replace(" ", "_")
+    words = set(re.findall(r"[a-z0-9]+", text))
     for name in options[1:]:
-        if name in flat or name.split("_")[0] in flat:
+        if re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", flat):
             return name
-    if "none" in flat or "no_tool" in flat:
+    for name in options[1:]:
+        if name.split("_")[0] in words:
+            return name
+    if "none" in words or "no_tool" in flat:
         return None
     return "web_search"  # unparseable -> the old default (tools on)
 
@@ -86,6 +96,13 @@ class ToolsFlow:
         if self.check_company_osint_intent(user_query):
             return self.agent._handle_company_osint_query(user_query)
 
+        # Priority 0.75: Questions about the memory store are answered from the
+        # store itself, exactly as in the direct path; routing them to a tool
+        # let the LLM answer "what do you remember" from web results.
+        from core.agent.agent import is_memory_query  # local: agent imports this module
+        if is_memory_query(user_query):
+            return self.agent._get_memory_store_context()
+
         # Priority 1: Connection analysis (2+ URLs)
         if self.agent._is_connection_analysis(user_query) or len(urls) >= 2:
             return self.agent._handle_connection_analysis(user_query)
@@ -104,11 +121,17 @@ class ToolsFlow:
         # prompt and conversation context, not with an empty "use the provided
         # information" prompt.
         tool_to_use = self.decide_which_tool(user_query)
-        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
+        tool_name = tool_to_use.name if isinstance(tool_to_use, PluginTool) else tool_to_use
+        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_name or "none"})
         if not tool_to_use:
             return self.agent._query_direct(user_query)
         context = self.execute_tool_based_query(user_query, tool_to_use)
-        return self.generate_final_answer(user_query, context)
+        # Only a web search refreshes session.last_search_results; after a wiki
+        # or RAG lookup those are a previous query's results and must not be
+        # appended as this answer's sources.
+        return self.generate_final_answer(
+            user_query, context, append_sources=tool_to_use == "web_search"
+        )
 
     def extract_urls_from_query(self, query: str) -> list:
         """Extract URLs from query string."""
@@ -139,7 +162,7 @@ class ToolsFlow:
             return read_page_tool.func(url)
         return ""
 
-    def execute_tool_based_query(self, user_query: str, tool_to_use: str | None = None) -> str:
+    def execute_tool_based_query(self, user_query: str, tool_to_use: str | PluginTool | None = None) -> str:
         """
         Execute tool-based query flow.
 
@@ -151,7 +174,8 @@ class ToolsFlow:
         """
         if tool_to_use is None:
             tool_to_use = self.decide_which_tool(user_query)
-            telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_to_use or "none"})
+            name = tool_to_use.name if isinstance(tool_to_use, PluginTool) else tool_to_use
+            telemetry.emit("tool.selected", **{"gen_ai.tool.name": name or "none"})
 
         if not tool_to_use:
             return ""
@@ -163,7 +187,7 @@ class ToolsFlow:
         context = self.execute_selected_tool(tool_to_use, search_query, user_query)
         return context
 
-    def decide_which_tool(self, user_query: str) -> str | None:
+    def decide_which_tool(self, user_query: str) -> str | PluginTool | None:
         """
         Decide which tool to use for the query.
 
@@ -173,7 +197,7 @@ class ToolsFlow:
         "none".
 
         Returns:
-            Tool name or None if no tool needed
+            Built-in name, selected plugin tool, or None if no tool is needed
         """
         query_lower = user_query.lower()
 
@@ -200,6 +224,8 @@ class ToolsFlow:
         # Truncate query for the decision prompt to avoid oversized context
         decision_query = self.agent.context_manager.truncate(user_query, max_tokens=500)
         options = ["none", "web_search", "wiki_lookup"] + (["rag_search"] if self._has_rag_tool() else [])
+        plugin_tools = self._plugin_tools()
+        options += [tool.name for tool in plugin_tools]
         decision_prompt = f"""Question: "{decision_query}"
 
 Which tool does answering this question need?
@@ -207,7 +233,7 @@ Which tool does answering this question need?
 - web_search: current or recent information, news, prices, versions, niche facts
 - wiki_lookup: encyclopedic background on a person, place, event or concept""" + (
             "\n- rag_search: the user's own locally stored documents" if "rag_search" in options else ""
-        ) + f"""
+        ) + "".join(f"\n- {tool.name}: {tool.description}" for tool in plugin_tools) + f"""
 
 Respond with exactly one word: {", ".join(options)}"""
 
@@ -223,7 +249,11 @@ Respond with exactly one word: {", ".join(options)}"""
         )
         tool = _parse_tool_choice(raw if success else "", options)
         logger.info("Selected tool (LLM decision): %s", tool or "none")
-        return tool
+        return next((candidate for candidate in plugin_tools if candidate.name == tool), tool)
+
+    def _plugin_tools(self) -> list:
+        """Tools of the currently loaded, enabled plugins (never raises)."""
+        return active_plugin_tools()
 
     def _has_rag_tool(self) -> bool:
         return any(getattr(t, "name", "") == "rag_search" for t in (self.agent.tools or []))
@@ -332,15 +362,24 @@ Return ONLY the search term, nothing else."""
 
         return query
 
-    def execute_selected_tool(self, tool_name: str, search_query: str, original_query: str) -> str:
+    def execute_selected_tool(self, tool_name: str | PluginTool, search_query: str, original_query: str) -> str:
         """Execute the selected tool and return context."""
-        # Normalize free-form LLM output ("Web Search", "web-search")
-        tool_name = tool_name.lower().replace(" ", "_").replace("-", "_")
-        if "web_search" in tool_name:
+        if isinstance(tool_name, str):
+            # Explicit name-based calls select a tool at execution time.
+            tool_name = tool_name.lower().replace(" ", "_").replace("-", "_")
+            if tool_name not in BUILTIN_TOOL_NAMES:
+                plugin = next((t for t in self._plugin_tools() if t.name == tool_name), None)
+                if plugin is None:
+                    return ""
+                tool_name = plugin
+        if isinstance(tool_name, PluginTool):
+            with telemetry.tool_span(tool_name.name, search_query):
+                return tool_name.run(search_query)
+        if tool_name == "web_search":
             return self.execute_web_search(search_query, original_query)
-        if "wiki" in tool_name:
+        if tool_name == "wiki_lookup":
             return self.execute_wiki_search(search_query, original_query)
-        if "rag" in tool_name:
+        if tool_name == "rag_search":
             return self.execute_rag_search(search_query)
         return ""
 
@@ -369,6 +408,7 @@ Return ONLY the search term, nothing else."""
             )
 
         if not success or not results:
+            self.agent.session.set_search_results([], search_query)
             logger.error("Web search failed")
             return ""
 
@@ -421,8 +461,12 @@ Return ONLY the search term, nothing else."""
 
         return context if success else ""
 
-    def generate_final_answer(self, user_query: str, context: str) -> str:
-        """Generate final answer with context."""
+    def generate_final_answer(self, user_query: str, context: str, append_sources: bool = False) -> str:
+        """Generate final answer with context.
+
+        ``append_sources`` adds the stored web-search results as a source list;
+        set it only when ``context`` was built from those results.
+        """
         system_prompt = f"""You are Crawllama, a research assistant. Today is {date.today().isoformat()}.
 Answer the question in the language it was asked in, using the provided information.
 - If sources disagree about what is latest or current, trust official sources and the most recent dates over older pages and forums.
@@ -458,7 +502,7 @@ document) is cited by its number and name only - never make up a URL for it."""
             logger.error("LLM generation failed completely")
             return "Sorry, an error occurred while generating the answer. Please try again."
 
-        if self.agent.session.last_search_results:
+        if append_sources and self.agent.session.last_search_results:
             success, urls = safe_execute(
                 self.agent._append_source_urls,
                 default="",

@@ -163,16 +163,19 @@ class EntityOSINTMixin:
             for platform_data in platforms_found[:10]:
                 platform_name = platform_data.get('platform', 'Unknown')
                 profile_url = platform_data.get('url', '')
-                confidence = platform_data.get('confidence', 0)
-                response_parts.append(f"  • **{platform_name}** (Confidence: {confidence:.2f})")
+                method = platform_data.get('success_method')
+                response_parts.append(f"  • **{platform_name}**" + (f" (via {method})" if method else ""))
                 if profile_url:
                     response_parts.append(f"    URL: {profile_url}")
         else:
             response_parts.append("**Platforms found:** 0 (username not found on any platform)")
 
-        total_platforms = username_result.get('total_platforms_checked', 0)
-        response_parts.append(f"\n**Total platforms checked:** {total_platforms}")
-        response_parts.append(f"**Confidence Score:** {username_result.get('overall_confidence', 0):.2f}")
+        # analyze_username() reports these under 'summary' (confidence in %);
+        # read at the top level they were always 0
+        summary = username_result.get('summary', {})
+        presence = summary.get('confidence_score', 0)
+        response_parts.append(f"\n**Total platforms checked:** {summary.get('total_platforms_checked', 0)}")
+        response_parts.append(f"**Presence:** {presence:.0f}% of checked platforms")
 
         if platforms_found:
             try:
@@ -182,7 +185,7 @@ class EntityOSINTMixin:
                     'source': 'osint_scan',
                     'platforms_found': len(platforms_found),
                     'platforms': [p.get('platform') for p in platforms_found[:5]],
-                    'confidence': username_result.get('overall_confidence', 0)
+                    'confidence': presence / 100
                 }
 
                 memory_store.remember_username(username, metadata=metadata)

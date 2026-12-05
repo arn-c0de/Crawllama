@@ -11,8 +11,10 @@ from datetime import datetime
 from typing import Any
 
 from core.agent.constants import EMAIL_PATTERN
+from core.agent.injection_guard import keyword_regex
 from core.memory.breach import breach_name
 from core.memory_store import get_memory_store
+from utils.patterns import has_min_phone_digits
 
 logger = logging.getLogger("crawllama")
 
@@ -25,23 +27,29 @@ CONTEXT_REFERENCE_KEYWORDS = [
 # the user wants to store something from the previous answer.
 INTEL_REFERENCE_WORDS = ['email', 'phone', 'nummer', 'adresse', 'address']
 
+# Whole words: as substrings "die"/"the"/"all" occur in nearly every sentence
+# ("Studie", "other", "small"), which stored the whole previous answer.
+_CONTEXT_REFERENCE_RE = keyword_regex(CONTEXT_REFERENCE_KEYWORDS, whole_word=True)
+
 # Phone number extraction patterns. The context variant additionally allows
 # "/" as separator in local numbers (e.g. "04321/99 00 000").
-CONTEXT_PHONE_PATTERNS = [
-    r'\+\d{1,3}[\s.-]?\d{1,4}[\s.-]?\d{3,4}[\s.-]?\d{3,5}(?:[-]?\d{1,4})?',  # International: +49 40 822.268-0
-    r'\d{3,5}[\s/.-]\d{3,4}[\s/.-]?\d{3,5}(?:[-]?\d{1,4})?',  # Local: 040 822268-0 or 04321/99 00 000
-    r'\(\d{3,5}\)[\s.-]?\d{3,4}[\s.-]?\d{3,5}',  # (040) 822268-0
-]
-QUERY_PHONE_PATTERNS = [
-    r'\+\d{1,3}[\s.-]?\d{1,4}[\s.-]?\d{3,4}[\s.-]?\d{3,5}(?:[-]?\d{1,4})?',  # International: +49 40 822.268-0
-    r'\d{3,5}[\s.-]\d{3,4}[\s.-]?\d{3,5}(?:[-]?\d{1,4})?',  # Local: 040 822268-0
-    r'\(\d{3,5}\)[\s.-]?\d{3,4}[\s.-]?\d{3,5}',  # (040) 822268-0
-]
+# Patterns are tried in order and a later match overlapping an earlier one is
+# skipped, so "+49 4321 9900 000" is not also stored as "4321 9900 000".
+_INTL_PHONE = r'\+\d{1,3}[\s.-]?\d{1,4}[\s.-]?\d{3,4}[\s.-]?\d{3,5}(?:[-]?\d{1,4})?'  # +49 40 822.268-0
+_PAREN_PHONE = r'\(\d{3,5}\)[\s.-]?\d{3,4}[\s.-]?\d{3,5}(?:-\d{1,4})?'  # (040) 822268-0
+_SLASH_PHONE = r'\d{3,5}/\d{2,4}(?:\s?\d{2,4}){1,3}'  # 04321/99 00 000
+
+
+def _local_phone(separators: str) -> str:
+    """Local number such as "040 822268-0" with the given separator class."""
+    return rf'\d{{3,5}}[{separators}]\d{{3,4}}[{separators}]?\d{{3,5}}(?:[-]?\d{{1,4}})?'
+
+
+CONTEXT_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _SLASH_PHONE, _local_phone(r'\s/.-')]
+QUERY_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _local_phone(r'\s.-')]
 
 NOTE_URL_PATTERN = re.compile(r'https?://[^\s<>"\']+')
-PHONE_DIGIT_FILTER = re.compile(r'[^\d]')
 LOOSE_PHONE_PATTERN = re.compile(r'\+?\d[\d\s.-]{6,}')
-MIN_PHONE_DIGITS = 6
 
 
 def _try_store(store_method, value: str, **kwargs) -> bool:
@@ -106,7 +114,7 @@ class MemoryIntelFlow:
         query_lower = query.lower()
 
         # Reference words like "alle", "diese", "those" point at previous output
-        if any(keyword in query_lower for keyword in CONTEXT_REFERENCE_KEYWORDS):
+        if _CONTEXT_REFERENCE_RE.search(query_lower):
             return True
 
         # "merke die email" / "remember the phone" without an actual value also
@@ -150,19 +158,31 @@ class MemoryIntelFlow:
         return stored_count
 
     @staticmethod
-    def _store_phones(memory, text: str, phone_patterns: list[str], source: str) -> int:
+    def _extract_phones(text: str, phone_patterns: list[str]) -> list[str]:
+        """Phone numbers in ``text``: no overlapping fragments, no duplicates."""
+        taken: list[tuple[int, int]] = []
+        phones: list[str] = []
+        for pattern in phone_patterns:
+            for match in re.finditer(pattern, text):
+                start, end = match.span()
+                if any(start < t_end and t_start < end for t_start, t_end in taken):
+                    continue  # part of a number an earlier pattern already took
+                taken.append((start, end))
+                phone = match.group().strip()
+                # Only keep it if it looks like a real phone (at least 6 digits)
+                if has_min_phone_digits(phone) and phone not in phones:
+                    phones.append(phone)
+        return phones
+
+    @classmethod
+    def _store_phones(cls, memory, text: str, phone_patterns: list[str], source: str) -> int:
         """Store phone numbers matching any of the patterns. Returns the count."""
         stored_count = 0
-        for pattern in phone_patterns:
-            for phone in re.findall(pattern, text):
-                # Only store if it looks like a real phone (at least 6 digits)
-                digits_only = PHONE_DIGIT_FILTER.sub('', phone)
-                if len(digits_only) < MIN_PHONE_DIGITS:
-                    continue
-                metadata = {'source': source, 'timestamp': datetime.now().isoformat()}
-                if _try_store(memory.remember_phone, phone.strip(), metadata=metadata):
-                    # Phone is already sanitized in memory.remember_phone() logging
-                    stored_count += 1
+        for phone in cls._extract_phones(text, phone_patterns):
+            metadata = {'source': source, 'timestamp': datetime.now().isoformat()}
+            if _try_store(memory.remember_phone, phone, metadata=metadata):
+                # Phone is already sanitized in memory.remember_phone() logging
+                stored_count += 1
         return stored_count
 
     def _get_memory_store_context(self) -> str:
@@ -208,12 +228,17 @@ class MemoryIntelFlow:
         if not breach_data:
             return email_display
 
-        hibp = breach_data.get('hibp', {})
-        if not (hibp and hibp.get('pwned')):
+        hibp = breach_data.get('hibp') or {}
+        if not hibp.get('pwned'):
+            vuln = breach_data.get('vulnerability') or {}
+            if vuln.get('vulnerable'):
+                return email_display + " ⚠️ EXPOSED"
+            if hibp.get('inconclusive') or vuln.get('inconclusive') or not hibp or breach_data.get('inconclusive'):
+                return email_display + " ❔ UNKNOWN"
             return email_display + " ✅ CLEAN"
 
         breach_count = hibp.get('breach_count', 0)
-        severity = hibp.get('severity', 'unknown').upper()
+        severity = (hibp.get('severity') or 'unknown').upper()
         email_display += f" ⚠️ COMPROMISED ({breach_count} breaches, {severity})"
 
         breaches = hibp.get('breaches', [])

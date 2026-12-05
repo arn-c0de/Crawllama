@@ -15,8 +15,9 @@ from api.errors import http_errors
 from api.models import HealthResponse, StatsResponse
 from api.security_config import (
     API_KEY,
+    API_KEY_EPHEMERAL,
     RATE_LIMIT,
-    client_ip,
+    _dev_bypass_allowed,
     hash_api_key_for_logging,
     is_dev_mode,
 )
@@ -211,15 +212,14 @@ async def get_dev_api_key(request: Request):
 
     # Defense in depth: never serve the key to a non-loopback client, even in
     # DEV_MODE, so an accidentally exposed dev server cannot leak the key.
-    client_host = client_ip(request, default="")
-    if client_host not in ("127.0.0.1", "::1", "testclient"):
+    if not _dev_bypass_allowed(request):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Endpoint not available"
         )
 
     # Only return if API_KEY was auto-generated (not from .env)
-    if not os.getenv("CRAWLLAMA_API_KEY"):
+    if API_KEY_EPHEMERAL:
         return {
             "status": "success",
             "api_key": API_KEY,

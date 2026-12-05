@@ -1,10 +1,7 @@
 """Stateless input validators and sanitizers for API endpoints.
 
-These helpers raise :class:`fastapi.HTTPException` on invalid input and depend
-only on the constants in :mod:`api.constants` plus the standard library, so
-they carry no runtime/global state and are safe to import anywhere.
+These helpers raise :class:`fastapi.HTTPException` on invalid input.
 """
-import copy
 import os
 import re
 import unicodedata
@@ -19,6 +16,7 @@ from api.constants import (
     PLUGIN_NAME_PATTERN,
     VALID_MEMORY_CATEGORIES,
 )
+from utils.sanitize import redact_urls_in_text
 
 
 def validate_plugin_name(plugin_name: str) -> str:
@@ -107,7 +105,7 @@ def validate_memory_category(category: str) -> str:
 
 # Key parts (split on "_"/"-") that mark a secret; "max_tokens" is not one.
 _SENSITIVE_KEY_PARTS = frozenset({
-    "secret", "password", "passwd", "token", "credential", "credentials", "apikey",
+    "secret", "password", "passwd", "token", "credential", "credentials", "apikey", "authorization",
 })
 # Compact key fragments ("api_key" -> "apikey") that mark a secret
 _SENSITIVE_KEY_FRAGMENTS = ("apikey", "apisecret", "privatekey", "accesskey", "secretkey", "authtoken")
@@ -116,15 +114,11 @@ _REDACTED = "***REDACTED***"
 
 def _is_sensitive_key(key: str) -> bool:
     """Return True if a config key names a secret."""
-    lowered = str(key).lower()
+    key = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", str(key))
+    lowered = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()
     parts = set(re.split(r"[_\-.]", lowered))
     compact = re.sub(r"[_\-.]", "", lowered)
     return bool(parts & _SENSITIVE_KEY_PARTS) or any(f in compact for f in _SENSITIVE_KEY_FRAGMENTS)
-
-
-def _redact_url_userinfo(value: str) -> str:
-    """Hide credentials embedded in URLs (scheme://user:pass@host)."""
-    return re.sub(r"(?<=://)[^/@\s]+@", "***@", value)
 
 
 def filter_sensitive_config(config_dict: dict[str, Any]) -> dict[str, Any]:
@@ -142,7 +136,7 @@ def filter_sensitive_config(config_dict: dict[str, Any]) -> dict[str, Any]:
         if isinstance(value, list):
             return [_filter(item) for item in value]
         if isinstance(value, str):
-            return _redact_url_userinfo(value)
+            return redact_urls_in_text(value)
         return value
 
-    return _filter(copy.deepcopy(config_dict))
+    return _filter(config_dict)

@@ -24,7 +24,8 @@ def is_dev_mode() -> bool:
 
 # Security: Load API key from environment or generate temporary one
 API_KEY = os.getenv("CRAWLLAMA_API_KEY", None)
-if not API_KEY:
+API_KEY_EPHEMERAL = not API_KEY
+if API_KEY_EPHEMERAL:
     API_KEY = secrets.token_urlsafe(32)
     # SECURITY: Never log the actual API key - only indicate one was generated
     logger.warning("No API_KEY set in environment. Generated temporary key for this session.")
@@ -77,6 +78,11 @@ def _dev_bypass_allowed(request: Request | None) -> bool:
     if not is_dev_mode():
         return False
     if request is None or request.client is None:
+        return False
+    # A local reverse proxy can be the immediate peer of a remote caller.
+    # Forwarding metadata can disable local privileges, never grant them.
+    if any(name == "forwarded" or name.startswith("x-forwarded-") or name == "x-real-ip"
+           for name in request.headers):
         return False
     return _is_loopback_host(request.client.host)
 

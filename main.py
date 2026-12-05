@@ -35,11 +35,13 @@ from cli.commands import (
     _print_interactive_banner,
 )
 from cli.errors import CrawllamaException
+from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
 from cli.ui import console
 from core.agent import SearchAgent
 from core.agent.constants import QUICK_RESULT_REFERENCE_PATTERN, has_osint_operators
 from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
 from utils.cli_input import read_user_input
+from utils.patterns import strip_control_chars
 
 # Force UTF-8 encoding for stdout/stderr to handle Unicode characters
 if sys.platform == "win32":
@@ -203,8 +205,9 @@ def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: st
     try:
         result = _route_query(agent, adaptive_processor, query)
 
-        # Display response with metadata
-        console.print(Markdown(result["answer"]))
+        # Display response with metadata. Answers quote web/OSINT content:
+        # strip terminal escapes before Rich prints them raw.
+        console.print(Markdown(strip_control_chars(result["answer"])))
 
         # Show adaptive metadata (if enabled in config)
         if agent.config.get("ui", {}).get("show_adaptive_report", True):
@@ -282,7 +285,7 @@ def direct_query_mode(agent: SearchAgent, query: str, adaptive_processor=None):
         console.print(f"[cyan]Query:[/cyan] {query}\n")
 
         result = _route_query(agent, adaptive_processor, query)
-        console.print(Markdown(result["answer"]))
+        console.print(Markdown(strip_control_chars(result["answer"])))
 
         # Show brief metadata for adaptive answers (if enabled in config)
         adaptive = result["strategy"]["complexity"] not in _BYPASS_COMPLEXITIES
@@ -504,6 +507,7 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
             agent, multihop_agent, adaptive_processor = _reinitialize_agents(
                 config, args, require_adaptive=adaptive_processor is not None
             )
+            restart_cli_plugins()
             console.print("[green][OK] All agents successfully restarted![/green]\n")
         except Exception as e:
             console.print(f"[red]Error restarting: {e}[/red]")
@@ -569,14 +573,19 @@ def main():
         console.print(json.dumps(stats, indent=2, ensure_ascii=False))
         return
 
-    # Run in appropriate mode
-    if args.query:
-        # Direct query mode
-        query = " ".join(args.query)
-        direct_query_mode(agent, query, adaptive_processor)
-    else:
-        # Interactive mode with restart support
-        _run_interactive_with_restart(args, agent, multihop_agent, adaptive_processor)
+    # Plugins enabled in config.json (their tools join the agent's tool router)
+    load_cli_plugins(args.config)
+    try:
+        # Run in appropriate mode
+        if args.query:
+            # Direct query mode
+            query = " ".join(args.query)
+            direct_query_mode(agent, query, adaptive_processor)
+        else:
+            # Interactive mode with restart support
+            _run_interactive_with_restart(args, agent, multihop_agent, adaptive_processor)
+    finally:
+        shutdown_cli_plugins()
 
 
 if __name__ == "__main__":

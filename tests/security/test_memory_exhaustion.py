@@ -235,3 +235,26 @@ class TestPageReaderSizeLimits:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+def test_interrupted_download_is_closed_and_never_reported_as_success(monkeypatch):
+    from io import BytesIO
+
+    import requests
+    from urllib3.response import HTTPResponse
+
+    # Exercise Requests' real streaming decoder with an incomplete in-memory response.
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["Content-Length"] = "12"
+    response.raw = HTTPResponse(
+        body=BytesIO(b"short"), headers=response.headers, preload_content=False,
+        enforce_content_length=True,
+    )
+    fetcher = SafeFetcher(use_rate_limiting=False, use_blacklist=False, use_robots=False)
+    monkeypatch.setattr(fetcher, "_enforce_pre_fetch_policies", lambda url: ("example.com", None))
+    monkeypatch.setattr(fetcher, "_send_request", lambda *args, **kwargs: response)
+    assert fetcher.get("https://example.com/document") is None
+    assert response.raw.closed
+    assert response._content is False
+    assert fetcher._is_domain_blocked("example.com")

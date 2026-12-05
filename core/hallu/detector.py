@@ -53,12 +53,7 @@ class HallucinationDetector:
         self.context_analyzer = ContextAnalyzer(self.config.get("context_analyzer", {}))
         
         # Statistics
-        self.stats = {
-            "total_checks": 0,
-            "hallucinations_detected": 0,
-            "avg_processing_time": 0.0,
-            "fact_checks_performed": 0
-        }
+        self.reset_statistics()
         
         logger.info(f"Hallucination detector initialized (level: {self.detection_level})")
     
@@ -160,7 +155,11 @@ class HallucinationDetector:
         fact_check_results = self.fact_checker.check_facts(factual_claims)
         self.stats["fact_checks_performed"] += len(fact_check_results)
 
-        unverified_claims = [r for r in fact_check_results if not r["verified"]]
+        # Only claims a source actually compared count: offline or without the
+        # wikipedia package every claim was "unverified", a high-severity hit.
+        unverified_claims = [
+            r for r in fact_check_results if r.get("checked", True) and not r["verified"]
+        ]
         if unverified_claims:
             violations.append({
                 "type": "unverified_facts",
@@ -290,10 +289,13 @@ class HallucinationDetector:
             return []
 
         violations = []
+        # Patterns match case-insensitively, so compare that way too ("10:30 am"
+        # IS supported by "10:30 AM"), and ignore whitespace differences.
+        context_norm = " ".join(context.lower().split())
         for pattern in SPECIFIC_INFO_PATTERNS:
             for match in re.finditer(pattern, response, re.IGNORECASE):
                 # Check if this specific info is supported by context
-                if match.group(0) not in context:
+                if " ".join(match.group(0).lower().split()) not in context_norm:
                     violations.append({
                         "type": "unsupported_specific_info",
                         "severity": "high",
@@ -368,7 +370,7 @@ class HallucinationDetector:
             "total_checks": 0,
             "hallucinations_detected": 0,
             "avg_processing_time": 0.0,
-            "fact_checks_performed": 0
+            "fact_checks_performed": 0,
         }
         
     def update_config(self, config: dict[str, Any]):
@@ -379,6 +381,15 @@ class HallucinationDetector:
         self.enabled = self.config.get("enabled", self.enabled)
         self.detection_level = self.config.get("detection_level", self.detection_level)
         self.hallucination_threshold = self.config.get("hallucination_threshold", self.hallucination_threshold)
+        # The other settings read in __init__ were ignored by updates before
+        self.context_alignment_threshold = self.config.get(
+            "context_alignment_threshold", self.context_alignment_threshold)
+        self.fact_confidence_threshold = self.config.get("fact_confidence_threshold", self.fact_confidence_threshold)
+        self.fact_checking_enabled = self.config.get("fact_checking_enabled", self.fact_checking_enabled)
+        self.context_analysis_enabled = self.config.get("context_analysis_enabled", self.context_analysis_enabled)
+        self.max_processing_time = self.config.get("max_processing_time", self.max_processing_time)
+        self.cache_enabled = self.config.get("cache_enabled", self.cache_enabled)
+        self.batch_size = self.config.get("batch_size", self.batch_size)
         
         logger.info("Hallucination detector configuration updated")
 

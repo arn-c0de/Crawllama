@@ -21,11 +21,35 @@ from typing import Any
 import aiohttp
 from bs4 import BeautifulSoup
 
-from core.osint._common import DEFAULT_USER_AGENTS, reverse_dns
+from core.osint._common import DEFAULT_USER_AGENTS, ip_api_geo, reverse_dns
 from utils import tor_mode
 from utils.privacy import redact_coordinates
 
 logger = logging.getLogger(__name__)
+
+def _service_succeeded(service: str, data: Any) -> bool:
+    """True if a lookup service returned usable data, not just an error body.
+
+    ip-api reports failures as {"status": "fail"}, ipwhois as {"success": false}:
+    non-empty and without an "error" key, so they used to count as successes.
+    """
+    if not data or not isinstance(data, dict) or 'error' in data:
+        return False
+    if service == 'ip_api':
+        return data.get('status') == 'success'
+    if service == 'ipwhois':
+        return bool(data.get('success'))
+    return True
+
+
+def _merge_known(target: dict, values: dict) -> None:
+    """Update *target* with the non-empty *values* only.
+
+    A plain update let a later service without e.g. a city (None) erase the
+    city an earlier service had found.
+    """
+    target.update({k: v for k, v in values.items() if v not in (None, "")})
+
 
 class IPIntelligence:
     """IP address intelligence without API requirements."""
@@ -51,11 +75,6 @@ class IPIntelligence:
                 'type': 'json',
                 'fields': ['ip', 'success', 'type', 'continent', 'continent_code', 'country', 'country_code', 'region', 'region_code', 'city', 'latitude', 'longitude', 'is_eu', 'postal', 'calling_code', 'capital', 'borders', 'flag', 'connection']
             },
-            'freegeoip': {
-                'url': 'https://freegeoip.app/json/{ip}',
-                'type': 'json',
-                'fields': ['ip', 'country_code', 'country_name', 'region_code', 'region_name', 'city', 'zip_code', 'time_zone', 'latitude', 'longitude', 'metro_code']
-            }
         }
         
         # Security and reputation services
@@ -108,6 +127,8 @@ class IPIntelligence:
             Tuple of (is_valid, ip_type, normalized_ip)
         """
         try:
+            if "%" in ip:
+                return False, "Invalid", ip
             ip_obj = ipaddress.ip_address(ip.strip())
             ip_type = 'IPv6' if ip_obj.version == 6 else 'IPv4'
             
@@ -118,7 +139,8 @@ class IPIntelligence:
                 return True, f'{ip_type}_Loopback', str(ip_obj)
             elif ip_obj.is_multicast:
                 return True, f'{ip_type}_Multicast', str(ip_obj)
-            elif ip_obj.is_reserved:
+            elif ip_obj.is_reserved or not ip_obj.is_global:
+                # Not routable on the internet (e.g. CGNAT 100.64.0.0/10)
                 return True, f'{ip_type}_Reserved', str(ip_obj)
             else:
                 return True, f'{ip_type}_Public', str(ip_obj)
@@ -164,7 +186,9 @@ class IPIntelligence:
         }
 
         # Skip external lookups for private/special IPs
-        if 'Private' in ip_type or 'Loopback' in ip_type or 'Reserved' in ip_type:
+        # Only public addresses go to the external lookup services: multicast
+        # used to be sent out too, though no service has data for it.
+        if not ip_type.endswith('_Public'):
             result['geolocation'] = {'note': 'Private/Reserved IP - no external geolocation available'}
             result['network_info'] = {'type': 'Private/Reserved network'}
             return result
@@ -380,27 +404,16 @@ class IPIntelligence:
             network_data = {}
             
             for service, data in result.get('service_results', {}).items():
-                if not data or 'error' in data:
+                if not _service_succeeded(service, data):
                     continue
                     
                 # Extract geolocation info
                 if service == 'ip_api':
                     if data.get('status') == 'success':
-                        geo_data.update({
-                            'country': data.get('country'),
-                            'country_code': data.get('countryCode'),
-                            'region': data.get('regionName'),
-                            'city': data.get('city'),
-                            'latitude': data.get('lat'),
-                            'longitude': data.get('lon'),
-                            'timezone': data.get('timezone'),
-                            'isp': data.get('isp'),
-                            'organization': data.get('org'),
-                            'as_number': data.get('as')
-                        })
+                        _merge_known(geo_data, ip_api_geo(data, org_key='organization', as_key='as_number'))
                         
                 elif service == 'ipinfo':
-                    geo_data.update({
+                    _merge_known(geo_data, {
                         'city': data.get('city'),
                         'region': data.get('region'),
                         'country': data.get('country'),
@@ -411,7 +424,7 @@ class IPIntelligence:
                     
                 elif service == 'ipwhois':
                     if data.get('success'):
-                        geo_data.update({
+                        _merge_known(geo_data, {
                             'continent': data.get('continent'),
                             'country': data.get('country'),
                             'country_code': data.get('country_code'),
@@ -448,7 +461,10 @@ class IPIntelligence:
         score = 0.0
         
         # Points for successful service responses
-        successful_services = len([s for s in result.get('service_results', {}).values() if s and 'error' not in s])
+        successful_services = sum(
+            _service_succeeded(service, data)
+            for service, data in result.get('service_results', {}).items()
+        )
         score += min(successful_services * 0.2, 0.6)  # Max 0.6 from services
         
         # Points for geo data completeness
@@ -526,7 +542,8 @@ class IPIntelligence:
                 
         # Service Status
         services = result.get('service_results', {})
-        successful = len([s for s in services.values() if s and 'error' not in s])
+        # Same test as the merge: {"status": "fail"} / {"success": false} are failures
+        successful = sum(1 for name, data in services.items() if _service_succeeded(name, data))
         total = len(services)
         if total > 0:
             output.append(f"\n📊 Data Sources: {successful}/{total} services responded successfully")

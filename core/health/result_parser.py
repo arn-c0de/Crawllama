@@ -1,5 +1,6 @@
 """Result Parser - Parses and aggregates test results."""
 
+import html
 from datetime import datetime
 from typing import Any
 
@@ -370,13 +371,15 @@ class ResultParser:
     def _render_test_item(result: dict[str, Any]) -> str:
         """Render a single per-file result entry."""
         status = result.get('status', 'unknown')
-        filename = result['test_file']['filename']
+        filename = html.escape(str(result['test_file']['filename']))
         passed = result.get('passed', 0)
         failed = result.get('failed', 0)
         skipped = result.get('skipped', 0)
         duration = result.get('duration', 0)
 
-        status_class = 'passed' if status == 'passed' else 'failed' if status == 'failed' else 'skipped'
+        # A crashed or timed-out file is a failure, not a grey "skipped" entry
+        status_class = ('passed' if status == 'passed'
+                        else 'failed' if status in ('failed', 'error', 'timeout') else 'skipped')
 
         return f"""
         <div class="test-item">

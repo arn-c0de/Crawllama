@@ -6,6 +6,7 @@ Provides safe logging of sensitive data like emails and phone numbers.
 import re
 
 from utils.logger import Logger
+from utils.patterns import digits_only
 from utils.secure_hash import pii_log_id
 
 logger = Logger.get(__name__)
@@ -73,10 +74,10 @@ class SanitizationMixin:
                         continue
                 else:
                     # Fallback: just digits
-                    return re.sub(r'\D', '', phone)
+                    return digits_only(phone)
 
             # Format to E164 (international format without spaces)
             return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
         except ImportError:
             # Fallback without phonenumbers library: just remove all non-digits
-            return re.sub(r'\D', '', phone)
+            return digits_only(phone)

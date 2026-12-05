@@ -7,14 +7,15 @@ from typing import Any
 
 from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
+    LOCAL_DOCUMENT_KEYWORDS,
     NAME_PATTERN,
     RESULT_REFERENCE_PATTERNS,
+    URL_PATTERN,
 )
 from core.agent.context_builder import ContextBuilder
 from core.agent.injection_guard import (
     has_suspicious_keyword_combo,
     is_prompt_injection_attempt,
-    keyword_regex,
 )
 from core.agent.intel_flow import MemoryIntelFlow
 from core.agent.osint_flow import OSINTFlow
@@ -51,15 +52,22 @@ logger = logging.getLogger("crawllama")
 # strings are in English.
 # ---------------------------------------------------------------------------
 
-# Keywords that trigger automatic intel extraction ("merke dir diese email")
-INTEL_STORE_KEYWORDS = ['merke', 'speichere', 'remember', 'store']
+# Keywords that trigger automatic intel extraction ("merke dir diese email").
+# Matched as whole words: as substrings "merke" hit "Merkel"/"bemerkenswert".
+INTEL_STORE_KEYWORDS = ['merken', 'merke', 'merk', 'speichern', 'speichere', 'speicher', 'remember', 'store']
 
-# Keywords asking what the agent has remembered ("was hast du gemerkt?")
-MEMORY_QUERY_KEYWORDS = [
-    'gemerkt', 'gespeichert', 'remember', 'stored', 'memorized',
-    'memory', 'erinnerst', 'merkst',
-]
-
+# A store command, not a question about the memory store: the keyword opens
+# the request ("merke dir ...", "please store ..."), or a German request ends
+# in the infinitive ("kannst du dir das merken?", "..., dass du dir X merkst").
+# The gap may cross a dot inside a word ("max@firma.de", "www.x.de") but not a
+# sentence end.
+_STORE_GAP = r"(?:[^?!.]|\.(?=\w)){0,80}?"
+_INTEL_STORE_RE = re.compile(
+    r"^\s*(?:(?:can|could|would) you\s+|(?:kannst|könntest) du\s+)?(?:please\s+|bitte\s+)?(?:"
+    + "|".join(INTEL_STORE_KEYWORDS) + r")\b"
+    r"|^\s*(?:kannst|könntest|würdest)\s+du\s+(?:dir\s+)?" + _STORE_GAP + r"\b(?:merken|speichern)\b"
+    r"|\bdass\s+du\s+dir\b" + _STORE_GAP + r"\bmerkst\b"
+)
 
 # Pronouns and references that indicate a follow-up question
 FOLLOWUP_PRONOUN_PATTERNS = [
@@ -74,7 +82,46 @@ FOLLOWUP_PRONOUN_PATTERNS = [
 SEARCH_COMMAND_KEYWORDS = ["suche", "finde", "zeige", "search"]
 
 
-_MEMORY_QUERY_RE = keyword_regex(MEMORY_QUERY_KEYWORDS)
+# An explicit request to read the assistant's memory, anchored at the start.
+# Gaps between words are bounded ([^?!.]{0,60}) to keep matching linear-ish.
+_GAP = r"[^?!.]{0,60}?"
+_MEMORY_NOUN = r"(?:memory(?:[ -]?store)?|gedächtnis)"
+_MEMORY_QUERY_RE = re.compile(
+    r"^\s*(?:"
+    # what's / what is / what are (stored) in (the|your) memory (store)
+    rf"what(?:'s|’s|\s+is|\s+are)?\s+(?:stored\s+)?in\s+(?:the\s+|your\s+)?{_MEMORY_NOUN}"
+    # what/which ... do/did/have you remember/store/save/memorize
+    rf"|(?:what|which\b{_GAP})\s+(?:do|did|have)\s+you\s+(?:remember|stored?|memorized?|saved?)"
+    r"|do\s+you\s+remember|have\s+you\s+(?:stored|saved|memorized)"
+    rf"|(?:show|list|display)\s+(?:me\s+)?(?:your\s+{_MEMORY_NOUN}|(?:the\s+)?{_MEMORY_NOUN}"
+    r"|what\s+you\s+(?:remember|stored|saved))"
+    # German: was/welche ... hast du ... gemerkt/gespeichert
+    rf"|(?:was|welche\b{_GAP})\s+(?:hast\s+du|habt\s+ihr)\b{_GAP}\b(?:gemerkt|gespeichert)"
+    rf"|was\s+(?:ist|steht)\s+(?:im|in\s+deinem)\s+{_MEMORY_NOUN}"
+    rf"|(?:zeig|zeige|liste|list)\s+(?:mir\s+)?(?:den\s+|das\s+|dein(?:en)?\s+)?{_MEMORY_NOUN}"
+    r"|was\s+merkst\s+du\s+dir|merkst\s+du\s+dir|woran\s+erinnerst\s+du\s+dich|erinnerst\s+du"
+    r")\b",
+    re.IGNORECASE,
+)
+# What may follow the memory phrase: nothing, an "about ..." topic, or
+# filler. Anything else is an ordinary question that merely starts like a
+# memory request ("show memory usage of chrome", "do you remember who won
+# the 1990 World Cup?").
+_MEMORY_QUERY_TAIL_RE = re.compile(
+    r"\s*(?:(?:about|über|ueber|zu|von)\b.*"
+    r"|(?:dich|you)?\s*(?:so\s+far|bisher|already|schon)?)"
+    r"\s*(?:please|bitte)?\s*[?!.]*\s*",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_memory_query(query: str) -> bool:
+    """True for an explicit request to read assistant memory."""
+    query = query.lower()
+    if URL_PATTERN.search(query) or any(term in query for term in LOCAL_DOCUMENT_KEYWORDS):
+        return False
+    match = _MEMORY_QUERY_RE.search(query)
+    return bool(match) and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +302,7 @@ class SearchAgent:
             return f"Invalid input: {error_msg}"
 
         user_query = sanitize_query(user_query)
-        logger.info("Processing query: '%s...'", user_query[:100])  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.info("Processing query")
 
         # Doxxing requests are refused before any tool can search for the person
         if is_private_person_lookup(user_query):
@@ -270,7 +317,7 @@ class SearchAgent:
         user_query, force_context_mode = self._strip_context_mode_prefix(user_query)
 
         # Auto-extract and store emails/phones if "merke" in query (with or without <)
-        if any(keyword in user_query.lower() for keyword in INTEL_STORE_KEYWORDS):
+        if _INTEL_STORE_RE.search(user_query.lower()):
             self._auto_store_intel(user_query)
 
         cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
@@ -324,7 +371,7 @@ class SearchAgent:
         """
         is_result_ref = self._is_result_reference(user_query)
         if is_result_ref:
-            logger.info("Result reference detected - cache disabled for: '%s'", user_query)  # lgtm[py/log-injection] - parameterized logging; false positive
+            logger.info("Result reference detected - cache disabled")
 
         is_explicit_web_search = self._is_explicit_web_search_intent(user_query)
         cache_allowed = (
@@ -333,6 +380,9 @@ class SearchAgent:
             and not is_result_ref
             and not is_explicit_web_search
             and not self._depends_on_conversation(user_query)
+            # Memory-store answers reflect the store's current contents; a
+            # cached copy would still list entries after a clear-all.
+            and not is_memory_query(user_query)
         )
 
         # Direct (no-tools) and tool-assisted answers differ, so they are cached
@@ -352,7 +402,7 @@ class SearchAgent:
             return user_query, False
 
         stripped = user_query.strip()[1:].strip()  # Remove '<' and clean up
-        logger.info("Context-only mode activated (< prefix). Query: '%s'", stripped)  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.info("Context-only mode activated")
         return stripped, True
 
     def _get_cached_response(self, user_query: str) -> str | None:
@@ -414,7 +464,7 @@ class SearchAgent:
         """
         # Priority -1: Check for prompt injection attempts (BEFORE any other processing)
         if self._is_prompt_injection_attempt(user_query):
-            logger.warning("Blocked prompt injection attempt: %s", user_query[:100]) # lgtm[py/clear-text-logging-sensitive-data] # lgtm[py/log-injection] - parameterized logging; false positive
+            logger.warning("Blocked prompt injection attempt")
             return INJECTION_REFUSAL_MESSAGE
 
         # Priority 0: Check for OSINT operators FIRST (before follow-up detection)
@@ -427,7 +477,7 @@ class SearchAgent:
 
         # Check if query is about the memory store ("was hast du gemerkt",
         # "what do you remember", "was ist im memory", etc.).
-        if _MEMORY_QUERY_RE.search(user_query.lower()):
+        if is_memory_query(user_query):
             # Return the stored intelligence DETERMINISTICALLY and bypass the LLM.
             # Letting the LLM rephrase the memory contents caused it to fabricate
             # placeholder entries (e.g. "example1@email.com", invented breach data)
@@ -665,8 +715,7 @@ class SearchAgent:
         )
         context_results = compact_results[:max(1, context_max_results)]
 
-        self.session.last_search_results = compact_results
-        self.session.last_search_query = search_query
+        self.session.set_search_results(compact_results, search_query)
         logger.info(
             "Stored %s compact %s results in session state (context uses %s)",
             len(compact_results),

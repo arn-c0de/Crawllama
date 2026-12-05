@@ -46,3 +46,32 @@ def test_value_error_is_500_unless_invalid_request_given():
             raise ValueError("bad")
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Invalid API key request"
+
+
+@pytest.mark.parametrize("error,invalid_request", [
+    (RuntimeError, None),
+    (ValueError, None),
+    (ValueError, "Invalid request"),
+])
+def test_failure_logs_exclude_exception_arguments(caplog, error, invalid_request):
+    with pytest.raises(HTTPException):
+        with http_errors("Operation failed", invalid_request=invalid_request):
+            raise error("private-customer-data")
+    assert error.__name__ in caplog.text
+    assert "private-customer-data" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "code"), [("save_session", 500), ("load_session", 409)])
+async def test_session_persistence_failure_is_reported(monkeypatch, operation, code):
+    from unittest.mock import AsyncMock
+
+    from api.routers import session
+
+    run = AsyncMock(return_value=False)
+    monkeypatch.setattr(session.runtime, "agent", object())
+    monkeypatch.setattr(session, "_run_agent_session_op", run)
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(session, operation)("owner")
+    assert exc_info.value.status_code == code
+    run.assert_awaited_once_with(operation, "owner")

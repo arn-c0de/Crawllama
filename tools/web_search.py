@@ -10,12 +10,12 @@ from ddgs import DDGS
 from tools.page_reader import filter_prompt_injection
 from tools.search_ranking import (
     rerank_results,
-    resolve_ranking_profile,
-    resolve_search_preferences,
+    resolve_query_settings,
+    resolve_ranking_profile,  # noqa: F401 - re-exported (tests import it from here)
 )
 from utils import tor_mode
 from utils.domain_blacklist import filter_safe_urls
-from utils.validators import host_matches_domain, sanitize_for_logging, url_host
+from utils.validators import host_matches_domain, url_host
 
 logger = logging.getLogger("crawllama")
 
@@ -245,14 +245,14 @@ def web_search(
     Returns:
         List of search result dictionaries with title, url, snippet
     """
-    cleaned_query, effective_region = resolve_search_preferences(query, default_region=region)
-    effective_profile = resolve_ranking_profile(cleaned_query, ranking_profile)
+    cleaned_query, effective_region, effective_profile = resolve_query_settings(
+        query, ranking_profile, default_region=region
+    )
     if not cleaned_query:
         logger.warning("Web search skipped because cleaned query is empty")
         return []
 
-    safe_query = sanitize_for_logging(cleaned_query)
-    logger.info(f"Web search: '{safe_query}'")
+    logger.info("Starting web search")
     logger.info(
         "Search preferences resolved | profile=%s | region=%s",
         effective_profile,
@@ -298,7 +298,7 @@ def web_search_news(
     Returns:
         List of news articles
     """
-    logger.info(f"News search: '{query}'")
+    logger.info("Starting news search")
 
     try:
         def _do_news_search():
@@ -358,12 +358,13 @@ def _require_api_key(provider: str, api_key: str | None, env_var: str) -> str:
     return api_key
 
 
-def _start_api_search(provider: str, query: str, ranking_profile: str) -> str:
-    """Log the search and return the ranking profile resolved for *query*."""
-    logger.info(f"{provider} search: '{query}'")
-    effective_profile = resolve_ranking_profile(query, ranking_profile)
+def _start_api_search(provider: str, query: str, ranking_profile: str) -> tuple[str, str]:
+    """Log the search; return the query without ``ranking:``/``profile:``/
+    ``region:`` operators (as web_search sends it) and the resolved profile."""
+    logger.info("Starting %s search", provider)
+    cleaned_query, _region, effective_profile = resolve_query_settings(query, ranking_profile)
     logger.info("%s ranking profile resolved | profile=%s", provider, effective_profile)
-    return effective_profile
+    return cleaned_query, effective_profile
 
 
 def _finish_api_search(
@@ -410,7 +411,10 @@ def brave_search(
     import requests
 
     api_key = _require_api_key("Brave", api_key, "BRAVE_API_KEY")
-    effective_profile = _start_api_search("Brave", query, ranking_profile)
+    query, effective_profile = _start_api_search("Brave", query, ranking_profile)
+    if not query:
+        logger.warning("Brave search skipped because cleaned query is empty")
+        return []
 
     try:
         headers = {
@@ -461,7 +465,10 @@ def serper_search(
     import requests
 
     api_key = _require_api_key("Serper", api_key, "SERPER_API_KEY")
-    effective_profile = _start_api_search("Serper", query, ranking_profile)
+    query, effective_profile = _start_api_search("Serper", query, ranking_profile)
+    if not query:
+        logger.warning("Serper search skipped because cleaned query is empty")
+        return []
 
     try:
         headers = {
@@ -553,8 +560,9 @@ def search_with_fallback(
     Returns:
         List of search results
     """
-    cleaned_query, effective_region = resolve_search_preferences(query, default_region=region)
-    effective_profile = resolve_ranking_profile(cleaned_query, ranking_profile)
+    cleaned_query, effective_region, effective_profile = resolve_query_settings(
+        query, ranking_profile, default_region=region
+    )
     if not cleaned_query:
         logger.warning("Search with fallback skipped because cleaned query is empty")
         return []

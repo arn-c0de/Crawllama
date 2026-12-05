@@ -31,12 +31,16 @@ class FallbackStrategy:
         self.primary_func = primary_func
         self.fallback_funcs = fallback_funcs
         self.cache_func = cache_func
+        self.reset_stats()
+
+    def reset_stats(self) -> None:
+        """Zero this strategy's counters."""
         self.stats = {
             "primary_success": 0,
             "primary_failures": 0,
             "fallback_success": 0,
             "fallback_failures": 0,
-            "cache_hits": 0
+            "cache_hits": 0,
         }
 
     def execute(self, *args, **kwargs) -> Any:
@@ -197,13 +201,7 @@ class FallbackManager:
     def reset_stats(self):
         """Reset all statistics."""
         for strategy in self.strategies.values():
-            strategy.stats = {
-                "primary_success": 0,
-                "primary_failures": 0,
-                "fallback_success": 0,
-                "fallback_failures": 0,
-                "cache_hits": 0
-            }
+            strategy.reset_stats()
         logger.info("Statistics reset")
 
 

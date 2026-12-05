@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from utils.tokens import rough_token_count
+
 DEFAULT_MAX_TOKENS = 4096
 
 
@@ -21,14 +23,14 @@ def _load_max_tokens(config_file: Path) -> int:
 
 def _conversation_tokens(conversation_history: list) -> int:
     return sum(
-        len(entry.get('query', '')) // 4 + len(entry.get('response', '')) // 4
+        rough_token_count(entry.get('query', '')) + rough_token_count(entry.get('response', ''))
         for entry in conversation_history
     )
 
 
 def _search_tokens(last_search_results: list) -> int:
     return sum(
-        len(result.get('title', '')) // 4 + len(result.get('snippet', '')) // 4
+        rough_token_count(result.get('title', '')) + rough_token_count(result.get('snippet', ''))
         for result in last_search_results
         if isinstance(result, dict)
     )

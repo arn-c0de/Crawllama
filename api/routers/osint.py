@@ -2,30 +2,30 @@
 import asyncio
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 
 from api import runtime
 from api.dependencies import check_rate_limit, get_principal_id
-from api.errors import http_errors
+from api.errors import http_errors, require_available
 from api.models import CompanyOSINTRequest, OSINTRequest
 
 router = APIRouter()
 
 
+async def _ask_agent(query: str, principal_id: str) -> str:
+    """Run a tool-enabled agent query for ``principal_id`` off the event loop."""
+    agent = require_available(runtime.agent, "Agent not available")
+    return await asyncio.to_thread(
+        runtime.run_with_agent_lock, agent.query, query, use_tools=True, principal_id=principal_id
+    )
+
+
 @router.post("/osint/query", dependencies=[Depends(check_rate_limit)])
 async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute OSINT query with operators."""
-    with http_errors("OSINT query failed. Please check your input and try again.", exc_info=False):
-        if not runtime.agent:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Agent not available"
-            )
-
+    with http_errors("OSINT query failed. Please check your input and try again."):
         start_time = time.time()
-        answer = await asyncio.to_thread(
-            runtime.run_with_agent_lock, runtime.agent.query, request.query, use_tools=True, principal_id=principal_id
-        )
+        answer = await _ask_agent(request.query, principal_id)
 
         return {
             "status": "success",
@@ -38,13 +38,7 @@ async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_pri
 @router.post("/osint/company", dependencies=[Depends(check_rate_limit)])
 async def osint_company(request: CompanyOSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute company-focused OSINT query using natural input."""
-    with http_errors("Company OSINT query failed. Please check your input and try again.", exc_info=False):
-        if not runtime.agent:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Agent not available"
-            )
-
+    with http_errors("Company OSINT query failed. Please check your input and try again."):
         start_time = time.time()
         query_parts = [f"analyze company {request.company_name}"]
 
@@ -56,10 +50,7 @@ async def osint_company(request: CompanyOSINTRequest, principal_id: str = Depend
             query_parts.append(f"lang:{request.language}")
 
         synthesized_query = " ".join(query_parts)
-        answer = await asyncio.to_thread(
-            runtime.run_with_agent_lock, runtime.agent.query, synthesized_query,
-            use_tools=True, principal_id=principal_id,
-        )
+        answer = await _ask_agent(synthesized_query, principal_id)
 
         return {
             "status": "success",

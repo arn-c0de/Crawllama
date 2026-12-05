@@ -10,9 +10,12 @@ Ensures OSINT operations comply with:
 
 import json
 import logging
+import os
 import re
+import sqlite3
 import time
-from collections import defaultdict
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +33,32 @@ def _hash_query(query: str) -> str:
     so the digest is keyed with the application secret.
     """
     return hmac_sha256_hex(query or "")
+
+
+_api_quota_owner: ContextVar[str | None] = ContextVar("osint_api_quota_owner", default=None)
+
+
+@contextmanager
+def use_osint_principal(principal_id: str):
+    """Scope usage records to the API caller without storing their raw identifier."""
+    token = _api_quota_owner.set("api:" + hmac_sha256_hex(principal_id))
+    try:
+        yield
+    finally:
+        _api_quota_owner.reset(token)
+
+
+def _create_owner_only(path: Path) -> None:
+    """Create *path* readable by its owner only (it records who queried what).
+
+    SQLite keeps the permissions of an existing database file, and its
+    journal files copy them, so the file is created before SQLite opens it.
+    """
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        os.chmod(path, 0o600)
+    except OSError:  # unsupported filesystem / Windows
+        pass
 
 
 class OSINTCompliance:
@@ -56,8 +85,13 @@ class OSINTCompliance:
             'general_osint': osint_config.get('general_osint_limit', 100)
         }
 
-        # Track requests per user
-        self.request_history = defaultdict(list)  # {user_id: [(timestamp, query_type), ...]}
+        self.rate_db = self.log_dir / "rate_limits.sqlite3"
+        _create_owner_only(self.rate_db)
+        with closing(sqlite3.connect(self.rate_db)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS requests "
+                       "(user_id TEXT, query_type TEXT, requested_at REAL)")
+            db.execute("CREATE INDEX IF NOT EXISTS requests_user_type "
+                       "ON requests(user_id, query_type, requested_at)")
 
         # Blacklisted patterns (privacy-invasive queries)
         self.blacklist_patterns = [
@@ -94,14 +128,18 @@ class OSINTCompliance:
         self._save_terms_status()
         logger.info(f"User {user_id} accepted OSINT terms")
 
-    def check_query(self, query: str, user_id: str = "default", query_type: str = "general_osint") -> tuple:
+    def check_query(
+        self, query: str, user_id: str = "default", query_type: str | list[str] | tuple[str, ...] = "general_osint"
+    ) -> tuple:
         """
         Check if query is compliant.
 
         Args:
             query: Search query
             user_id: User identifier
-            query_type: Type of query (email_search, phone_search, general_osint)
+            query_type: Type of query (email_search, phone_search, general_osint),
+                or several types for one query. Quota is reserved for all
+                of them or for none.
 
         Returns:
             Tuple of (allowed: bool, reason: str)
@@ -117,23 +155,28 @@ class OSINTCompliance:
             logger.warning(f"Terms not accepted for user {user_id}")
             return (False, "OSINT terms of use must be accepted first")
 
+        # The host activates OSINT via its existing terms setting. API usage
+        # and audit records belong to the authenticated caller.
+        user_id = _api_quota_owner.get() or user_id
+
         # Check blacklist
         if self._is_blacklisted(query):
             logger.warning(f"Blacklisted query from {user_id} (hash={_hash_query(query)[:12]})")
             self._log_violation(user_id, query, "blacklisted_content")
             return (False, "Query contains prohibited content")
 
+        query_types = [query_type] if isinstance(query_type, str) else list(query_type)
+
         # Check rate limit
-        if self._exceeds_rate_limit(user_id, query_type):
-            logger.warning(f"Rate limit exceeded for {user_id} ({query_type})")
+        denied = self._reserve_requests(user_id, query_types)
+        if denied:
+            logger.warning(f"Rate limit exceeded for {user_id} ({denied})")
             self._log_violation(user_id, query, "rate_limit_exceeded")
-            return (False, f"Rate limit exceeded for {query_type}")
+            return (False, f"Rate limit exceeded for {denied}")
 
         # Log query
-        self._log_query(user_id, query, query_type)
-
-        # Record request
-        self._record_request(user_id, query_type)
+        for qtype in query_types:
+            self._log_query(user_id, query, qtype)
 
         return (True, "Query approved")
 
@@ -153,47 +196,32 @@ class OSINTCompliance:
         pattern = rf"\b(?:{alternatives})(?:s|es|ed|er|ers|ing|ings)?\b"
         return re.search(pattern, query.lower()) is not None
 
-    def _exceeds_rate_limit(self, user_id: str, query_type: str) -> bool:
+    def _reserve_request(self, user_id: str, query_type: str) -> bool:
+        """Atomically check and consume quota across instances and workers."""
+        return self._reserve_requests(user_id, [query_type]) is None
+
+    def _reserve_requests(self, user_id: str, query_types: list[str]) -> str | None:
+        """Consume one quota slot per type, all or none, in one transaction.
+
+        Returns the first type whose limit is reached (nothing reserved
+        then), or None when every slot was reserved.
         """
-        Check if user exceeds rate limit.
-
-        Args:
-            user_id: User identifier
-            query_type: Type of query
-
-        Returns:
-            True if limit exceeded
-        """
-        now = time.time()
-        one_hour_ago = now - 3600
-
-        # Get requests in last hour
-        recent_requests = [
-            (ts, qtype) for ts, qtype in self.request_history[user_id]
-            if ts > one_hour_ago and qtype == query_type
-        ]
-
-        # Check limit
-        limit = self.rate_limits.get(query_type, 100)
-        return len(recent_requests) >= limit
-
-    def _record_request(self, user_id: str, query_type: str):
-        """
-        Record request for rate limiting.
-
-        Args:
-            user_id: User identifier
-            query_type: Type of query
-        """
-        now = time.time()
-        self.request_history[user_id].append((now, query_type))
-
-        # Clean up old entries (older than 1 hour)
-        one_hour_ago = now - 3600
-        self.request_history[user_id] = [
-            (ts, qtype) for ts, qtype in self.request_history[user_id]
-            if ts > one_hour_ago
-        ]
+        with closing(sqlite3.connect(self.rate_db)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            db.execute("DELETE FROM requests WHERE requested_at <= ?", (now - 3600,))
+            for query_type in dict.fromkeys(query_types):
+                count, = db.execute(
+                    "SELECT COUNT(*) FROM requests WHERE user_id = ? AND query_type = ?",
+                    (user_id, query_type),
+                ).fetchone()
+                if count >= self.rate_limits.get(query_type, 100):
+                    return query_type
+            db.executemany(
+                "INSERT INTO requests VALUES (?, ?, ?)",
+                [(user_id, query_type, now) for query_type in dict.fromkeys(query_types)],
+            )
+            return None
 
     def _log_query(self, user_id: str, query: str, query_type: str):
         """
@@ -273,11 +301,13 @@ class OSINTCompliance:
         now = time.time()
         one_hour_ago = now - 3600
 
+        user_id = _api_quota_owner.get() or user_id
         # Count requests by type in last hour
-        recent_requests = [
-            qtype for ts, qtype in self.request_history[user_id]
-            if ts > one_hour_ago
-        ]
+        with closing(sqlite3.connect(self.rate_db)) as db:
+            recent_requests = [row[0] for row in db.execute(
+                "SELECT query_type FROM requests WHERE user_id = ? AND requested_at > ?",
+                (user_id, one_hour_ago),
+            )]
 
         stats = {
             'user_id': user_id,

@@ -3,12 +3,54 @@ import logging
 import os
 import re
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, CData, NavigableString, Tag
+
+from utils.patterns import EMAIL_RE, HTML_PARSER, has_min_phone_digits
+from utils.tokens import CHARS_PER_TOKEN, rough_token_count
 
 logger = logging.getLogger("crawllama")
 
-# Fallback for when tiktoken is not available
-CHARS_PER_TOKEN = 4
+# "Text ." -> "Text." after joining inline strings with spaces.
+# SECURITY (ReDoS): the lookbehind lets a match start only at the beginning of a
+# whitespace run; without it a long run not followed by punctuation was
+# rescanned from every position (40k newlines in one <p> took ~6 s).
+_SPACE_BEFORE_PUNCT = re.compile(r"(?<!\s)\s+([.,;:!?])")
+# Dates ("15.01.2024", "2024-01-15") also match the loose phone patterns
+_DATE_LIKE = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}")
+
+_BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
+                         "article", "footer", "header", "address", "div"})
+
+
+def _block_text(soup: BeautifulSoup) -> list[str]:
+    """Collect consecutive text runs in document order, filtering by enclosing block size."""
+    runs: list[tuple[int, list[str]]] = []
+    stack = [(soup, -1)]
+    lengths: list[int] = []
+    while stack:
+        node, block = stack.pop()
+        if isinstance(node, NavigableString):
+            if block >= 0 and type(node) in (NavigableString, CData):
+                text = node.strip()
+                if text:
+                    if not runs or runs[-1][0] != block:
+                        runs.append((block, []))
+                    runs[-1][1].append(text)
+            continue
+        if isinstance(node, Tag) and node.name in _BLOCK_TAGS:
+            block = len(lengths)
+            lengths.append(0)
+        stack.extend((child, block) for child in reversed(node.contents))
+
+    # A nested block can split its parent's text into several short runs.
+    # Apply the minimum length to the parent as a whole.
+    ordered = []
+    for block, parts in runs:
+        text = _SPACE_BEFORE_PUNCT.sub(r"\1", " ".join(parts))
+        lengths[block] += len(text) + bool(lengths[block])
+        ordered.append((block, text))
+    return [text for block, text in ordered if lengths[block] > 15]
+
 
 # Try to import tiktoken for accurate token counting
 try:
@@ -67,9 +109,9 @@ class TextCleaner:
                 return len(self.encoding.encode(text))
             except Exception as e:
                 logger.warning(f"tiktoken encoding failed: {e}")
-                return len(text) // CHARS_PER_TOKEN
+                return rough_token_count(text)
         else:
-            return len(text) // CHARS_PER_TOKEN
+            return rough_token_count(text)
     
     def truncate_by_tokens(self, text: str, max_tokens: int, ellipsis: str = "...") -> str:
         """
@@ -149,29 +191,15 @@ class TextCleaner:
         Returns:
             Cleaned text content
         """
-        # SECURITY: html5lib parser prevents XXE attacks (pure-Python, no XML parser)
-        soup = BeautifulSoup(html, "html5lib")
+        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+        soup = BeautifulSoup(html, HTML_PARSER)
         
         # Remove scripts, styles, nav, aside
         for tag in soup(["script", "style", "nav", "aside"]):
             tag.decompose()
         
-        # Extract relevant text elements. Containers are only used when they
-        # hold no other text block, otherwise nested text would be repeated
-        # once per ancestor.
-        block_tags = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
-                      "article", "footer", "header", "address", "div"]
-        texts = []
-        for tag in soup.find_all(block_tags):
-            if tag.find(block_tags) is not None:
-                continue
-            text = tag.get_text(strip=True)
-            if len(text) > 15:  # Only meaningful text
-                texts.append(text)
-        
-        # Combine texts
-        combined = "\n".join(texts)
-        
+        combined = " ".join(_block_text(soup))
+
         # Clean up whitespace
         combined = re.sub(r'\s+', ' ', combined)
         combined = combined.strip()
@@ -213,9 +241,11 @@ class TextCleaner:
         Returns:
             Dictionary with contact info (emails, phones, addresses)
         """
-        # SECURITY: html5lib parser prevents XXE attacks (pure-Python, no XML parser)
-        soup = BeautifulSoup(html, "html5lib")
-        text = soup.get_text()
+        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+        soup = BeautifulSoup(html, HTML_PARSER)
+        # Separator: adjacent elements must not merge ("info@firma.de" +
+        # "Impressum" became the address "info@firma.deImpressum").
+        text = soup.get_text(" ")
         
         contact_info = {
             "emails": [],
@@ -224,8 +254,7 @@ class TextCleaner:
         }
         
         # Extract emails
-        email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
-        emails = re.findall(email_pattern, text)
+        emails = EMAIL_RE.findall(text)
         contact_info["emails"] = list(set(emails))
         
         # Extract phone numbers
@@ -237,7 +266,10 @@ class TextCleaner:
         phones = []
         for pattern in phone_patterns:
             phones.extend(re.findall(pattern, text))
-        contact_info["phones"] = [p for p in set(phones) if len(re.sub(r'\D', '', p)) >= 6]
+        contact_info["phones"] = [
+            p for p in set(phones)
+            if has_min_phone_digits(p) and not _DATE_LIKE.fullmatch(p.strip())
+        ]
         
         return contact_info
     
