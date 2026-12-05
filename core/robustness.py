@@ -282,6 +282,10 @@ class HealthCheck:
             'func': check_func,
             'cache_seconds': cache_seconds
         }
+        # The fresh entry has no cached result: a kept timestamp made
+        # is_healthy() serve the missing result as False ("check failed")
+        # whenever a new agent re-registered within cache_seconds.
+        self.last_check_time.pop(name, None)
 
     def is_healthy(self, name: str) -> bool:
         """

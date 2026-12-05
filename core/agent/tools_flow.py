@@ -24,7 +24,10 @@ _ARITHMETIC_ONLY = re.compile(
 )
 _CURRENT_INFO = re.compile(
     r"\b(aktuell\w*|neueste\w*|heute|derzeit|momentan|latest|current(?:ly)?|today|news|"
-    r"nachrichten|this week|diese woche|20[2-9]\d)\b"
+    r"nachrichten|this week|diese woche|20[2-9]\d|"
+    # An age changes every year and is rarely in the previous answer: the
+    # follow-up "Wie alt ist er?" was answered "not stated" without a search.
+    r"wie alt|how old)\b"
 )
 
 

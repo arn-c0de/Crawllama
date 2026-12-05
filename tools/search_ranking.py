@@ -147,7 +147,18 @@ def _domain_trust_score(url: str) -> float:
         score += 0.05
     if host_matches_domain(host, "wikipedia.org"):
         score += 0.8
+    if any(host_matches_domain(host, domain) for domain in _LOW_TRUST_DOMAINS) or _GAMBLING_HOST.search(host):
+        score -= 1.0
     return score
+
+
+# Social/video platforms and betting sites rank high for "who is the current X"
+# with stale or speculative pages (the eval's chancellor question was answered
+# from a TikTok tag page and a betting-odds page).
+_LOW_TRUST_DOMAINS = (
+    "tiktok.com", "instagram.com", "facebook.com", "pinterest.com", "x.com", "twitter.com",
+)
+_GAMBLING_HOST = re.compile(r"(?:^|[.-])(?:sportwetten|wetten|bet|betting|casino)(?:[.-]|$)")
 
 
 def rerank_results(

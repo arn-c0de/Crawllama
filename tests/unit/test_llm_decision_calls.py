@@ -130,7 +130,10 @@ def test_arithmetic_heuristic(q, expected):
     ("Was ist die aktuell neueste Python-Version?", True),
     ("What are the latest news about AI?", True),
     ("Inflation in Deutschland 2025", True),
+    ("Wie alt ist er?", True),
+    ("How old is Friedrich Merz?", True),
     ("Ist 4 eine gerade Zahl?", False),
+    ("Was ist ein Altbau?", False),
     ("Wer schrieb Faust?", False),
 ])
 def test_current_information_heuristic(q, expected):
