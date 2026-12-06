@@ -6,6 +6,17 @@ import pytest
 from cli import bootstrap
 
 
+@pytest.fixture(autouse=True)
+def _restore_logger_levels():
+    """_handle_unavailable_ollama silences these loggers; don't leak that into later tests."""
+    import logging
+    loggers = [logging.getLogger(name) for name in ("crawllama", "tenacity")]
+    levels = [lg.level for lg in loggers]
+    yield
+    for lg, level in zip(loggers, levels, strict=True):
+        lg.setLevel(level)
+
+
 def _answers(monkeypatch, *values):
     """Feed Prompt.ask the given answers in order."""
     it = iter(values)
