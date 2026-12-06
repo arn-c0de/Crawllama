@@ -247,11 +247,14 @@ Respond with exactly one word: {", ".join(options)}"""
                 purpose="decision",
                 max_tokens=12,
             ).strip().lower(),
-            default="web_search",
-            log_error=True
+            log_error=False
         )
-        tool = _parse_tool_choice(raw if success else "", options)
-        logger.info("Selected tool (LLM decision): %s", tool or "none")
+        if not success:
+            logger.warning("LLM tool selection failed, falling back to web search")
+            return "web_search"
+
+        logger.info("Completed LLM tool selection")
+        tool = _parse_tool_choice(raw, options)
         return next((candidate for candidate in plugin_tools if candidate.name == tool), tool)
 
     def _plugin_tools(self) -> list:

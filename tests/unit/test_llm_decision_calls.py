@@ -170,6 +170,29 @@ def test_routing_uses_one_short_llm_call():
     assert len(calls) == 1 and calls[0]["purpose"] == "decision" and calls[0]["max_tokens"] <= 16
 
 
+def test_routing_logs_completion_without_the_model_reply(caplog):
+    flow, _ = _flow("wiki_lookup private-text")
+    with caplog.at_level("INFO", logger="crawllama"):
+        assert flow.decide_which_tool("Wer schrieb den Steppenwolf?") == "wiki_lookup"
+
+    assert "Completed LLM tool selection" in caplog.messages
+    assert "wiki_lookup" not in caplog.text
+    assert "private-text" not in caplog.text
+
+
+def test_routing_logs_failure_without_provider_error_details(caplog, monkeypatch):
+    flow, _ = _flow("none")
+
+    def fail(**kwargs):
+        raise RuntimeError("provider echoed private-text")
+
+    monkeypatch.setattr(flow.agent.llm, "generate", fail)
+    assert flow.decide_which_tool("Wer schrieb den Steppenwolf?") == "web_search"
+
+    assert "LLM tool selection failed, falling back to web search" in caplog.messages
+    assert "private-text" not in caplog.text
+
+
 def test_routing_heuristics_skip_the_llm():
     flow, calls = _flow("web_search", tools=("web_search", "wiki_lookup", "rag_search"))
     assert flow.decide_which_tool("Was ist 17 * 23?") is None
