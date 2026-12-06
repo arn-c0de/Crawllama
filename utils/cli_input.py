@@ -10,10 +10,9 @@ _HISTORY_LEN = 1000
 
 try:
     from prompt_toolkit import PromptSession
+    from prompt_toolkit.completion import Completer, Completion
     from prompt_toolkit.formatted_text import ANSI
     from prompt_toolkit.history import FileHistory
-
-    from prompt_toolkit.completion import Completer, Completion
 
     _SESSION: PromptSession | None = None
 

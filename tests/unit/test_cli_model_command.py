@@ -65,6 +65,7 @@ def test_every_listed_command_is_dispatched():
 
 def test_help_text_mentions_every_command():
     from io import StringIO
+
     from rich.console import Console
 
     buf = StringIO()
