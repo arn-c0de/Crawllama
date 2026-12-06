@@ -33,8 +33,8 @@ from cli.bootstrap import (
 from cli.commands import (
     _clear_cache,
     _handle_interactive_command,
-    _report_unknown_command,
     _print_interactive_banner,
+    _report_unknown_command,
 )
 from cli.errors import CrawllamaException
 from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
