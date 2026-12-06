@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`--stop`**: `crawllama --stop` unloads the configured Ollama model from RAM/VRAM right away instead of waiting for `llm.keep_alive` (default 10 minutes). Ollama keeps running. Reports when the model is not loaded or Ollama is unreachable (exit code 1); respects `--model`.
+- **Ollama URL at startup**: when Ollama is unreachable, the new `url` option asks for another server address (other host, port, Docker, WSL), tests it and can save it. Only `llm.base_url` is written to `config.json`.
 - **Tor mode** (#42): optional global toggle (`TOR_MODE=1` or `"tor"` section in `config.json`) that routes all outbound web fetching — crawler, web/news search, OSINT lookups, robots.txt checks and cloud LLM calls — through a Tor SOCKS5 proxy (default `socks5h://127.0.0.1:9050`, host/port configurable). The Tor circuit is verified on startup via `check.torproject.org` and the application fails fast when Tor is unreachable. Hostnames resolve at the Tor exit (remote DNS) and local DNS lookups are skipped while active, preventing DNS leaks; loopback/LAN targets (e.g. local Ollama) stay direct. With Tor mode off, behavior is unchanged.
 - **Arena answer A/B** — measure how agent *answers* change after a code, prompt or model change:
   - `live_agent` driver: runs the production agents with the profile's real model and routes queries exactly like the CLI (OSINT bypass, Adaptive System with escalation). Session, memory store and embeddings are isolated per scenario; cache is off; `config.json` is read, never written.
@@ -24,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `answers-full` suite (76 questions in 18 areas) and `answers-quick` (one per area), generated from `arena/scenarios/build_answers_full.py`. OSINT cases use placeholder data only.
   - New drivers `live_session` (multi-turn through one session) and `live_api` (REST API in-process).
   - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
+
+### Changed
+- First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
+- Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
+- `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
 
 ### Fixed
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.

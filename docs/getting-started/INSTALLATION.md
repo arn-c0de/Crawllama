@@ -252,6 +252,23 @@ ollama pull qwen3:4b
 
 Then either set `"model": "qwen3:4b"` in `config.json`, use `/settings` in the CLI, or override it for a single run with `./run.sh --model qwen3:4b "..."`.
 
+### Freeing RAM/VRAM
+
+Ollama keeps the model loaded for `llm.keep_alive` after the last request (default `"10m"`), so the next question starts without a load delay. To free the memory right away, for example before gaming or another GPU job:
+
+```bash
+crawllama --stop        # or ./run.sh --stop / run.bat --stop
+```
+
+It unloads the model set in `config.json` (or the one given with `--model`). Ollama itself keeps running. Example output:
+
+```
+[OK] Unloaded 'qwen3:8b' from memory (Ollama keeps running).
+[OK] Model 'qwen3:8b' is not loaded, nothing to unload.
+```
+
+`ollama ps` shows which models are currently loaded. To unload automatically, set `"keep_alive": 0` (unload after every answer, slower) or `"unload_on_exit": true` (unload when CrawlLama exits), see the [Config Reference](../guides/CONFIG_REFERENCE.md#1-llm--language-model-settings).
+
 ---
 
 ## 10. Web search and RAG
@@ -275,6 +292,7 @@ Web search and RAG **need no separate setup**. Both use the model from the `llm`
 | `Model not found` | `ollama list` shows the installed models. Pull the one named in `config.json`: `ollama pull qwen3:8b` |
 | Ollama runs on another host / in Docker / WSL | Set `llm.base_url`, see [step 8](#8-ollama-on-another-host-port-docker-or-wsl) |
 | Answers are very slow | The model does not fit into GPU memory or runs on CPU. Try `qwen3:4b` |
+| GPU memory still used after quitting | Ollama keeps the model for `keep_alive` (10 min). Free it now with `crawllama --stop` |
 | Missing optional extra (e.g. FastAPI) | `uv sync --extra api` (or run setup again) |
 | ChromaDB errors | Delete the vector store and let it rebuild: `rm -rf data/embeddings/` (Windows: `rmdir /s data\embeddings`) |
 | Anything else | Run with `--debug` and check `logs/app.log` |

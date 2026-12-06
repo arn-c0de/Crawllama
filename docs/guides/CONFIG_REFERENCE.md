@@ -32,6 +32,8 @@ You can also edit `config.json` interactively via `/settings` in the CLI or `PAT
 | `context_window` | `int` | `0` | Context window override (`0` = auto-detect via `core/model_registry.py`) |
 | `stream` | `bool` | `true` | Enable streaming output where supported |
 | `timeout` | `int` | `120` | Request timeout in seconds |
+| `keep_alive` | `string`/`int` | `"10m"` | How long Ollama keeps the model in RAM/VRAM after the last request (`"30s"`, `"10m"`, seconds as int; `0` = unload right away, negative = keep loaded). Unload immediately with `crawllama --stop` |
+| `unload_on_exit` | `bool` | `false` | Unload the model when CrawlLama exits (ignored for a negative keep_alive). Off by default because another process, such as the API server, may use the same model |
 | `max_requests_per_minute` | `int` | `60` | Client-side LLM rate limit |
 
 ### 2. `search` — Web Search Settings

@@ -117,6 +117,7 @@ TOR_MODE=1 ./run.sh "Check latest privacy news" # Route traffic through Tor
 | `run.bat --model <name>` | `./run.sh --model <name>` | Override model |
 | `run.bat --debug` | `./run.sh --debug` | Debug mode |
 | `run.bat --setup-keys` | `./run.sh --setup-keys` | Interactive API key setup |
+| `run.bat --stop` | `./run.sh --stop` | Unload the Ollama model from RAM/VRAM now |
 
 ---
 

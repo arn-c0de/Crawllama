@@ -149,6 +149,7 @@ TOR_MODE=1 ./run.sh "Check latest privacy news"
 | `--debug` | Enable debug logging |
 | `--stats` | Print agent statistics and exit |
 | `--clear-cache` | Clear cache and exit |
+| `--stop` | Unload the configured Ollama model from RAM/VRAM and exit (Ollama keeps running) |
 | `--setup-keys` | Interactive encrypted API key setup |
 
 **Interactive Slash Commands:** Built-in commands require a leading `/` (`/help`, `/settings`, `/stats`, `/status`, `/clear`, `/clear-cache`, `/clear-memory`, `/clear-all`, `/save`, `/load`, `/export`, `/export-report md|txt`, `/restart`, `/exit`). Bare keywords are treated as regular queries. Memory (`remember`, `recall`, `forget`) and OSINT operators (`email:`, `phone:`, `ip:`, `domain:`, `username:`, `site:`) are entered without a slash. After a web search, pick results by number: `source 2`, `sources 1, 3 and 5`, `compare source 1 and 2` (German: `quelle 2`). See [QUICKSTART.md](docs/getting-started/QUICKSTART.md#working-with-search-results-sources).

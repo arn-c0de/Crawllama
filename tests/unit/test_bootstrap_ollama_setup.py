@@ -67,3 +67,71 @@ def test_exit_is_default_choice(monkeypatch):
     with pytest.raises(SystemExit):
         bootstrap._handle_unavailable_ollama({"llm": {}})
     assert seen["choices"] == ["url", "cloud", "no", "exit"]
+
+
+class _Resp:
+    def __init__(self, payload=None, status=200):
+        self._payload, self.status_code = payload, status
+        self.content = b"x"
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+def _fake_requests(monkeypatch, running, post_status=200):
+    import requests
+    posts = []
+    monkeypatch.setattr(requests, "get", lambda url, timeout: _Resp({"models": running}))
+
+    def post(url, json, timeout):
+        posts.append((url, json))
+        return _Resp(status=post_status)
+
+    monkeypatch.setattr(requests, "post", post)
+    return posts
+
+
+def test_stop_unloads_loaded_model(monkeypatch):
+    posts = _fake_requests(monkeypatch, [{"name": "llama3.1:8b", "model": "llama3.1:8b"}])
+    bootstrap.stop_ollama_model({"llm": {"base_url": "http://h:11434/", "model": "llama3.1:8b"}})
+    assert posts == [("http://h:11434/api/generate", {"model": "llama3.1:8b", "keep_alive": 0})]
+
+
+def test_stop_matches_implicit_latest_tag(monkeypatch):
+    posts = _fake_requests(monkeypatch, [{"name": "mistral:latest"}])
+    bootstrap.stop_ollama_model({"llm": {"model": "mistral"}})
+    assert len(posts) == 1
+
+
+def test_stop_skips_model_that_is_not_loaded(monkeypatch):
+    posts = _fake_requests(monkeypatch, [{"name": "qwen3:8b"}])
+    bootstrap.stop_ollama_model({"llm": {"model": "llama3.1:8b"}})
+    assert posts == []
+
+
+def test_stop_reports_unreachable_ollama(monkeypatch):
+    import requests
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", boom)
+    with pytest.raises(bootstrap.CrawllamaException) as exc:
+        bootstrap.stop_ollama_model({"llm": {"model": "llama3.1:8b"}})
+    assert exc.value.exit_code == 1
+
+
+def test_stop_reports_failed_unload(monkeypatch):
+    _fake_requests(monkeypatch, [{"name": "llama3.1:8b"}], post_status=500)
+    with pytest.raises(bootstrap.CrawllamaException):
+        bootstrap.stop_ollama_model({"llm": {"model": "llama3.1:8b"}})
+
+
+def test_stop_ignores_cloud_provider(monkeypatch):
+    posts = _fake_requests(monkeypatch, [])
+    bootstrap.stop_ollama_model({"llm": {"provider": "openai", "model": "gpt-4o-mini"}})
+    assert posts == []

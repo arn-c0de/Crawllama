@@ -41,6 +41,66 @@ def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
         return [], str(e)
 
 
+def _with_default_tag(model: str) -> str:
+    """Ollama lists "llama3.1" as "llama3.1:latest"."""
+    return model if ":" in model else f"{model}:latest"
+
+
+def stop_ollama_model(config: dict) -> None:
+    """Unload the configured Ollama model from RAM/VRAM now (``--stop``).
+
+    Ollama keeps a model loaded for ``keep_alive`` after the last request;
+    this frees the memory right away. Ollama itself keeps running.
+    Raises CrawllamaException when Ollama cannot be reached or refuses.
+    """
+    import requests
+
+    llm_config = config.get("llm", {})
+    if llm_config.get("provider", "ollama") != "ollama":
+        console.print(
+            f"[yellow]--stop only applies to Ollama; the provider is "
+            f"'{llm_config.get('provider')}'. Nothing to unload.[/yellow]"
+        )
+        return
+
+    base_url = llm_config.get("base_url", "http://127.0.0.1:11434").rstrip("/")
+    model = str(llm_config.get("model", "")).strip()
+    if not model:
+        raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
+
+    try:
+        response = requests.get(f"{base_url}/api/ps", timeout=5)
+        response.raise_for_status()
+        running = response.json().get("models", []) if response.content else []
+    except Exception as e:
+        raise CrawllamaException(
+            f"Ollama is not reachable at {base_url} ({type(e).__name__})", 1
+        ) from None
+
+    loaded = {
+        _with_default_tag(str(entry.get(key, "")))
+        for entry in running for key in ("name", "model") if entry.get(key)
+    }
+    if _with_default_tag(model) not in loaded:
+        console.print(f"[green][OK] Model '{model}' is not loaded, nothing to unload.[/green]")
+        others = sorted(loaded - {_with_default_tag(model)})
+        if others:
+            console.print(f"[dim]Other loaded models: {', '.join(others)}[/dim]")
+        return
+
+    try:
+        requests.post(
+            f"{base_url}/api/generate",
+            json={"model": model, "keep_alive": 0},
+            timeout=30,
+        ).raise_for_status()
+    except Exception as e:
+        raise CrawllamaException(
+            f"Could not unload '{model}' ({type(e).__name__})", 1
+        ) from None
+    console.print(f"[green][OK] Unloaded '{model}' from memory (Ollama keeps running).[/green]")
+
+
 def load_config(config_path: str = "config.json") -> dict:
     """Load configuration from JSON file."""
     try:

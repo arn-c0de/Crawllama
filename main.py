@@ -28,6 +28,7 @@ from cli.bootstrap import (
     _require_config_file,
     _verify_ollama_model_installed,
     startup_check,
+    stop_ollama_model,
 )
 from cli.commands import (
     _clear_cache,
@@ -358,6 +359,12 @@ Examples:
     )
 
     parser.add_argument(
+        "--stop",
+        action="store_true",
+        help="Unload the configured Ollama model from RAM/VRAM and exit"
+    )
+
+    parser.add_argument(
         "--setup-keys",
         action="store_true",
         help="Interactive setup for API keys"
@@ -533,6 +540,11 @@ def main():
     config = _load_runtime_config(args)
 
     _configure_logging(config, args.debug)
+
+    # Only talks to the local Ollama server, so it needs neither Tor nor agents.
+    if args.stop:
+        stop_ollama_model(config)
+        return
 
     # Tor mode must be active (and verified) before any other component can
     # make a web request; an unreachable Tor network aborts startup.
