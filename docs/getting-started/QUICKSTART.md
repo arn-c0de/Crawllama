@@ -66,6 +66,38 @@ See [OSINT_USAGE.md](../osint/OSINT_USAGE.md) for all operators. `phone:` and `d
 
 ---
 
+## Working with Search Results (Sources)
+
+After a web search, the answer cites its sources with numbers (`[1]`, `[2]`, ...). You can then pick results by number. CrawlLama loads the full page of that result and answers from it, without running a new search:
+
+| Input | What happens |
+|-------|--------------|
+| `source 2` | Load result 2 and summarize it |
+| `summarize source 1` | Summarize result 1 |
+| `source 3: find the contact information` | Search within the page of result 3 |
+| `sources 1, 3 and 5` | Load several results together |
+| `sources 1-3` | Range: results 1, 2 and 3 |
+| `search source 2 and 4 for prices` | Look for a topic across several pages |
+| `compare source 1 and 2` | Compare two results |
+| `connection between source 1 and 3` | Analyze how two results are related |
+| `https://example.com/page` | Load a page directly by URL |
+
+- German works the same: `quelle 2`, `quellen 1, 3 und 5`, `ergebnis 1 und 2`, `fasse quelle 2 zusammen`.
+- The numbers always refer to the **most recent search**. `/clear` deletes the stored results.
+- Use `<` at the start for a follow-up that should only use the conversation so far, without a new web search: `< who founded it?`
+
+Example:
+
+```
+ What are the best Python web frameworks in 2026?
+ ... answer with sources [1] – [6] ...
+ source 2
+ ... summary of the page behind result 2 ...
+ compare source 1 and 3
+```
+
+---
+
 ## Direct Questions
 
 ```bash
