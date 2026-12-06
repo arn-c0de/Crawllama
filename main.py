@@ -553,7 +553,7 @@ def main():
     # Show warning if Ollama is not available and ask user what to do
     ollama_unavailable = startup_results.get("ollama", {}).get("status") is False
     if ollama_unavailable:
-        _handle_unavailable_ollama(config)
+        ollama_unavailable = not _handle_unavailable_ollama(config, args.config)
 
     provider = config.get("llm", {}).get("provider", "ollama")
     if provider == "ollama" and not ollama_unavailable:

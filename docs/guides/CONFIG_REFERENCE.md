@@ -53,7 +53,7 @@ You can also edit `config.json` interactively via `/settings` in the CLI or `PAT
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `enabled` | `bool` | `true` | Enable embedded ChromaDB RAG tool (`tools/rag.py`) |
-| `embedding_model` | `string` | `"nomic-embed-text"` | Embedding model name |
+| `embedding_model` | `string` | `"nomic-embed-text"` | **Currently not used.** `tools/rag.py` uses ChromaDB's built-in embedding model (`all-MiniLM-L6-v2`, ONNX, downloaded once to `~/.cache/chroma/onnx_models/`), not Ollama |
 | `chunk_size` | `int` | `500` | Target chunk size in tokens (`core/context_manager.py`) |
 | `chunk_overlap` | `int` | `50` | Overlap between consecutive chunks in tokens |
 | `top_k` | `int` | `10` | Default number of RAG results retrieved |

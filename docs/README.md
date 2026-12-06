@@ -27,8 +27,8 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 | [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.4.12 | 2026-12-04 |
 | [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.4.12 | 2026-12-04 |
 | [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.4.12 | 2026-12-04 |
-| [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md) | Current | v1.4.12 | 2026-12-04 |
-| [getting-started/QUICKSTART.md](getting-started/QUICKSTART.md) | Current | v1.4.12 | 2026-12-04 |
+| [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md) | Current | v1.4.12 | 2026-12-06 |
+| [getting-started/QUICKSTART.md](getting-started/QUICKSTART.md) | Current | v1.4.12 | 2026-12-06 |
 | [guides/ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) | Current | v1.4.12 | 2026-12-04 |
 | [guides/API_USAGE.md](guides/API_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
 | [guides/ARENA.md](guides/ARENA.md) | Current | v1.4.12 | 2026-12-04 |
@@ -65,8 +65,8 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 
 ### [Getting Started](getting-started/)
 First steps with CrawlLama:
-- **[INSTALLATION.md](getting-started/INSTALLATION.md)** – Detailed installation guide (`uv`, Python ≥ 3.11.5, Ollama)
-- **[QUICKSTART.md](getting-started/QUICKSTART.md)** – Quick start in 5 minutes
+- **[INSTALLATION.md](getting-started/INSTALLATION.md)** – Complete first-time installation (Ollama, setup prompts, remote Ollama / Docker / WSL, model choice, troubleshooting)
+- **[QUICKSTART.md](getting-started/QUICKSTART.md)** – First steps after installation (interactive mode, commands, configuration)
 - **[CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md)** – `config.json` vs `.env` setup
 - **[ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md)** – Adaptive Hops quick start (CLI & REST API)
 

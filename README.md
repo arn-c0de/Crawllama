@@ -53,8 +53,8 @@ git clone https://github.com/arn-c0de/Crawllama.git
 cd Crawllama
 ./setup.sh          # Windows: setup.bat
 
-# 2. Start Ollama and pull the default model
-ollama serve &
+# 2. Ollama usually already runs as a background service (check: curl http://127.0.0.1:11434/api/tags).
+#    If not, start it in a second terminal with `ollama serve`. Then pull the default model:
 ollama pull qwen3:8b
 
 # 3. Start interactive mode
@@ -84,6 +84,8 @@ uv run python main.py
 For full platform instructions, disk space estimates, and troubleshooting, see [INSTALLATION.md](docs/getting-started/INSTALLATION.md) and [QUICKSTART.md](docs/getting-started/QUICKSTART.md).
 
 </details>
+
+> **Ollama on another host, port, Docker or WSL?** Set `llm.base_url` (and `llm.model`) in `config.json`. See [Installation § 8](docs/getting-started/INSTALLATION.md#8-ollama-on-another-host-port-docker-or-wsl). Model recommendations with RAM needs: [Installation § 9](docs/getting-started/INSTALLATION.md#9-choosing-a-model). Web search and RAG need no extra setup.
 
 ---
 

@@ -106,10 +106,10 @@ self.collection = self.client.get_or_create_collection(
 )
 ```
 ### Embedding Model
-- **Model:** `nomic-embed-text`
+- **Model:** ChromaDB's built-in default embedding function (`all-MiniLM-L6-v2`, ONNX). The collection is created without an `embedding_function`, so Ollama is **not** used for embeddings
 - **Automatically managed by ChromaDB**
-- **Download Path:** `data/models/`
-- **Configuration:** `config.json:26`
+- **Download Path:** `~/.cache/chroma/onnx_models/` (~80 MB, downloaded on first use, needs internet once). `tools/rag.py` sets `CHROMA_CACHE_DIR=data/models`, but the ONNX model does not use that variable
+- **Configuration:** `rag.embedding_model` in `config.json` is currently **not used**
 ### Storage
 - **Persistence Directory:** `data/embeddings/`
 - **Automatic saving** on every `.add()` or `.upsert()`

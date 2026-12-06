@@ -178,7 +178,7 @@ if %errorlevel% equ 0 (
     echo [WARNING] Ollama is not running or not installed
     echo.
     echo To install Ollama:
-    echo 1. Download from: https://ollama.ai/download
+    echo 1. Download from: https://ollama.com/download
     echo 2. Run: ollama serve
     echo 3. Pull a model: ollama pull qwen3:8b
 )
@@ -190,7 +190,8 @@ echo ================================
 echo.
 echo Next steps:
 echo 1. Edit .env and add API keys (if needed)
-echo 2. Make sure Ollama is running: ollama serve
+echo 2. Make sure Ollama is running: ollama serve - usually it already runs in the tray
+echo    Ollama on another host/port? Set llm.base_url in config.json
 echo 3. Pull a model: ollama pull qwen3:8b
 echo 4. Run: crawllama --help   (or run.bat --help)
 echo.

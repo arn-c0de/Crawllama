@@ -91,7 +91,7 @@ def show_settings(config: dict):
     # RAG Settings
     rag_config = config.get("rag", {})
     table.add_row("RAG", "Enabled", str(rag_config.get("enabled", "N/A")))
-    table.add_row("", "Embedding Model", rag_config.get("embedding_model", "N/A"))
+    table.add_row("", "Embedding Model", "ChromaDB built-in (all-MiniLM-L6-v2)")
     table.add_row("", "Top K", str(rag_config.get("top_k", "N/A")))
 
     # Cache Settings
@@ -334,15 +334,11 @@ def _edit_rag_settings(config: dict) -> None:
         config["rag"]["enabled"] = new_rag
         console.print(f"[green][OK] RAG {'enabled' if new_rag else 'disabled'}[/green]")
 
-    # Embedding Model
-    current_model = config.get("rag", {}).get("embedding_model", "nomic-embed-text")
-    new_model = Prompt.ask(
-        "[cyan]Embedding Model[/cyan]",
-        default=current_model
+    # rag.embedding_model is not used: tools/rag.py relies on ChromaDB's
+    # built-in embedding model, so asking for it would only mislead.
+    console.print(
+        "[dim]Embeddings: ChromaDB built-in model (all-MiniLM-L6-v2), not configurable here.[/dim]"
     )
-    if new_model != current_model:
-        config["rag"]["embedding_model"] = new_model
-        console.print(f"[green][OK] Embedding Model changed: {new_model}[/green]")
 
     _prompt_number(
         config, "rag", "top_k", 5, "Top K (Number of RAG documents, 1-20)", "Top K",

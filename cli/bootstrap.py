@@ -127,12 +127,15 @@ def save_config(config: dict, config_path: str = "config.json"):
 # Startup checks
 # ---------------------------------------------------------------------------
 
+OLLAMA_SETUP_DOCS = "docs/getting-started/INSTALLATION.md#8-ollama-on-another-host-port-docker-or-wsl"
+
+
 def _check_ollama_connection(llm_config: dict) -> dict:
     """Check Ollama connection with a quick check (2 attempts, 5 second timeout)."""
     import time
 
     import requests
-    base_url = llm_config.get("base_url", "http://127.0.0.1:11434")
+    base_url = llm_config.get("base_url", "http://127.0.0.1:11434").rstrip("/")
 
     last_error = None
     # Try twice with a short delay between attempts
@@ -347,9 +350,9 @@ def _configure_provider_interactively(config: dict) -> None:
     # LLM Provider Selection
     console.print("[dim]Available Providers:[/dim]")
     console.print("  [dim]• ollama - Local models (free, requires Ollama running)[/dim]")
-    console.print("  [dim]• openai - GPT-3.5, GPT-4 (API key required)[/dim]")
-    console.print("  [dim]• anthropic - Claude 3 (API key required)[/dim]")
-    console.print("  [dim]• groq - Mixtral, LLaMA (free tier available)[/dim]\n")
+    console.print("  [dim]• openai - GPT models (API key required)[/dim]")
+    console.print("  [dim]• anthropic - Claude models (API key required)[/dim]")
+    console.print("  [dim]• groq - Open models with fast inference (free tier available)[/dim]\n")
 
     new_provider = Prompt.ask(
         "[cyan]Select LLM Provider[/cyan]",
@@ -395,43 +398,102 @@ def _configure_provider_interactively(config: dict) -> None:
         sys.exit(0)
 
 
-def _handle_unavailable_ollama(config: dict) -> None:
-    """Warn that Ollama is down and ask the user what to do. May exit."""
+def _save_ollama_url(base_url: str, config_path: str) -> None:
+    """Write only llm.base_url to the config file.
+
+    The in-memory config carries runtime adjustments (provider token limits,
+    --model override) that must not end up in config.json.
+    """
+    try:
+        file_config = load_config(config_path)
+    except CrawllamaException as e:
+        console.print(f"[red][X] Could not update {config_path}: {e}[/red]")
+        return
+    file_config.setdefault("llm", {})["base_url"] = base_url
+    save_config(file_config, config_path)
+
+
+def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
+    """Ask for another Ollama server URL, test it and optionally save it.
+
+    Returns True when the new URL answers, so startup can continue with Ollama.
+    """
+    current = config.get("llm", {}).get("base_url", "http://127.0.0.1:11434")
+    console.print(
+        "[dim]Examples: http://127.0.0.1:11434 · http://192.168.1.50:11434 · "
+        "http://host.docker.internal:11434[/dim]"
+    )
+    while True:
+        new_url = Prompt.ask("[cyan]Ollama server URL[/cyan]", default=current).strip().rstrip("/")
+        if not new_url.startswith(("http://", "https://")):
+            console.print("[yellow]The URL must start with http:// or https://[/yellow]")
+            continue
+
+        if _check_ollama_connection({"base_url": new_url})["status"]:
+            config.setdefault("llm", {})["base_url"] = new_url
+            save_choice = Prompt.ask(
+                "[cyan]Save this URL to config.json?[/cyan]", choices=["y", "n"], default="y"
+            )
+            if save_choice.lower() == "y":
+                _save_ollama_url(new_url, config_path)
+            else:
+                console.print("[dim]Using this URL for this session only.[/dim]")
+            return True
+
+        console.print(
+            "[dim]Is Ollama running there and reachable from this machine? A remote server "
+            "must listen on more than localhost (OLLAMA_HOST=0.0.0.0:11434).[/dim]"
+        )
+        retry = Prompt.ask("[cyan]Try another URL?[/cyan]", choices=["y", "n"], default="y")
+        if retry.lower() != "y":
+            return False
+        current = new_url
+
+
+def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -> bool:
+    """Warn that Ollama is down and ask the user what to do. May exit.
+
+    Returns True if Ollama became reachable (the user entered a working URL).
+    """
     # Suppress retry warnings from tenacity to avoid spam
-    import logging
+    app_logger = logging.getLogger("crawllama")
+    previous_level = app_logger.level
     logging.getLogger("tenacity").setLevel(logging.ERROR)
-    logging.getLogger("crawllama").setLevel(logging.ERROR)
+    app_logger.setLevel(logging.ERROR)
 
     console.print("\n" + "="*70)
     console.print(Panel.fit(
         "[bold yellow]⚠️  LLM Provider Not Available[/bold yellow]\n\n"
-        "[yellow]Ollama is not running or not accessible.[/yellow]\n\n"
+        f"[yellow]Ollama is not reachable at[/yellow] [bold]{config.get('llm', {}).get('base_url', 'http://127.0.0.1:11434')}[/bold]\n\n"
         "[bold cyan]Options:[/bold cyan]\n"
-        "  1. [cyan]Start Ollama:[/cyan] Run 'ollama serve' in another terminal and restart this app\n"
-        "  2. [cyan]Switch to Cloud Provider:[/cyan] Configure a cloud provider now:\n"
-        "     • OpenAI (GPT-3.5, GPT-4)\n"
-        "     • Anthropic (Claude 3)\n"
-        "     • Groq (Mixtral, LLaMA - free tier available)",
+        "  [cyan]url[/cyan]    Ollama runs on another host, port, in Docker or WSL: enter its URL now\n"
+        "  [cyan]cloud[/cyan]  Switch to a cloud provider (OpenAI, Anthropic, Groq; API key required)\n"
+        "  [cyan]no[/cyan]     Continue without a working LLM\n"
+        "  [cyan]exit[/cyan]   Quit, start Ollama ('ollama serve') and run CrawlLama again\n\n"
+        f"[dim]Help: {OLLAMA_SETUP_DOCS}[/dim]",
         title="Warning",
         border_style="yellow"
     ))
     console.print("="*70 + "\n")
 
-    # Ask user if they want to configure cloud provider now
     choice = Prompt.ask(
-        "[cyan]Do you want to configure a cloud provider now?[/cyan]",
-        choices=["yes", "no", "exit"],
-        default="yes"
+        "[cyan]What do you want to do?[/cyan]",
+        choices=["url", "cloud", "no", "exit"],
+        default="exit"
     )
 
-    if choice == "yes":
+    if choice == "url" and _ask_for_ollama_url(config, config_path):
+        app_logger.setLevel(previous_level)
+        return True
+    if choice == "cloud":
         _configure_provider_interactively(config)  # always exits
     elif choice == "exit":
         console.print("[yellow]Exiting...[/yellow]")
         sys.exit(0)
-    else:
-        console.print("\n[yellow]⚠️ Continuing without working LLM. Queries will fail until you configure a provider.[/yellow]")
-        console.print("[dim]Type '/settings' to configure a provider later.[/dim]\n")
+
+    console.print("\n[yellow]⚠️ Continuing without working LLM. Queries will fail until you configure a provider.[/yellow]")
+    console.print("[dim]Type '/settings' to configure a provider later.[/dim]\n")
+    return False
 
 
 def _prompt_for_installed_model(config: dict, config_path: str, local_models: list[str]) -> None:
@@ -474,7 +536,8 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"
             f"[yellow]Configured model:[/yellow] [bold]{selected_model or '(none)'}[/bold]\n"
             "[yellow]It is not available in Ollama, so queries would fail with a 404.[/yellow]\n\n"
-            "[bold cyan]Installed models:[/bold cyan]\n  • " + "\n  • ".join(local_models),
+            "[bold cyan]Installed models:[/bold cyan]\n  • " + "\n  • ".join(local_models)
+            + f"\n\n[dim]To use the configured model instead, quit and run: ollama pull {selected_model}[/dim]",
             title="Model Selection",
             border_style="yellow",
         ))
@@ -494,7 +557,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
         console.print(Panel.fit(
             "[bold yellow]⚠️  No Ollama models installed[/bold yellow]\n\n"
             "[yellow]Pull one before querying, e.g.:[/yellow]\n"
-            f"  [cyan]ollama pull {selected_model or 'llama3.1:8b'}[/cyan]"
+            f"  [cyan]ollama pull {selected_model or 'qwen3:8b'}[/cyan]"
             + (f"\n\n[dim]Note: {fetch_error[:120]}[/dim]" if fetch_error else ""),
             title="Model Selection",
             border_style="yellow",
