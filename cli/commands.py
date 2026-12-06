@@ -1,12 +1,14 @@
 """Interactive-mode command handlers (/help, /clear, /settings, /export, ...)."""
+import difflib
 import json
 import logging
+import re
 
 from rich.panel import Panel
 from rich.prompt import Prompt
 
 from _version import __version__ as VERSION
-from cli.bootstrap import save_config
+from cli.bootstrap import fetch_local_ollama_models, save_config
 from cli.context_display import show_context_status
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.settings_editor import edit_settings, show_settings
@@ -14,6 +16,84 @@ from cli.ui import console
 from core.agent import SearchAgent
 
 logger = logging.getLogger(__name__)
+
+
+#: built-in slash commands (without the slash); used for completion and hints
+COMMAND_DESCRIPTIONS = {
+    "help": "Show this help",
+    "hilfe": "Show this help (German)",
+    "clear": "Reset session (history + cache)",
+    "clear-cache": "Clear cache only",
+    "clear-memory": "Clear memory store only",
+    "memory-clear": "Clear memory store only",
+    "clear-all": "Clear session, cache and memory",
+    "save": "Save session",
+    "load": "Reload session",
+    "export": "Export memory as file",
+    "export-memory": "Export memory as file",
+    "export-report": "Export last report (md|txt)",
+    "stats": "Show agent statistics",
+    "status": "Show context usage",
+    "model": "Show installed models / switch model",
+    "settings": "View/change settings",
+    "restart": "Restart agent (reload config)",
+    "plugins": "Show loaded plugins and commands",
+    "exit": "Exit",
+    "quit": "Exit",
+}
+BUILTIN_COMMANDS = tuple(COMMAND_DESCRIPTIONS)
+
+_COMMAND_LIKE = re.compile(r"^[A-Za-z][\w-]*$")
+
+
+def get_command_descriptions() -> dict[str, str]:
+    """Slash command name (no slash) -> description, plugins included."""
+    commands = dict(COMMAND_DESCRIPTIONS)
+    try:
+        from core.plugins import get_plugin_manager
+        for name in get_plugin_manager().get_all_commands():
+            commands.setdefault(name, "Plugin command")
+    except Exception as exc:  # completion must never break input
+        logger.debug(f"Plugin commands unavailable for completion: {exc}")
+    return commands
+
+
+def get_command_names() -> list[str]:
+    """Slash command names (no slash) for tab completion, plugins included."""
+    return sorted(get_command_descriptions())
+
+
+def _print_command_list() -> None:
+    """Compact list of all slash commands (for a bare ``/``)."""
+    descriptions = get_command_descriptions()
+    width = max(len(n) for n in descriptions) + 1
+    lines = "\n".join(f"  [cyan]/{n:<{width}}[/cyan] {d}" for n, d in sorted(descriptions.items()))
+    console.print(f"[bold cyan]Commands[/bold cyan] [dim](details: /help)[/dim]\n{lines}")
+
+
+def _print_command_help(name: str) -> None:
+    """Help for a single command: ``/help model``."""
+    name = name.lstrip("/").lower()
+    description = get_command_descriptions().get(name)
+    if description is None:
+        console.print(f"[yellow]No command /{name}. Type /help for all commands.[/yellow]")
+    else:
+        console.print(f"[cyan]/{name}[/cyan] - {description}")
+
+
+def _report_unknown_command(query: str) -> bool:
+    """Hint for an unknown ``/word``; returns True if the input was command-like.
+
+    Only a single bare word counts (``/hlep``); longer text such as
+    ``/what is python`` is still treated as a normal query.
+    """
+    word = query.strip()
+    if not _COMMAND_LIKE.match(word):
+        return False
+    close = difflib.get_close_matches(word.lower(), get_command_names(), n=1)
+    hint = f" Did you mean [bold]/{close[0]}[/bold]?" if close else ""
+    console.print(f"[yellow]Unknown command /{word}.{hint} Type /help for all commands.[/yellow]")
+    return True
 
 
 def _print_interactive_banner() -> None:
@@ -32,6 +112,8 @@ def _print_interactive_banner() -> None:
         "  [yellow]/help[/yellow]        - Show complete help\n"
         "  [yellow]/clear[/yellow]       - Reset session (history + cache)\n"
         "  [yellow]/stats[/yellow]       - Show statistics\n"
+        "  [yellow]/status[/yellow]      - Show context usage\n"
+        "  [yellow]/model[/yellow]       - Show/switch model\n"
         "  [yellow]/settings[/yellow]    - View/change settings\n"
         "  [yellow]/export[/yellow]      - Export memory\n"
         "  [yellow]/exit, /quit[/yellow] - Exit\n\n"
@@ -48,15 +130,16 @@ def _print_help() -> None:
         "  [cyan]/help, /hilfe, /?[/cyan]  - Show this help\n"
         "  [cyan]/clear[/cyan]             - Reset session (history + cache)\n"
         "  [cyan]/clear-cache[/cyan]       - Clear cache only\n"
-        "  [cyan]/clear-memory[/cyan]      - Clear memory store only\n"
+        "  [cyan]/clear-memory[/cyan]      - Clear memory store only (alias: /memory-clear)\n"
         "  [cyan]/clear-all[/cyan]         - Clear everything (session + cache + memory)\n"
         "  [cyan]/save[/cyan]              - Save session manually\n"
         "  [cyan]/load[/cyan]              - Reload session\n"
-        "  [cyan]/export, /speichere ab[/cyan] - Export memory as file\n"
+        "  [cyan]/export, /export-memory, /speichere ab[/cyan] - Export memory as file\n"
         "  [cyan]/export-report md[/cyan]  - Export last report as Markdown\n"
         "  [cyan]/export-report txt[/cyan] - Export last report as plain text\n"
         "  [cyan]/stats[/cyan]             - Show agent statistics\n"
         "  [cyan]/status[/cyan]            - Show context usage\n"
+        "  [cyan]/model [name][/cyan]      - Show installed models / switch model\n"
         "  [cyan]/settings[/cyan]          - View/change settings\n"
         "  [cyan]/restart[/cyan]           - Restart agent (reload config)\n"
         "  [cyan]/plugins[/cyan]           - Show loaded plugins and their commands\n"
@@ -266,6 +349,50 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     return None
 
 
+def _cmd_model(agent: SearchAgent, query: str) -> str | None:
+    """Show the active model, or switch it with ``/model <name>``.
+
+    Returns "restart" when the model was changed and saved.
+    """
+    llm = agent.config.setdefault("llm", {})
+    current = llm.get("model", "(none)")
+    parts = query.split(maxsplit=1)
+    wanted = parts[1].strip() if len(parts) > 1 else ""
+
+    if llm.get("provider", "ollama") == "ollama":
+        installed, error = fetch_local_ollama_models(agent.config)
+    else:
+        installed, error = [], None
+
+    if not wanted:
+        console.print(f"[cyan]Provider:[/cyan] {llm.get('provider', 'ollama')}")
+        console.print(f"[cyan]Model:[/cyan]    [bold]{current}[/bold]")
+        if installed:
+            lines = "\n".join(
+                f"  {'[green]*[/green]' if m == current else ' '} {m}" for m in installed
+            )
+            console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
+            console.print("\n[dim]Switch with: /model <name>[/dim]")
+        elif error:
+            console.print(f"[yellow]Could not list models: {error}[/yellow]")
+        return None
+
+    if wanted == current:
+        console.print(f"[yellow]Model is already {current}.[/yellow]")
+        return None
+    if installed and wanted not in installed:
+        console.print(
+            f"[red]Model '{wanted}' is not installed.[/red] "
+            f"[dim]Run: ollama pull {wanted}[/dim]"
+        )
+        return None
+
+    llm["model"] = wanted
+    save_config(agent.config)
+    console.print(f"[green]Model changed: {current} → {wanted}. Agent is restarting...[/green]")
+    return "restart"
+
+
 def _cmd_restart(agent: SearchAgent) -> None:
     """Offer to save the session before the agent restarts."""
     console.print("[yellow]Agent is restarting...[/yellow]")
@@ -298,6 +425,14 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
     # "hilfe" is the German help keyword (kept to parse German user input)
     if command in ["help", "hilfe", "?"]:
         _print_help()
+        return "handled"
+
+    if command.split(maxsplit=1)[0:1] in (["help"], ["hilfe"]):
+        _print_command_help(query.split(maxsplit=1)[1])
+        return "handled"
+
+    if not command:
+        _print_command_list()
         return "handled"
 
     if command == "clear":
@@ -349,6 +484,9 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
     if command == "restart":
         _cmd_restart(agent)
         return "restart"
+
+    if command == "model" or command.startswith("model "):
+        return _cmd_model(agent, query) or "handled"
 
     if command == "plugins":
         show_plugins()

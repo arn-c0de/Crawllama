@@ -33,6 +33,7 @@ from cli.bootstrap import (
 from cli.commands import (
     _clear_cache,
     _handle_interactive_command,
+    _report_unknown_command,
     _print_interactive_banner,
 )
 from cli.errors import CrawllamaException
@@ -247,7 +248,7 @@ def interactive_mode(agent: SearchAgent, adaptive_processor=None, multihop_agent
             # Built-in commands are slash-only: "settings" is treated as a normal
             # query, while "/settings" runs the command. Everything after the
             # leading slash is dispatched to the command handler; if it is not a
-            # known command it still falls through to normal query processing.
+            # known single-word command it gets a hint; longer text is a normal query.
             query = query.strip()
             if query.startswith("/"):
                 query = query[1:].lstrip()
@@ -258,6 +259,8 @@ def interactive_mode(agent: SearchAgent, adaptive_processor=None, multihop_agent
                 if action == "restart":
                     return "RESTART"  # Signal to restart agent
                 if action == "handled":
+                    continue
+                if _report_unknown_command(query):
                     continue
 
             _process_interactive_query(agent, adaptive_processor, query)

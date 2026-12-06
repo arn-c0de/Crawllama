@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`/model [name]`** in the interactive CLI: lists installed Ollama models (active one marked) or switches to `<name>`, saves it to `config.json` and restarts the agent. Refuses models that are not installed.
+- **`/` and `/help <command>`**: a bare `/` lists all commands (it used to send an empty query to the agent); `/help model` describes one command. Tab completion shows each command's description.
+- **Slash-command completion and hints**: Tab completes `/commands` (built-ins and plugins, prompt_toolkit and readline); an unknown single-word command such as `/hlep` suggests the closest match instead of being searched. `/help` and the banner list `/status`, `/model`, `/memory-clear` and `/export-memory`.
 - **`--stop`**: `crawllama --stop` unloads the configured Ollama model from RAM/VRAM right away instead of waiting for `llm.keep_alive` (default 10 minutes). Ollama keeps running. Reports when the model is not loaded or Ollama is unreachable (exit code 1); respects `--model`.
 - **Ollama URL at startup**: when Ollama is unreachable, the new `url` option asks for another server address (other host, port, Docker, WSL), tests it and can save it. Only `llm.base_url` is written to `config.json`.
 - **Tor mode** (#42): optional global toggle (`TOR_MODE=1` or `"tor"` section in `config.json`) that routes all outbound web fetching — crawler, web/news search, OSINT lookups, robots.txt checks and cloud LLM calls — through a Tor SOCKS5 proxy (default `socks5h://127.0.0.1:9050`, host/port configurable). The Tor circuit is verified on startup via `check.torproject.org` and the application fails fast when Tor is unreachable. Hostnames resolve at the Tor exit (remote DNS) and local DNS lookups are skipped while active, preventing DNS leaks; loopback/LAN targets (e.g. local Ollama) stay direct. With Tor mode off, behavior is unchanged.

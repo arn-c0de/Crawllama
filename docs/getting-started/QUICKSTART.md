@@ -48,6 +48,7 @@ Built-in commands start with `/`:
 | `/help` | Show all commands |
 | `/settings` | Change provider, model, search, RAG and more |
 | `/stats` / `/status` | Agent statistics / system status |
+| `/model [name]` | Show installed Ollama models, or switch to one (saves and restarts) |
 | `/clear` | Clear the conversation |
 | `/save`, `/load`, `/export` | Save, load or export the session |
 | `/export-report md` | Export an (optionally encrypted) report |
