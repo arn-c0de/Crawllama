@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11.5"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -22,7 +22,7 @@ overrides = [
     { name = "multidict", specifier = ">=6.9.1" },
     { name = "oauthlib", specifier = ">=4.0.1" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
-    { name = "orjson", specifier = ">=3.11.8" },
+    { name = "orjson", specifier = ">=3.11.8,<3.12" },
     { name = "pillow", specifier = ">=12.2.0" },
     { name = "protobuf", specifier = ">=7.34.1" },
     { name = "pydantic-settings", specifier = ">=2.14.2" },
