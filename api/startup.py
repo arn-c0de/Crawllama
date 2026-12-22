@@ -16,7 +16,7 @@ from api.security_config import (
     API_KEY,
     RATE_LIMIT_SECRET_EPHEMERAL,
     _is_loopback_host,
-    hash_api_key_for_logging,
+    derive_key_identity,
     is_dev_mode,
 )
 from api.sessions import PrincipalSessions
@@ -145,7 +145,7 @@ def _grant_bootstrap_admin_role() -> None:
     of the box.
     """
     try:
-        bootstrap_user_id = hash_api_key_for_logging(API_KEY)
+        bootstrap_user_id = derive_key_identity(API_KEY)
         rbac_manager.assign_role(bootstrap_user_id, Role.ADMIN, user_info="bootstrap")
         logger.info("Bootstrap API key granted ADMIN role")
     except Exception as e:

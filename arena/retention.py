@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from arena.store import ArenaStore, _rmtree
+from arena.store import ArenaStore, _rmtree, _write_secure
 
 
 def delete_run(store: ArenaStore, run_id: str) -> bool:
@@ -56,12 +56,7 @@ def rebuild_index(store: ArenaStore) -> int:
 
     tmp = store.index_path.with_suffix(".jsonl.tmp")
     store.root.mkdir(parents=True, exist_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        for s in summaries:
-            fh.write(s.model_dump_json() + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    _write_secure(tmp, "".join(s.model_dump_json() + "\n" for s in summaries))
     os.replace(tmp, store.index_path)
     return len(summaries)
 

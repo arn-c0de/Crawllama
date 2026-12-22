@@ -9,6 +9,10 @@ from utils.logger import Logger
 
 logger = Logger.get(__name__)
 
+# How many breach records / leak sources are kept per email.
+MAX_STORED_BREACHES = 5
+MAX_STORED_BREACH_SOURCES = 10
+
 
 def breach_name(breach: dict) -> str:
     """Return a breach's display name (HIBP uses ``Name``/``Title``, ours ``name``)."""
@@ -23,6 +27,10 @@ def breach_date(breach: dict) -> str:
 class BreachIntelMixin:
     """Mixin providing breach intelligence operations."""
 
+    def _find_email_entry(self, email: str) -> dict | None:
+        """Stored entry for *email* (already normalized), or None."""
+        return next((e for e in self.data['emails'] if e['value'] == email), None)
+
     def update_email_breach_info(self, email: str, breach_info: dict, vuln_info: dict | None = None) -> bool:
         """
         Update breach/vulnerability information for an email.
@@ -36,7 +44,7 @@ class BreachIntelMixin:
             True if updated, False if email not found
         """
         email = email.lower().strip()
-        entry = next((e for e in self.data['emails'] if e['value'] == email), None)
+        entry = self._find_email_entry(email)
 
         if not entry:
             sanitized_email = self._sanitize_email_for_logging(email)
@@ -74,7 +82,7 @@ class BreachIntelMixin:
                 'paste_count': breach_info.get('paste_count', 0),
                 'severity': breach_info.get('severity', 'none'),
                 'last_breach': breach_info.get('last_breach'),
-                'breaches': breach_info.get('breaches', [])[:5]  # Store only first 5
+                'breaches': breach_info.get('breaches', [])[:MAX_STORED_BREACHES]
             }
 
         if vuln_info:
@@ -83,7 +91,7 @@ class BreachIntelMixin:
                 'leak_count': vuln_info.get('leak_count', 0),
                 'severity': vuln_info.get('severity', 'none'),
                 'found_in': vuln_info.get('found_in', []),
-                'breach_sources': vuln_info.get('breach_sources', [])[:10]  # Store first 10
+                'breach_sources': vuln_info.get('breach_sources', [])[:MAX_STORED_BREACH_SOURCES]
             }
 
         entry['last_updated'] = datetime.now().isoformat()
@@ -104,7 +112,7 @@ class BreachIntelMixin:
             Dictionary with email and breach data, or None if not found
         """
         email = email.lower().strip()
-        entry = next((e for e in self.data['emails'] if e['value'] == email), None)
+        entry = self._find_email_entry(email)
 
         if not entry:
             return None

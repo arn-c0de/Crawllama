@@ -27,6 +27,12 @@ from utils.privacy import redact_coordinates
 
 logger = logging.getLogger(__name__)
 
+# First-octet prefixes of common AWS (54/52/3/18) and GCP (35/34) ranges (simplified)
+_CLOUD_HOSTING_PREFIXES = ('54.', '52.', '3.', '18.', '35.', '34.')
+
+# Reverse-DNS hostname fragments that hint at an anonymizing service
+_VPN_HOSTNAME_INDICATORS = ('vpn', 'proxy', 'tor', 'relay')
+
 def _service_succeeded(service: str, data: Any) -> bool:
     """True if a lookup service returned usable data, not just an error body.
 
@@ -53,11 +59,11 @@ def _merge_known(target: dict, values: dict) -> None:
 
 class IPIntelligence:
     """IP address intelligence without API requirements."""
-    
+
     def __init__(self):
         """Initialize IP intelligence."""
         self.session = None
-        
+
         # Free IP lookup services (no API key required)
         self.lookup_services = {
             'ipinfo': {
@@ -67,7 +73,7 @@ class IPIntelligence:
             },
             'ip_api': {
                 'url': 'http://ip-api.com/json/{ip}',
-                'type': 'json', 
+                'type': 'json',
                 'fields': ['query', 'status', 'country', 'countryCode', 'region', 'regionName', 'city', 'zip', 'lat', 'lon', 'timezone', 'isp', 'org', 'as']
             },
             'ipwhois': {
@@ -76,7 +82,7 @@ class IPIntelligence:
                 'fields': ['ip', 'success', 'type', 'continent', 'continent_code', 'country', 'country_code', 'region', 'region_code', 'city', 'latitude', 'longitude', 'is_eu', 'postal', 'calling_code', 'capital', 'borders', 'flag', 'connection']
             },
         }
-        
+
         # Security and reputation services
         self.security_services = {
             'abuseipdb_check': 'https://www.abuseipdb.com/check/{ip}',
@@ -87,7 +93,7 @@ class IPIntelligence:
             'hybrid_analysis': 'https://www.hybrid-analysis.com/search?query={ip}',
             'urlvoid': 'https://www.urlvoid.com/ip/{ip}/'
         }
-        
+
         # WHOIS servers for different regions
         self.whois_servers = {
             'default': 'whois.iana.org',
@@ -97,7 +103,7 @@ class IPIntelligence:
             'LACNIC': 'whois.lacnic.net', # Latin America
             'AFRINIC': 'whois.afrinic.net' # Africa
         }
-        
+
         # Common user agents for web scraping
         self.user_agents = DEFAULT_USER_AGENTS
 
@@ -131,7 +137,7 @@ class IPIntelligence:
                 return False, "Invalid", ip
             ip_obj = ipaddress.ip_address(ip.strip())
             ip_type = 'IPv6' if ip_obj.version == 6 else 'IPv4'
-            
+
             # Check for special IP ranges
             if ip_obj.is_private:
                 return True, f'{ip_type}_Private', str(ip_obj)
@@ -144,7 +150,7 @@ class IPIntelligence:
                 return True, f'{ip_type}_Reserved', str(ip_obj)
             else:
                 return True, f'{ip_type}_Public', str(ip_obj)
-                
+
         except ValueError:
             return False, 'Invalid', ip
 
@@ -159,7 +165,7 @@ class IPIntelligence:
             Dictionary with comprehensive IP information
         """
         logger.info(f"Starting IP intelligence lookup for: {ip}")
-        
+
         # Validate IP address
         is_valid, ip_type, normalized_ip = self.validate_ip(ip)
         if not is_valid:
@@ -239,7 +245,7 @@ class IPIntelligence:
         """Lookup IP using specific service."""
         try:
             url = config['url'].format(ip=ip)
-            
+
             async with self.session.get(url) as response:
                 if response.status == 200:
                     if config['type'] == 'json':
@@ -251,7 +257,7 @@ class IPIntelligence:
                 else:
                     logger.warning(f"Service {service_name} returned status {response.status}")
                     return {'service': service_name, 'data': {}, 'error': f'HTTP {response.status}'}
-                    
+
         except Exception as e:
             logger.error(f"Error querying {service_name}: {e}")
             return {'service': service_name, 'data': {}, 'error': str(e)}
@@ -267,21 +273,18 @@ class IPIntelligence:
     async def _whois_lookup(self, ip: str) -> dict:
         """Perform WHOIS lookup."""
         try:
-            # Determine appropriate WHOIS server based on IP
-            self._get_whois_server(ip)
-            
             # Simple WHOIS query (could be enhanced with actual WHOIS protocol)
             whois_url = f"https://whois.net/ip-address-lookup/{ip}"
-            
+
             async with self.session.get(whois_url) as response:
                 if response.status == 200:
                     html = await response.text()
                     whois_data = self._parse_whois_html(html)
                     return {'whois': whois_data}
-                    
+
         except Exception as e:
             logger.error(f"WHOIS lookup failed for {ip}: {e}")
-            
+
         return {'whois': {}}
 
     async def _security_checks(self, ip: str) -> dict:
@@ -296,67 +299,47 @@ class IPIntelligence:
             'is_proxy': False,
             'abuse_reports': 0
         }
-        
+
         try:
             # Check some basic indicators
             # This is a simplified version - could be expanded with more services
-            
+
             # Check for common malicious IP patterns
             security_info['classifications'] = self._classify_ip_security(ip)
-            
+
             # VPN/proxy hints come from reverse DNS, which runs concurrently;
             # they are applied afterwards in _apply_reverse_dns_vpn_hint().
 
             return {'security': security_info}
-            
+
         except Exception as e:
             logger.error(f"Security checks failed for {ip}: {e}")
             return {'security': security_info}
-
-    def _get_whois_server(self, ip: str) -> str:
-        """Determine appropriate WHOIS server for IP."""
-        try:
-            ip_obj = ipaddress.ip_address(ip)
-            
-            # Simple region detection based on IP ranges (simplified)
-            if ip_obj.version == 4:
-                first_octet = int(str(ip_obj).split('.')[0])
-                if first_octet in range(3, 7):  # ARIN
-                    return self.whois_servers['ARIN']
-                elif first_octet in range(80, 95):  # RIPE
-                    return self.whois_servers['RIPE']
-                elif first_octet in range(58, 62):  # APNIC
-                    return self.whois_servers['APNIC']
-                    
-        except (ValueError, AttributeError, KeyError):
-            pass
-            
-        return self.whois_servers['default']
 
     def _parse_whois_html(self, html: str) -> dict:
         """Parse WHOIS information from HTML."""
         try:
             soup = BeautifulSoup(html, 'html.parser')
             whois_data = {}
-            
+
             # Look for common WHOIS fields
             whois_patterns = {
                 'network': r'NetRange:\s*([^\n]+)',
                 'org_name': r'OrgName:\s*([^\n]+)',
-                'org_id': r'OrgId:\s*([^\n]+)', 
+                'org_id': r'OrgId:\s*([^\n]+)',
                 'country': r'Country:\s*([^\n]+)',
                 'city': r'City:\s*([^\n]+)',
                 'postal_code': r'PostalCode:\s*([^\n]+)'
             }
-            
+
             text_content = soup.get_text()
             for field, pattern in whois_patterns.items():
                 match = re.search(pattern, text_content, re.IGNORECASE)
                 if match:
                     whois_data[field] = match.group(1).strip()
-                    
+
             return whois_data
-            
+
         except Exception as e:
             logger.error(f"Error parsing WHOIS HTML: {e}")
             return {}
@@ -364,10 +347,10 @@ class IPIntelligence:
     def _classify_ip_security(self, ip: str) -> list[str]:
         """Basic IP security classification."""
         classifications = []
-        
+
         try:
             ip_obj = ipaddress.ip_address(ip)
-            
+
             # Add basic classifications
             if ip_obj.is_private:
                 classifications.append('private')
@@ -377,23 +360,21 @@ class IPIntelligence:
                 classifications.append('reserved')
             if ip_obj.is_loopback:
                 classifications.append('loopback')
-                
+
             # Check for common hosting/cloud ranges (simplified)
-            ip_str = str(ip_obj)
-            # First-octet prefixes of common AWS (54/52/3/18) and GCP (35/34) ranges (simplified)
-            if ip_str.startswith(('54.', '52.', '3.', '18.', '35.', '34.')):
+            if str(ip_obj).startswith(_CLOUD_HOSTING_PREFIXES):
                 classifications.append('cloud_hosting')
-                
+
         except (ValueError, AttributeError):
             pass  # Invalid IP format or missing attributes, return empty classifications
-            
+
         return classifications
 
     @staticmethod
     def _apply_reverse_dns_vpn_hint(result: dict) -> None:
         """Flag a possible VPN/proxy when the reverse-DNS hostname suggests one."""
         hostname = (result.get('reverse_dns') or {}).get('hostname') or ''
-        if any(indicator in hostname.lower() for indicator in ('vpn', 'proxy', 'tor', 'relay')):
+        if any(indicator in hostname.lower() for indicator in _VPN_HOSTNAME_INDICATORS):
             result.setdefault('security_info', {})['is_vpn'] = True
 
     def _aggregate_results(self, result: dict) -> dict:
@@ -402,16 +383,16 @@ class IPIntelligence:
             # Aggregate geolocation data
             geo_data = {}
             network_data = {}
-            
+
             for service, data in result.get('service_results', {}).items():
                 if not _service_succeeded(service, data):
                     continue
-                    
-                # Extract geolocation info
+
+                # Extract geolocation info (_service_succeeded already
+                # verified the ip_api/ipwhois status flags)
                 if service == 'ip_api':
-                    if data.get('status') == 'success':
-                        _merge_known(geo_data, ip_api_geo(data, org_key='organization', as_key='as_number'))
-                        
+                    _merge_known(geo_data, ip_api_geo(data, org_key='organization', as_key='as_number'))
+
                 elif service == 'ipinfo':
                     _merge_known(geo_data, {
                         'city': data.get('city'),
@@ -421,23 +402,22 @@ class IPIntelligence:
                         'organization': data.get('org'),
                         'timezone': data.get('timezone')
                     })
-                    
+
                 elif service == 'ipwhois':
-                    if data.get('success'):
-                        _merge_known(geo_data, {
-                            'continent': data.get('continent'),
-                            'country': data.get('country'),
-                            'country_code': data.get('country_code'),
-                            'city': data.get('city'),
-                            'latitude': data.get('latitude'),
-                            'longitude': data.get('longitude'),
-                            'postal_code': data.get('postal'),
-                            'is_eu': data.get('is_eu')
-                        })
+                    _merge_known(geo_data, {
+                        'continent': data.get('continent'),
+                        'country': data.get('country'),
+                        'country_code': data.get('country_code'),
+                        'city': data.get('city'),
+                        'latitude': data.get('latitude'),
+                        'longitude': data.get('longitude'),
+                        'postal_code': data.get('postal'),
+                        'is_eu': data.get('is_eu')
+                    })
 
             # Clean up and deduplicate geo data
             result['geolocation'] = {k: v for k, v in geo_data.items() if v is not None}
-            
+
             # Extract network information
             if result.get('whois_info'):
                 network_data.update({
@@ -445,54 +425,54 @@ class IPIntelligence:
                     'organization_name': result['whois_info'].get('org_name'),
                     'organization_id': result['whois_info'].get('org_id')
                 })
-                
+
             result['network_info'] = network_data
-            
+
             # Calculate confidence score
             result['confidence_score'] = self._calculate_confidence(result)
-            
+
         except Exception as e:
             logger.error(f"Error aggregating results: {e}")
-            
+
         return result
 
     def _calculate_confidence(self, result: dict) -> float:
         """Calculate confidence score based on available data."""
         score = 0.0
-        
+
         # Points for successful service responses
         successful_services = sum(
             _service_succeeded(service, data)
             for service, data in result.get('service_results', {}).items()
         )
         score += min(successful_services * 0.2, 0.6)  # Max 0.6 from services
-        
+
         # Points for geo data completeness
         geo_fields = len([v for v in result.get('geolocation', {}).values() if v])
         score += min(geo_fields * 0.05, 0.2)  # Max 0.2 from geo completeness
-        
+
         # Points for additional data
         if result.get('reverse_dns'):
             score += 0.1
         if result.get('whois_info'):
             score += 0.1
-            
+
         return min(score, 1.0)
 
     def format_results(self, result: dict) -> str:
         """Format IP intelligence results for display."""
         if not result.get('valid'):
             return f"❌ Invalid IP address: {result.get('ip', 'Unknown')}\nError: {result.get('error', 'Unknown error')}"
-            
+
         output = []
         ip = result['ip']
         ip_type = result.get('type', 'Unknown')
-        
+
         output.append(f"🔍 IP Intelligence Report: {ip}")
         output.append("=" * 50)
         output.append(f"IP Type: {ip_type}")
         output.append(f"Confidence: {result.get('confidence_score', 0):.1%}")
-        
+
         # Geolocation
         geo = result.get('geolocation', {})
         if geo:
@@ -509,7 +489,7 @@ class IPIntelligence:
                 output.append(f"  Approximate Coordinates: {redacted_lat}, {redacted_lon}")
             if geo.get('timezone'):
                 output.append(f"  Timezone: {geo['timezone']}")
-                
+
         # Network Information
         network = result.get('network_info', {})
         if network or geo.get('isp'):
@@ -522,11 +502,11 @@ class IPIntelligence:
                 output.append(f"  AS Number: {geo['as_number']}")
             if network.get('network_range'):
                 output.append(f"  Network Range: {network['network_range']}")
-                
+
         # Reverse DNS
         if result.get('reverse_dns'):
             output.append(f"\n🔄 Reverse DNS: {result['reverse_dns'].get('hostname', 'N/A')}")
-            
+
         # Security Information
         security = result.get('security_info', {})
         if security:
@@ -539,7 +519,7 @@ class IPIntelligence:
                 score = security['reputation_score']
                 status = "✅ Good" if score > 70 else "⚠️ Suspicious" if score > 30 else "❌ Poor"
                 output.append(f"  Reputation: {status} ({score}/100)")
-                
+
         # Service Status
         services = result.get('service_results', {})
         # Same test as the merge: {"status": "fail"} / {"success": false} are failures
@@ -547,9 +527,9 @@ class IPIntelligence:
         total = len(services)
         if total > 0:
             output.append(f"\n📊 Data Sources: {successful}/{total} services responded successfully")
-            
+
         output.append(f"\n⏰ Analysis completed at: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(result.get('analysis_timestamp', time.time())))}")
-        
+
         return "\n".join(output)
 
 # Async context manager usage

@@ -12,6 +12,7 @@ the deterministic CI gate; the report marks them ``live_only``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -189,6 +190,4 @@ def to_markdown(report: CoverageReport) -> str:
 
 
 def to_json(report: CoverageReport, *, indent: int = 2) -> str:
-    import json
-
     return json.dumps(report.model_dump(), indent=indent)

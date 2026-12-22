@@ -464,9 +464,11 @@ class OperationsMixin:
         query = query.lower()
         results: dict[str, list[dict]] = {category: [] for category in CATEGORIES}
 
-        for email in self.data.get('emails', []):
-            if query in email['value'].lower():
-                results['emails'].append(email)
+        # Plain substring match on the stored value
+        for category in ('emails', 'usernames', 'domains'):
+            results[category] = [
+                entry for entry in self.data.get(category, []) if query in entry['value'].lower()
+            ]
 
         # Phones are stored normalized ("+49408222680"): also compare digits, with
         # the national trunk "0" dropped, so "040 822268" finds the number.
@@ -491,14 +493,6 @@ class OperationsMixin:
         for ip in self.data.get('ips', []):
             if query in ip['value'].lower() or (ip_query and _ip_matches(ip['value'], ip_query)):
                 results['ips'].append(ip)
-
-        for username in self.data.get('usernames', []):
-            if query in username['value'].lower():
-                results['usernames'].append(username)
-
-        for domain in self.data.get('domains', []):
-            if query in domain['value'].lower():
-                results['domains'].append(domain)
 
         for note in self.data.get('notes', []):
             if query in note['text'].lower() or (note.get('category') and query in note['category'].lower()):

@@ -10,9 +10,24 @@ from typing import Any
 import aiohttp
 
 from utils import tor_mode
+from utils.units import mb_to_bytes
 from utils.validators import validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
+
+# Read direct (non-SafeFetcher) responses in chunks of this size
+_READ_CHUNK_SIZE = 8192
+
+
+def _fetch_result(
+    url: str,
+    content: str | None = None,
+    status: int | None = None,
+    headers: dict[str, str] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Build a fetch result; every result carries the same keys."""
+    return {"url": url, "content": content, "status": status, "headers": headers or {}, "error": error}
 
 
 class AsyncFetcher:
@@ -62,15 +77,9 @@ class AsyncFetcher:
         )
 
         if response is None:
-            return {"url": url, "content": None, "status": None, "headers": {}, "error": "Fetch failed"}
+            return _fetch_result(url, error="Fetch failed")
 
-        return {
-            "url": url,
-            "content": response.text,
-            "status": response.status_code,
-            "headers": dict(response.headers),
-            "error": None
-        }
+        return _fetch_result(url, response.text, response.status_code, dict(response.headers))
 
     async def fetch_one(
         self,
@@ -85,7 +94,7 @@ class AsyncFetcher:
             url: URL to fetch
 
         Returns:
-            Dictionary with url, content, status, error
+            Dictionary with url, content, status, headers, error
         """
         async with self._semaphore:
             try:
@@ -117,7 +126,7 @@ class AsyncFetcher:
                 async with session.get(
                     url, timeout=self.timeout, allow_redirects=False, middlewares=middlewares
                 ) as response:
-                    max_size_bytes = self.max_size_mb * 1024 * 1024
+                    max_size_bytes = mb_to_bytes(self.max_size_mb)
                     content_length = response.headers.get("Content-Length")
                     # A malformed header is ignored: the streamed size check
                     # below still enforces the limit.
@@ -126,27 +135,21 @@ class AsyncFetcher:
                         raise ValueError("Response exceeds configured size limit")
 
                     body = bytearray()
-                    async for chunk in response.content.iter_chunked(8192):
+                    async for chunk in response.content.iter_chunked(_READ_CHUNK_SIZE):
                         body.extend(chunk)
                         if len(body) > max_size_bytes:
                             raise ValueError("Response exceeds configured size limit")
                     content = bytes(body).decode(response.charset or "utf-8", errors="replace")
 
-                    return {
-                        "url": url,
-                        "content": content,
-                        "status": response.status,
-                        "headers": dict(response.headers),
-                        "error": None
-                    }
+                    return _fetch_result(url, content, response.status, dict(response.headers))
 
             except TimeoutError:
                 logger.warning(f"Timeout fetching {url}")
-                return {"url": url, "content": None, "status": None, "error": "Timeout"}
+                return _fetch_result(url, error="Timeout")
 
             except Exception as e:
                 logger.error(f"Error fetching {url}: {e}")
-                return {"url": url, "content": None, "status": None, "error": str(e)}
+                return _fetch_result(url, error=str(e))
 
     async def fetch_many(
         self,

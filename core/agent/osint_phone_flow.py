@@ -10,6 +10,15 @@ from utils.secure_hash import pii_log_id
 
 logger = logging.getLogger("crawllama")
 
+# phonenumbers line type -> wording used in suggested search queries
+_PHONE_TYPE_LABELS = {
+    'fixed_line': 'landline',
+    'mobile': 'mobile',
+    'fixed_line_or_mobile': 'phone',
+    'toll_free': 'toll-free number',
+    'voip': 'VoIP number',
+}
+
 
 class PhoneOSINTMixin:
     def _process_phone_intelligence(self, phone: str, phone_intel) -> list:
@@ -30,8 +39,7 @@ class PhoneOSINTMixin:
                 for query in ai_queries:
                     response_parts.append(f"  • {query}")
 
-            online_parts = self._search_phone_online(phone_result)
-            response_parts.extend(online_parts)
+            response_parts.extend(self._search_phone_online(phone_result))
 
         return response_parts
 
@@ -43,14 +51,7 @@ class PhoneOSINTMixin:
         carrier = phone_result.get('carrier', '')
         formatted = phone_result.get('formatted', '')
 
-        type_map = {
-            'fixed_line': 'landline',
-            'mobile': 'mobile',
-            'fixed_line_or_mobile': 'phone',
-            'toll_free': 'toll-free number',
-            'voip': 'VoIP number'
-        }
-        type_text = type_map.get(phone_type, 'phone number')
+        type_text = _PHONE_TYPE_LABELS.get(phone_type, 'phone number')
 
         if country and formatted:
             queries.append(f"{country} {type_text} {formatted}")
@@ -58,14 +59,12 @@ class PhoneOSINTMixin:
         if carrier and formatted:
             queries.append(f"{carrier} {formatted}")
 
-        if phone_result.get('variations'):
-            for var in phone_result.get('variations', [])[:2]:
-                if var != phone_result.get('input', '') and var != formatted:
-                    queries.append(f'"{var}" contact')
-                    break
+        for var in (phone_result.get('variations') or [])[:2]:
+            if var != phone_result.get('input', '') and var != formatted:
+                queries.append(f'"{var}" contact')
+                break
 
-        queries = list(dict.fromkeys(queries))[:3]
-        return queries
+        return list(dict.fromkeys(queries))[:3]
 
     def _search_phone_online(self, phone_result: dict) -> list:
         from tools.web_search import web_search
@@ -99,7 +98,6 @@ class PhoneOSINTMixin:
             self.agent.session.set_search_results(unique_results, f'phone:{phone_result.get("input", "")}')
             logger.info(f"Stored {len(unique_results)} phone search results in session state")
 
-        if unique_results:
             response_parts.append(f"**Found {len(unique_results)} mentions online:**\n")
             for i, result in enumerate(unique_results[:10], 1):
                 response_parts.append(f"[{i}] **{result.get('title', 'No Title')}**")

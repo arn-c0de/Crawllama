@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -72,8 +73,6 @@ def digest(value: Any, length: int = 12) -> str:
     revealing content. Cheap enough to call unconditionally, but callers should
     still gate on :func:`active` for large inputs.
     """
-    import hashlib
-
     try:
         blob = value if isinstance(value, (bytes, bytearray)) else str(value).encode("utf-8", "replace")
     except Exception:  # noqa: BLE001 - digesting must never raise

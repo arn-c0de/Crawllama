@@ -5,14 +5,14 @@ import logging
 import re
 
 from rich.panel import Panel
-from rich.prompt import Prompt
 
 from _version import __version__ as VERSION
 from cli.bootstrap import fetch_local_ollama_models, save_config
 from cli.context_display import show_context_status
 from cli.plugin_commands import run_plugin_command, show_plugins
+from cli.providers import DEFAULT_PROVIDER
 from cli.settings_editor import edit_settings, show_settings
-from cli.ui import console
+from cli.ui import confirm, console
 from core.agent import SearchAgent
 
 logger = logging.getLogger(__name__)
@@ -316,32 +316,17 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     """Show the settings menu. Returns 'RESTART' if the agent should restart."""
     show_settings(agent.config)
 
-    edit_choice = Prompt.ask(
-        "\n[cyan]Do you want to change the settings?[/cyan]",
-        choices=["y", "n"],
-        default="n"
-    )
-    if edit_choice.lower() != "y":
+    if not confirm("\n[cyan]Do you want to change the settings?[/cyan]", default=False):
         return None
 
     agent.config = edit_settings(agent.config)
 
-    save_choice = Prompt.ask(
-        "\n[cyan]Save settings?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if save_choice.lower() != "y":
+    if not confirm("\n[cyan]Save settings?[/cyan]"):
         return None
 
     save_config(agent.config)
 
-    restart_choice = Prompt.ask(
-        "\n[cyan]Restart agent to apply changes?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if restart_choice.lower() == "y":
+    if confirm("\n[cyan]Restart agent to apply changes?[/cyan]"):
         console.print("[yellow]Agent is restarting...[/yellow]")
         return "RESTART"  # Signal to restart agent
 
@@ -359,13 +344,13 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
     parts = query.split(maxsplit=1)
     wanted = parts[1].strip() if len(parts) > 1 else ""
 
-    if llm.get("provider", "ollama") == "ollama":
+    if llm.get("provider", DEFAULT_PROVIDER) == "ollama":
         installed, error = fetch_local_ollama_models(agent.config)
     else:
         installed, error = [], None
 
     if not wanted:
-        console.print(f"[cyan]Provider:[/cyan] {llm.get('provider', 'ollama')}")
+        console.print(f"[cyan]Provider:[/cyan] {llm.get('provider', DEFAULT_PROVIDER)}")
         console.print(f"[cyan]Model:[/cyan]    [bold]{current}[/bold]")
         if installed:
             lines = "\n".join(
@@ -398,12 +383,7 @@ def _cmd_restart(agent: SearchAgent) -> None:
     console.print("[yellow]Agent is restarting...[/yellow]")
 
     # Ask if session should be saved
-    save_choice = Prompt.ask(
-        "[cyan]Save session before restart?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if save_choice.lower() == "y":
+    if confirm("[cyan]Save session before restart?[/cyan]"):
         agent.save_session()
         console.print("[green][OK] Session saved[/green]")
 

@@ -20,6 +20,16 @@ from core.agent.constants import LOCAL_DOCUMENT_KEYWORDS
 
 logger = logging.getLogger(__name__)
 
+# Values of a strategy's "agent_type"
+SEARCH_AGENT = "SearchAgent"
+MULTIHOP_AGENT = "MultiHopReasoningAgent"
+
+# Query length (characters) below which a query counts as simple / medium
+_SHORT_QUERY_CHARS = 50
+_LONG_QUERY_CHARS = 150
+# should_escalate() refuses once this many attempts were made
+_MAX_ESCALATION_ATTEMPTS = 2
+
 
 def _contains_any_word(text: str, phrases: list[str]) -> bool:
     """True if any phrase occurs as whole word(s): "and" must not match "Finland"."""
@@ -60,7 +70,6 @@ class AdaptiveConfig:
     degraded_mode_max_hops: int = 2
 
 
-
 # Words hinting at a multi-part question
 MULTI_PART_INDICATORS = ["and", "also", "additionally", "compare", "versus", "vs"]
 # Temporal/sequential indicators
@@ -90,18 +99,18 @@ Respond ONLY with: LOW, MID, or HIGH"""
 
 def _length_bucket(query_length: int) -> str:
     """Query length heuristic: simple / medium / complex."""
-    if query_length < 50:
+    if query_length < _SHORT_QUERY_CHARS:
         return "simple"
-    if query_length < 150:
+    if query_length < _LONG_QUERY_CHARS:
         return "medium"
     return "complex"
 
 
 def _heuristic_complexity(query_length: int, has_multi_parts: bool, has_temporal: bool) -> ComplexityLevel:
     """Fallback classification when the LLM is unavailable."""
-    if has_temporal or has_multi_parts or query_length > 150:
+    if has_temporal or has_multi_parts or query_length > _LONG_QUERY_CHARS:
         return ComplexityLevel.HIGH
-    if query_length > 50:
+    if query_length > _SHORT_QUERY_CHARS:
         return ComplexityLevel.MID
     return ComplexityLevel.LOW
 
@@ -310,20 +319,20 @@ class AdaptiveHopManager:
                       resource_constrained: bool) -> None:
         """Fill agent type, tool use and hop budget into *strategy* for *complexity*."""
         if complexity == ComplexityLevel.LOW:
-            strategy.update(agent_type="SearchAgent", use_multihop=False,
+            strategy.update(agent_type=SEARCH_AGENT, use_multihop=False,
                             use_tools=False,  # Context-only mode
                             max_hops=self.config.max_hops_low)
             strategy["reasoning"].append("Low complexity: SearchAgent without tools")
         elif complexity == ComplexityLevel.MID:
-            strategy.update(agent_type="SearchAgent", use_multihop=False, use_tools=True,
+            strategy.update(agent_type=SEARCH_AGENT, use_multihop=False, use_tools=True,
                             max_hops=self.config.max_hops_mid)
             strategy["reasoning"].append("Mid complexity: SearchAgent with web tools")
         elif resource_constrained:
-            strategy.update(agent_type="MultiHopReasoningAgent", use_multihop=True, use_tools=True,
+            strategy.update(agent_type=MULTIHOP_AGENT, use_multihop=True, use_tools=True,
                             max_hops=self.config.degraded_mode_max_hops)
             strategy["reasoning"].append(f"High complexity with resource constraints: {strategy['max_hops']} hops")
         else:
-            strategy.update(agent_type="MultiHopReasoningAgent", use_multihop=True, use_tools=True,
+            strategy.update(agent_type=MULTIHOP_AGENT, use_multihop=True, use_tools=True,
                             max_hops=self.config.max_hops_high)
             strategy["reasoning"].append(f"High complexity: MultiHop with {strategy['max_hops']} hops")
 
@@ -348,25 +357,19 @@ class AdaptiveHopManager:
             return False, None
 
         # Don't escalate if already at highest complexity
-        if current_strategy["agent_type"] == "MultiHopReasoningAgent":
+        if current_strategy["agent_type"] == MULTIHOP_AGENT:
             logger.info("Already at highest complexity - no escalation")
             return False, None
 
         # Don't escalate if too many attempts
-        if attempt_count > 2:
+        if attempt_count > _MAX_ESCALATION_ATTEMPTS:
             logger.info("Max escalation attempts reached")
             return False, None
 
-        # Escalate if confidence is too low
-        should_escalate = False
-        reason = None
-
-        if confidence is not None and confidence < self.config.confidence_low:
-            should_escalate = True
-            reason = f"Low confidence ({confidence:.2f})"
-
-        if not should_escalate:
+        # Escalate only if confidence is too low
+        if confidence is None or confidence >= self.config.confidence_low:
             return False, None
+        reason = f"Low confidence ({confidence:.2f})"
 
         # Determine new complexity level
         current_complexity = ComplexityLevel(current_strategy["complexity"])

@@ -27,6 +27,27 @@ from .context_usage import estimate_context_usage
 from .performance_tracker import PerformanceTracker
 from .system_monitor import SystemMetrics, SystemMonitor
 
+# Usage percentages (CPU, memory, disk, GPU, token rows) from which a value is shown yellow / red.
+USAGE_WARN_PERCENT = 60
+USAGE_CRIT_PERCENT = 80
+# Context window usage (panel border)
+CONTEXT_WARN_PERCENT = 50
+CONTEXT_CRIT_PERCENT = 80
+# Memory store size
+MEMORY_STORE_WARN_ENTRIES = 100
+MEMORY_STORE_CRIT_ENTRIES = 500
+MEMORY_STORE_WARN_SIZE_KB = 100
+MEMORY_STORE_CRIT_SIZE_KB = 500
+
+
+def threshold_color(value: float, warn: float, crit: float) -> str:
+    """Traffic-light color: green below *warn*, yellow below *crit*, else red."""
+    if value < warn:
+        return "green"
+    if value < crit:
+        return "yellow"
+    return "red"
+
 
 class RichHealthDashboard:
     """Rich terminal-based health monitoring dashboard."""
@@ -65,24 +86,24 @@ class RichHealthDashboard:
         self.console.print("[bold green]🦙 CrawlLama Health Monitoring Dashboard[/bold green]")
         self.console.print(f"Project: {self.project_root}")
         self.console.print("Press Ctrl+C to exit\n")
-        
+
         # Start system monitor
         self.system_monitor.start()
-        
+
         # Start dashboard
         self.is_running = True
-        
+
         try:
-            with Live(self._generate_layout(), refresh_per_second=1, 
+            with Live(self._generate_layout(), refresh_per_second=1,
                      console=self.console, screen=False) as live:
                 while self.is_running:
                     # Check components periodically
                     if time.time() - self._last_component_check > self._component_check_interval:
                         self._check_components()
-                    
+
                     # Load context data on every update to reflect config changes
                     self._load_context_data()
-                    
+
                     # Update display
                     live.update(self._generate_layout())
                     time.sleep(self.update_interval)
@@ -118,14 +139,14 @@ class RichHealthDashboard:
     def _generate_layout(self) -> Layout:
         """Generate the dashboard layout."""
         layout = Layout()
-        
+
         # Create main sections
         layout.split_column(
             Layout(name="header", size=3),
             Layout(name="body"),
             Layout(name="footer", size=3)
         )
-        
+
         # Split body into columns
         layout["body"].split_row(
             Layout(name="left", ratio=1),
@@ -155,7 +176,7 @@ class RichHealthDashboard:
         layout["performance"].update(self._create_performance_panel())
         layout["alerts"].update(self._create_alerts_panel())
         layout["footer"].update(self._create_footer())
-        
+
         return layout
 
     def _create_header(self) -> Panel:
@@ -190,28 +211,14 @@ class RichHealthDashboard:
 
     def _add_core_metric_rows(self, table: Table, metrics: SystemMetrics):
         """Add CPU, memory, disk, network, and disk I/O rows."""
-        cpu_color = self._get_usage_color(metrics.cpu_percent)
-        cpu_bar = self._create_bar(metrics.cpu_percent, 100, cpu_color)
-        table.add_row(
-            "CPU",
-            f"[{cpu_color}]{metrics.cpu_percent:.1f}%[/{cpu_color}]",
-            cpu_bar
+        self._add_usage_row(table, "CPU", f"{metrics.cpu_percent:.1f}%", metrics.cpu_percent)
+        self._add_usage_row(
+            table, "Memory",
+            f"{metrics.memory_used_gb:.1f}/{metrics.memory_total_gb:.1f} GB", metrics.memory_percent
         )
-
-        mem_color = self._get_usage_color(metrics.memory_percent)
-        mem_bar = self._create_bar(metrics.memory_percent, 100, mem_color)
-        table.add_row(
-            "Memory",
-            f"[{mem_color}]{metrics.memory_used_gb:.1f}/{metrics.memory_total_gb:.1f} GB[/{mem_color}]",
-            mem_bar
-        )
-
-        disk_color = self._get_usage_color(metrics.disk_percent)
-        disk_bar = self._create_bar(metrics.disk_percent, 100, disk_color)
-        table.add_row(
-            "Disk",
-            f"[{disk_color}]{metrics.disk_used_gb:.1f}/{metrics.disk_total_gb:.1f} GB[/{disk_color}]",
-            disk_bar
+        self._add_usage_row(
+            table, "Disk",
+            f"{metrics.disk_used_gb:.1f}/{metrics.disk_total_gb:.1f} GB", metrics.disk_percent
         )
 
         table.add_row(
@@ -236,83 +243,73 @@ class RichHealthDashboard:
         gpu_mem_percent = (gpu_mem_used / gpu_mem_total * 100) if gpu_mem_total > 0 else 0.0
 
         # GPU utilization with temperature in the label
-        gpu_util_color = self._get_usage_color(gpu_util)
-        gpu_util_bar = self._create_bar(gpu_util, 100, gpu_util_color)
         gpu_label = f"GPU {i}" if metrics.gpu_count > 1 else "GPU"
-        table.add_row(
-            f"{gpu_label} ({gpu_temp:.0f}°C)",
-            f"[{gpu_util_color}]{gpu_util:.0f}%[/{gpu_util_color}]",
-            gpu_util_bar
-        )
+        self._add_usage_row(table, f"{gpu_label} ({gpu_temp:.0f}°C)", f"{gpu_util:.0f}%", gpu_util)
 
         # GPU memory
-        gpu_mem_color = self._get_usage_color(gpu_mem_percent)
-        gpu_mem_bar = self._create_bar(gpu_mem_percent, 100, gpu_mem_color)
-        table.add_row(
-            "  └─ VRAM",
-            f"[{gpu_mem_color}]{gpu_mem_used:.1f}/{gpu_mem_total:.1f} GB[/{gpu_mem_color}]",
-            gpu_mem_bar
+        self._add_usage_row(
+            table, "  └─ VRAM", f"{gpu_mem_used:.1f}/{gpu_mem_total:.1f} GB", gpu_mem_percent
         )
 
     def _create_components_panel(self) -> Panel:
         """Create components health panel."""
         health = self.component_checker.last_results
-        
+
         if not health:
             return Panel("Checking components...", title="🔍 Component Health",
                         border_style="green")
-        
+
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Component", style="cyan")
         table.add_column("Status", justify="center", width=10)
         table.add_column("Response", justify="right")
-        
+
         for name, status in health.items():
             status_icon, status_color = self._get_health_icon(status.status)
-            
+
             table.add_row(
                 name,
                 f"[{status_color}]{status_icon}[/{status_color}]",
                 f"[dim]{status.response_time_ms:.0f}ms[/dim]"
             )
-        
+
         return Panel(table, title="🔍 Component Health", border_style="green")
 
     def _create_performance_panel(self) -> Panel:
         """Create performance statistics panel."""
         stats = self.performance_tracker.get_all_stats()
-        
+
         if not stats:
             return Panel("No performance data", title="📈 Performance",
                         border_style="yellow")
-        
+
         table = Table(show_header=True, box=None, padding=(0, 1))
         table.add_column("Operation", style="cyan")
         table.add_column("Avg", justify="right")
         table.add_column("P95", justify="right")
         table.add_column("Count", justify="right")
-        
+
         for op_name, op_stats in list(stats.items())[:5]:  # Show top 5
             avg_color = "green" if op_stats.avg_duration_ms < 1000 else "yellow"
             p95_color = "green" if op_stats.p95_duration_ms < 2000 else "yellow"
-            
+
             table.add_row(
                 op_name[:15],
                 f"[{avg_color}]{op_stats.avg_duration_ms:.0f}ms[/{avg_color}]",
                 f"[{p95_color}]{op_stats.p95_duration_ms:.0f}ms[/{p95_color}]",
                 f"[dim]{op_stats.count}[/dim]"
             )
-        
+
         return Panel(table, title="📈 Performance", border_style="yellow")
 
     def _create_alerts_panel(self) -> Panel:
         """Create alerts panel."""
         alerts = self.alert_system.get_alerts(unacknowledged_only=True)
-        
+
         if not alerts:
-            return Panel("[green]No active alerts ✓[/green]", 
+            return Panel("[green]No active alerts ✓[/green]",
                         title="🚨 Alerts", border_style="red")
-        
+
         # Sort by level (critical first)
         level_order = {
             AlertLevel.CRITICAL: 0,
@@ -321,26 +318,26 @@ class RichHealthDashboard:
             AlertLevel.INFO: 3
         }
         alerts.sort(key=lambda a: level_order[a.level])
-        
+
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Level", width=8)
         table.add_column("Message")
-        
+
         for alert in alerts[:5]:  # Show top 5 alerts
             level_icon, level_color = self._get_alert_icon(alert.level)
-            
+
             table.add_row(
                 f"[{level_color}]{level_icon}[/{level_color}]",
                 f"[{level_color}]{alert.message}[/{level_color}]"
             )
-        
-        return Panel(table, title=f"🚨 Alerts ({len(alerts)})", 
+
+        return Panel(table, title=f"🚨 Alerts ({len(alerts)})",
                     border_style="red")
 
     def _create_footer(self) -> Panel:
         """Create footer panel."""
         alert_summary = self.alert_system.get_alert_summary()
-        
+
         text = Text.assemble(
             ("Alerts: ", "dim"),
             (f"🔴 {alert_summary['critical']} ", "red" if alert_summary['critical'] > 0 else "dim"),
@@ -349,17 +346,17 @@ class RichHealthDashboard:
             " | ",
             ("Press Ctrl+C to exit", "dim")
         )
-        
+
         return Panel(text, style="dim")
 
     def _get_usage_color(self, percent: float) -> str:
         """Get color based on usage percentage."""
-        if percent < 60:
-            return "green"
-        elif percent < 80:
-            return "yellow"
-        else:
-            return "red"
+        return threshold_color(percent, USAGE_WARN_PERCENT, USAGE_CRIT_PERCENT)
+
+    def _add_usage_row(self, table: Table, label: str, text: str, percent: float) -> None:
+        """Add a row whose value and bar are colored by the usage percentage."""
+        color = self._get_usage_color(percent)
+        table.add_row(label, f"[{color}]{text}[/{color}]", self._create_bar(percent, 100, color))
 
     def _create_bar(self, value: float, max_value: float, color: str) -> str:
         """Create a text-based progress bar."""
@@ -435,7 +432,7 @@ class RichHealthDashboard:
         table.add_row("[dim]Results[/dim]", f"[dim]{data['search_results_count']}[/dim]", "")
 
         usage = data['usage_percent']
-        title_color = "green" if usage < 50 else "yellow" if usage < 80 else "red"
+        title_color = threshold_color(usage, CONTEXT_WARN_PERCENT, CONTEXT_CRIT_PERCENT)
         title = f"🧠 Context Usage ({usage:.1f}%)"
 
         return Panel(table, title=title, border_style=title_color)
@@ -443,15 +440,15 @@ class RichHealthDashboard:
     def _create_memory_store_panel(self) -> Panel:
         """Create memory store panel."""
         metrics = self.system_monitor.get_latest_metrics()
-        
+
         if not metrics:
             return Panel("Metrics not available", title="💾 Memory Store",
                         border_style="blue")
-        
+
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Type", style="cyan")
         table.add_column("Count", justify="right", style="yellow")
-        
+
         # Category counts
         table.add_row("📧 Emails", f"{metrics.memory_store_emails:,}")
         table.add_row("📱 Phones", f"{metrics.memory_store_phones:,}")
@@ -459,48 +456,46 @@ class RichHealthDashboard:
         table.add_row("👤 Usernames", f"{metrics.memory_store_usernames:,}")
         table.add_row("🔗 Domains", f"{metrics.memory_store_domains:,}")
         table.add_row("📝 Notes", f"{metrics.memory_store_notes:,}")
-        
+
         table.add_row("", "")
-        
+
         # Total entries
-        total_color = "green" if metrics.memory_store_entries < 100 else "yellow" if metrics.memory_store_entries < 500 else "red"
+        total_color = threshold_color(
+            metrics.memory_store_entries, MEMORY_STORE_WARN_ENTRIES, MEMORY_STORE_CRIT_ENTRIES
+        )
         table.add_row(
             "[bold]Total Entries[/bold]",
             f"[bold {total_color}]{metrics.memory_store_entries:,}[/bold {total_color}]"
         )
-        
+
         # File size
-        size_color = "green" if metrics.memory_store_size_kb < 100 else "yellow" if metrics.memory_store_size_kb < 500 else "red"
+        size_color = threshold_color(
+            metrics.memory_store_size_kb, MEMORY_STORE_WARN_SIZE_KB, MEMORY_STORE_CRIT_SIZE_KB
+        )
         table.add_row(
             "[dim]File Size[/dim]",
             f"[{size_color}]{metrics.memory_store_size_kb:.1f} KB[/{size_color}]"
         )
-        
+
         # Status indicator in title
         if metrics.memory_store_entries == 0:
             title = "💾 Memory Store (Empty)"
             border_style = "dim"
-        elif metrics.memory_store_entries < 100:
-            title = f"💾 Memory Store ({metrics.memory_store_entries} entries)"
-            border_style = "green"
-        elif metrics.memory_store_entries < 500:
-            title = f"💾 Memory Store ({metrics.memory_store_entries} entries)"
-            border_style = "yellow"
         else:
             title = f"💾 Memory Store ({metrics.memory_store_entries} entries)"
-            border_style = "red"
-        
+            border_style = total_color
+
         return Panel(table, title=title, border_style=border_style)
 
 def run_terminal_dashboard(project_root: Path | None = None):
     """Run the terminal dashboard.
-    
+
     Args:
         project_root: Project root path, or None to auto-detect
     """
     if project_root is None:
         project_root = Path.cwd()
-    
+
     dashboard = RichHealthDashboard(project_root)
     dashboard.start()
 

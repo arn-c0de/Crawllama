@@ -47,6 +47,23 @@ logger = Logger.get(__name__)
 # Optimistic-transaction attempts before a contended request is denied
 _MAX_TRANSACTION_RETRIES = 5
 
+# Fallback buckets are pruned once this many are held in memory
+_MAX_MEMORY_BUCKETS = 10000
+
+_DEGRADED_NOTE = "in-memory fallback (Redis unavailable)"
+
+
+def _bucket_keys(key: str) -> tuple[str, str]:
+    """Redis keys holding a bucket's token count and last-update timestamp."""
+    return f"{key}:tokens", f"{key}:last_update"
+
+
+def _seconds_until(target_tokens: float, tokens: float, refill_rate: float) -> float | None:
+    """Seconds until the bucket holds ``target_tokens``; None if it never refills."""
+    if refill_rate <= 0:
+        return None
+    return (target_tokens - tokens) / refill_rate
+
 
 @dataclass
 class _BucketState:
@@ -199,7 +216,7 @@ class RedisRateLimiter:
         try:
             return self._check_and_consume(state)
 
-        except (redis.RedisError, Exception) as e:
+        except Exception as e:
             logger.error(f"Redis error in rate limiting: {e}")
             # SECURITY: fail closed onto a process-local token bucket rather than
             # allowing unconditionally. A Redis outage must not disable rate
@@ -213,8 +230,7 @@ class RedisRateLimiter:
         changes the bucket in between, the transaction aborts and is retried,
         so two concurrent requests can no longer both spend the last token.
         """
-        tokens_key = f"{state.key}:tokens"
-        update_key = f"{state.key}:last_update"
+        tokens_key, update_key = _bucket_keys(state.key)
         with self.redis.pipeline() as pipe:
             for _ in range(_MAX_TRANSACTION_RETRIES):
                 try:
@@ -271,7 +287,7 @@ class RedisRateLimiter:
         """Report an allowed request after its token was consumed."""
         tokens = state.tokens - 1.0
         remaining = int(tokens)
-        reset_at = state.current_time + ((state.limit - tokens) / state.refill_rate)
+        reset_at = state.current_time + _seconds_until(state.limit, tokens, state.refill_rate)
 
         logger.debug(
             f"Rate limit OK for {state.user_id} on {state.endpoint}: "
@@ -287,8 +303,8 @@ class RedisRateLimiter:
     @staticmethod
     def _reject_request(state: _BucketState) -> tuple[bool, dict[str, Any]]:
         """Deny the request and report when the next token becomes available."""
-        if state.refill_rate > 0:
-            time_to_next_token = (1.0 - state.tokens) / state.refill_rate
+        time_to_next_token = _seconds_until(1.0, state.tokens, state.refill_rate)
+        if time_to_next_token is not None:
             reset_at = state.current_time + time_to_next_token
             retry_after = math.ceil(time_to_next_token)
         else:
@@ -325,19 +341,20 @@ class RedisRateLimiter:
                     "remaining": int(tokens),
                     "reset_at": int(current_time + window),
                     "retry_after": 0,
-                    "degraded": "in-memory fallback (Redis unavailable)",
+                    "degraded": _DEGRADED_NOTE,
                 }
 
             self._memory_buckets[key] = (tokens, current_time, window)
-            retry_after = math.ceil((1.0 - tokens) / refill_rate) if refill_rate > 0 else window
+            time_to_next_token = _seconds_until(1.0, tokens, refill_rate)
+            retry_after = window if time_to_next_token is None else math.ceil(time_to_next_token)
             return False, {
                 "remaining": 0,
                 "reset_at": int(current_time + retry_after),
                 "retry_after": retry_after,
-                "degraded": "in-memory fallback (Redis unavailable)",
+                "degraded": _DEGRADED_NOTE,
             }
     
-    def _prune_memory_buckets(self, current_time: float, max_entries: int = 10000) -> None:
+    def _prune_memory_buckets(self, current_time: float, max_entries: int = _MAX_MEMORY_BUCKETS) -> None:
         """Drop fallback buckets that have fully refilled (caller holds the lock).
 
         A bucket untouched for a whole window is full again, which is the same
@@ -365,8 +382,8 @@ class RedisRateLimiter:
         
         try:
             pipe = self.redis.pipeline()
-            pipe.delete(f"{key}:tokens")
-            pipe.delete(f"{key}:last_update")
+            for bucket_key in _bucket_keys(key):
+                pipe.delete(bucket_key)
             results = pipe.execute()
             
             deleted = sum(results)
@@ -399,50 +416,36 @@ class RedisRateLimiter:
         key = self._get_key(user_id, endpoint)
         current_time = self._now()
         
-        try:
-            pipe = self.redis.pipeline()
-            pipe.get(f"{key}:tokens")
-            pipe.get(f"{key}:last_update")
-            results = pipe.execute()
-            
-            tokens_str = results[0]
-            last_update_str = results[1]
-            
-            if tokens_str is None:
-                # No data - full bucket
-                return {
-                    "tokens": float(limit),
-                    "remaining": limit,
-                    "reset_at": int(current_time + window),
-                    "limit": limit,
-                    "window": window
-                }
-            
-            tokens = float(tokens_str)
-            last_update = float(last_update_str)
-            
-            current_tokens, refill_rate = self._refill_bucket(tokens, last_update, current_time, limit, window)
-            seconds_to_full = (limit - current_tokens) / refill_rate if refill_rate > 0 else 0
-
+        def status(tokens: float, remaining: int, reset_at: int, **extra: Any) -> dict[str, Any]:
             return {
-                "tokens": current_tokens,
-                "remaining": int(current_tokens),
-                "reset_at": int(current_time + seconds_to_full),
-                "limit": limit,
-                "window": window
-            }
-            
-        except redis.RedisError as e:
-            logger.error(f"Failed to get rate limit status: {e}")
-            return {
-                "tokens": 0,
-                "remaining": 0,
-                "reset_at": 0,
+                "tokens": tokens,
+                "remaining": remaining,
+                "reset_at": reset_at,
                 "limit": limit,
                 "window": window,
-                "error": str(e)
+                **extra,
             }
-    
+
+        try:
+            pipe = self.redis.pipeline()
+            for bucket_key in _bucket_keys(key):
+                pipe.get(bucket_key)
+            tokens_str, last_update_str = pipe.execute()
+
+            if tokens_str is None:
+                # No data - full bucket
+                return status(float(limit), limit, int(current_time + window))
+
+            current_tokens, refill_rate = self._refill_bucket(
+                float(tokens_str), float(last_update_str), current_time, limit, window
+            )
+            seconds_to_full = _seconds_until(limit, current_tokens, refill_rate) or 0
+            return status(current_tokens, int(current_tokens), int(current_time + seconds_to_full))
+
+        except redis.RedisError as e:
+            logger.error(f"Failed to get rate limit status: {e}")
+            return status(0, 0, 0, error=str(e))
+
     def cleanup_expired_keys(self, pattern: str = "ratelimit:*") -> int:
         """
         Cleanup expired rate limit keys (maintenance operation).

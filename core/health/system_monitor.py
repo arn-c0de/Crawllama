@@ -18,6 +18,9 @@ from datetime import datetime
 
 import psutil
 
+# Memory store categories reported per metrics snapshot.
+_MEMORY_STORE_CATEGORIES = ('emails', 'phones', 'ips', 'usernames', 'domains', 'notes')
+
 
 def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
     """MB/s between two psutil counter snapshots (0.0 if unavailable)."""
@@ -97,7 +100,7 @@ class SystemMonitor:
         """Start monitoring in background thread."""
         if self.is_running:
             return
-        
+
         self.is_running = True
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
@@ -110,7 +113,7 @@ class SystemMonitor:
 
     def get_latest_metrics(self) -> SystemMetrics | None:
         """Get the most recent metrics snapshot.
-        
+
         Returns:
             SystemMetrics object or None if not yet collected
         """
@@ -126,7 +129,7 @@ class SystemMonitor:
                     self.latest_metrics = metrics
             except Exception as e:
                 print(f"[SystemMonitor] Error collecting metrics: {e}")
-            
+
             time.sleep(self.update_interval)
 
     def _collect_metrics(self) -> SystemMetrics:
@@ -164,7 +167,7 @@ class SystemMonitor:
 
         # GPU metrics
         gpu_metrics = self._get_gpu_metrics()
-        
+
         # Memory Store metrics
         memory_store_metrics = self._get_memory_store_metrics()
 
@@ -214,7 +217,7 @@ class SystemMonitor:
                 timeout=5
             )
             return result.returncode == 0
-        except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
+        except Exception:
             return False
 
     def _get_gpu_metrics(self) -> dict:
@@ -276,18 +279,18 @@ class SystemMonitor:
                 'names': names
             }
 
-        except (FileNotFoundError, subprocess.TimeoutExpired, ValueError, Exception):
+        except Exception:
             return default_metrics
-    
+
     def _get_memory_store_metrics(self) -> dict:
         """Collect Memory Store metrics.
-        
+
         Returns:
             Dictionary with memory store metrics
         """
         try:
             from core.memory_store import get_memory_store
-            
+
             memory = get_memory_store()
 
             # IMPORTANT: Reload from disk because Agent and Dashboard are
@@ -305,52 +308,38 @@ class SystemMonitor:
                 self._memory_store_mtime = mtime
 
             summary = memory.get_summary()
-            
+
             return {
                 'entries': summary['total_entries'],
                 'size_kb': size_kb,
-                'emails': summary['emails'],
-                'phones': summary['phones'],
-                'ips': summary['ips'],
-                'usernames': summary['usernames'],
-                'domains': summary['domains'],
-                'notes': summary['notes']
+                **{category: summary[category] for category in _MEMORY_STORE_CATEGORIES},
             }
         except Exception:
             # If memory store not available, return zeros
-            return {
-                'entries': 0,
-                'size_kb': 0.0,
-                'emails': 0,
-                'phones': 0,
-                'ips': 0,
-                'usernames': 0,
-                'domains': 0,
-                'notes': 0
-            }
+            return {'entries': 0, 'size_kb': 0.0, **dict.fromkeys(_MEMORY_STORE_CATEGORIES, 0)}
 
     @staticmethod
     def get_cpu_count() -> tuple[int, int]:
         """Get CPU counts.
-        
+
         Returns:
             Tuple of (physical_cores, logical_cores)
         """
-        return (psutil.cpu_count(logical=False) or 0, 
+        return (psutil.cpu_count(logical=False) or 0,
                 psutil.cpu_count(logical=True) or 0)
 
     @staticmethod
     def get_system_info() -> dict[str, str]:
         """Get static system information.
-        
+
         Returns:
             Dictionary with system info
         """
         import platform
-        
+
         phys_cores, log_cores = SystemMonitor.get_cpu_count()
         mem = psutil.virtual_memory()
-        
+
         return {
             'platform': platform.system(),
             'platform_release': platform.release(),

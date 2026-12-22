@@ -1,5 +1,7 @@
 """OSINT processing flow for SearchAgent."""
 import logging
+from dataclasses import dataclass
+from typing import Any
 
 from core import telemetry
 from core.agent.memory_forget import process_forget_command
@@ -12,6 +14,32 @@ from core.robustness import safe_execute
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
+
+
+@dataclass(frozen=True)
+class OSINTComponents:
+    """OSINT collaborators for one query; optional ones are None if their init failed."""
+
+    parser: Any
+    compliance: Any
+    email: Any = None
+    phone: Any = None
+    domain: Any = None
+    ip: Any = None
+    username: Any = None
+    enhancer: Any = None
+
+
+# (parsed-query field / OSINTComponents attribute, telemetry span, handler),
+# in report order.
+_ENTITY_HANDLERS = (
+    ("email", "osint.email", "_process_email_intelligence"),
+    ("phone", "osint.phone", "_process_phone_intelligence"),
+    ("domain", "osint.domain", "_process_domain_intelligence"),
+    ("ip", "osint.ip", "_process_ip_intelligence"),
+    ("username", "osint.username", "_process_username_intelligence"),
+)
+_ADVANCED_SEARCH_FIELDS = ("site", "inurl", "intext", "intitle", "filetype")
 
 
 class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTMixin):
@@ -29,66 +57,48 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         if isinstance(components, str):
             return components
 
-        parser, email_intel, phone_intel, domain_intel, ip_intel, social_intel, enhancer, compliance = components
         logger.info("OSINT query detected")
 
-        parsed = self._parse_osint_query(parser, query)
+        parsed = self._parse_osint_query(components.parser, query)
         if isinstance(parsed, str):
             return parsed
 
         # Checked per lookup type: always "general_osint" meant the email and
         # phone limits never applied (and their usage stayed at 0). All types
         # in one call, so a refused type does not use up the others' quota.
-        compliance_result = self._check_osint_compliance(compliance, query, self._osint_query_types(parsed))
+        compliance_result = self._check_osint_compliance(
+            components.compliance, query, self._osint_query_types(parsed)
+        )
         if compliance_result:
             return compliance_result
 
         logger.info("Parsed OSINT query")
         response_parts = []
 
-        if parsed.email and email_intel:
-            with telemetry.tool_span("osint.email", query):
-                email_parts = self._process_email_intelligence(parsed.email, email_intel)
-            response_parts.extend(email_parts)
-
-        if parsed.phone and phone_intel:
-            with telemetry.tool_span("osint.phone", query):
-                phone_parts = self._process_phone_intelligence(parsed.phone, phone_intel)
-            response_parts.extend(phone_parts)
-
-        if parsed.domain and domain_intel:
-            with telemetry.tool_span("osint.domain", query):
-                domain_parts = self._process_domain_intelligence(parsed.domain, domain_intel)
-            response_parts.extend(domain_parts)
-
-        if parsed.ip and ip_intel:
-            with telemetry.tool_span("osint.ip", query):
-                ip_parts = self._process_ip_intelligence(parsed.ip, ip_intel)
-            response_parts.extend(ip_parts)
-
-        if parsed.username and social_intel:
-            with telemetry.tool_span("osint.username", query):
-                username_parts = self._process_username_intelligence(parsed.username, social_intel)
-            response_parts.extend(username_parts)
+        for field, span_name, handler_name in _ENTITY_HANDLERS:
+            value = getattr(parsed, field)
+            intel = getattr(components, field)
+            if value and intel:
+                with telemetry.tool_span(span_name, query):
+                    parts = getattr(self, handler_name)(value, intel)
+                response_parts.extend(parts)
 
         if parsed.forget_type:
-            forget_parts = self._process_forget_command(parsed.forget_type, parsed.forget_value)
-            response_parts.extend(forget_parts)
+            response_parts.extend(self._process_forget_command(parsed.forget_type, parsed.forget_value))
 
-        if parsed.site or parsed.inurl or parsed.intext or parsed.intitle or parsed.filetype:
+        if any(getattr(parsed, field) for field in _ADVANCED_SEARCH_FIELDS):
             with telemetry.tool_span("osint.advanced_search", query):
-                search_parts = self._process_advanced_search(parser, parsed, query)
+                search_parts = self._process_advanced_search(components.parser, parsed, query)
             response_parts.extend(search_parts)
 
-        if not (parsed.email or parsed.phone or parsed.domain or parsed.ip or parsed.username) and enhancer:
-            ai_parts = self._generate_ai_suggestions(enhancer, query)
-            response_parts.extend(ai_parts)
+        has_entity = any(getattr(parsed, field) for field, *_ in _ENTITY_HANDLERS)
+        if not has_entity and components.enhancer:
+            response_parts.extend(self._generate_ai_suggestions(components.enhancer, query))
 
         if not response_parts:
             response_parts.append("No OSINT operators detected or processed.")
 
-        stats_parts = self._append_usage_stats(compliance)
-        response_parts.extend(stats_parts)
+        response_parts.extend(self._append_usage_stats(components.compliance))
 
         return "\n".join(response_parts)
 
@@ -147,7 +157,8 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         stats_parts = self._append_usage_stats(compliance)
         return report + "\n" + "\n".join(stats_parts)
 
-    def _initialize_osint_components(self):
+    def _initialize_osint_components(self) -> "OSINTComponents | str":
+        """Build the OSINT collaborators, or return the error message to show."""
         try:
             from core.osint import (
                 DomainIntelligence,
@@ -167,18 +178,30 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         if not success or not parser:
             return "⚠️ OSINT Parser could not be initialized."
 
-        success, email_intel = safe_execute(EmailIntelligence, default=None, log_error=True)
-        success, phone_intel = safe_execute(PhoneIntelligence, default=None, log_error=True)
-        success, domain_intel = safe_execute(DomainIntelligence, default=None, log_error=True)
-        success, ip_intel = safe_execute(IPIntelligence, default=None, log_error=True)
-        success, social_intel = safe_execute(SocialIntelligence, default=None, log_error=True)
-        success, enhancer = safe_execute(QueryEnhancer, self.agent.llm, default=None, log_error=False)
-        success, compliance = safe_execute(OSINTCompliance, config=self.agent.config, default=None, log_error=True)
+        def optional(factory, *args, log_error: bool = True, **kwargs):
+            return safe_execute(factory, *args, default=None, log_error=log_error, **kwargs)[1]
+
+        email_intel = optional(EmailIntelligence)
+        phone_intel = optional(PhoneIntelligence)
+        domain_intel = optional(DomainIntelligence)
+        ip_intel = optional(IPIntelligence)
+        social_intel = optional(SocialIntelligence)
+        enhancer = optional(QueryEnhancer, self.agent.llm, log_error=False)
+        compliance = optional(OSINTCompliance, config=self.agent.config)
 
         if not compliance:
             return "⚠️ OSINT compliance could not be initialized."
 
-        return (parser, email_intel, phone_intel, domain_intel, ip_intel, social_intel, enhancer, compliance)
+        return OSINTComponents(
+            parser=parser,
+            compliance=compliance,
+            email=email_intel,
+            phone=phone_intel,
+            domain=domain_intel,
+            ip=ip_intel,
+            username=social_intel,
+            enhancer=enhancer,
+        )
 
     @staticmethod
     def _osint_query_types(parsed) -> list[str]:
@@ -270,7 +293,7 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         stats = compliance.get_usage_stats("default")
         remaining = stats['remaining_limits']
         limits = getattr(compliance, "rate_limits", {})
-        parts = [
+        return [
             "\n\n═══ Usage Stats ═══",
             f"Queries this hour: {stats['total_requests_last_hour']}",
             "Remaining limits:",
@@ -279,4 +302,3 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             f"  • Phone: {remaining['phone_search']}/{limits.get('phone_search', 50)}",
             f"  • General: {remaining['general_osint']}/{limits.get('general_osint', 100)}"
         ]
-        return parts

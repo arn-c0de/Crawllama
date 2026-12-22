@@ -34,8 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
 - `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
+- **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
+  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
+  - `utils.safe_fetch.ResponseTooLargeError` (a `ValueError`) replaces matching on the error text for oversized responses.
+  - `OllamaClient` now honors `max_retries`, `retry_min_wait` and `retry_max_wait` (they were ignored; the effective defaults of 3 attempts and 2-10 s stay the same, so the `retry_min_wait` default is now 2).
+  - `UnifiedLoader.get_tool` raises `ValueError` for a tool config with neither `class` nor `func` instead of returning `None`.
+  - `AsyncFetcher` error results now always include `headers` (empty dict).
+  - `/settings` shows the same provider descriptions as the startup setup.
+  - `scripts/cleanup_memory.py` and `scripts/debug_ddgs.py` no longer run on import.
 
 ### Fixed
+- `--clear-cache` crashed with a `TypeError` before clearing anything; it now clears the configured cache directory.
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.
 
 ### Planned

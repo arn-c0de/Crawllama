@@ -11,6 +11,7 @@ standings with ``incomplete=True``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -137,6 +138,4 @@ def to_markdown(report: TournamentReport) -> str:
 
 
 def to_json(report: TournamentReport, *, indent: int = 2) -> str:
-    import json
-
     return json.dumps(report.model_dump(), indent=indent)

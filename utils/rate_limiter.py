@@ -12,6 +12,9 @@ from utils.validators import sanitize_exception_message
 
 logger = Logger.get(__name__)
 
+# robots.txt files beyond this size are not downloaded
+ROBOTS_MAX_SIZE_MB = 0.5
+
 
 class RateLimiter:
     """Rate limiter with per-domain tracking."""
@@ -175,7 +178,7 @@ class RobotsChecker:
         from utils.safe_fetch import SafeFetcher
 
         fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False, user_agent=self.user_agent)
-        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True)
+        return fetcher.get(url, max_size_mb=ROBOTS_MAX_SIZE_MB, allow_client_errors=True)
 
     def can_fetch(self, url: str) -> bool:
         """

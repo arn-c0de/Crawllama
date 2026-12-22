@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from arena.schema import RunManifest, RunResult
 from arena.scoring.judge import JUDGE_PROMPT_VERSION, Judge
-from arena.statistics import ci_excludes_zero, paired_bootstrap_ci
+from arena.statistics import ci_excludes_zero, mean, paired_bootstrap_ci
 
 Verdict = Literal["after_better", "before_better", "tie", "unsure", "failed"]
 
@@ -96,8 +96,7 @@ class JudgeReport(_Strict):
     judge_stats: dict[str, float] = Field(default_factory=dict)
 
 
-def _mean(xs: list[float]) -> float | None:
-    return sum(xs) / len(xs) if xs else None
+_mean = mean
 
 
 def _key(r: RunResult) -> tuple[str, int]:

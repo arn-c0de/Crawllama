@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from core import telemetry
-from core.model_registry import get_model_context_window
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, get_model_context_window
 from core.prompt_budget import fit_messages_to_budget
 from utils.tor_mode import sdk_http_client
 
@@ -301,8 +301,8 @@ def create_llm_client_from_config(
 
     if provider == "ollama":
         kwargs: dict[str, Any] = {
-            "base_url": llm_config.get("base_url", "http://127.0.0.1:11434"),
-            "model": model or llm_config.get("model", "qwen3:8b"),
+            "base_url": llm_config.get("base_url", DEFAULT_OLLAMA_BASE_URL),
+            "model": model or llm_config.get("model", DEFAULT_OLLAMA_MODEL),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "timeout": llm_config.get("timeout", 120),

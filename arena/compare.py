@@ -22,6 +22,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from arena.schema import RunManifest, RunResult
+from arena.statistics import mean
 
 _DIMENSIONS = ("code", "model", "scenarios", "scorer", "evidence")
 
@@ -76,9 +77,7 @@ def _scenario_passed(results: list[RunResult]) -> bool:
 
 
 def _mean_latency(results: list[RunResult]) -> float | None:
-    if not results:
-        return None
-    return sum(r.metrics.latency_ms for r in results) / len(results)
+    return mean(r.metrics.latency_ms for r in results)
 
 
 def _group(results: list[RunResult]) -> dict[str, list[RunResult]]:

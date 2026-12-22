@@ -8,10 +8,19 @@ Uses LLM to:
 """
 
 import logging
+import re
 
 from core.llm_client import OllamaClient
+from core.osint._common import EMAIL_SYNTAX_RE
 
 logger = logging.getLogger("crawllama")
+
+_PHONE_QUERY_RE = re.compile(r'^\+?\d[\d\s\-\(\)]{7,}$')
+_DOMAIN_QUERY_RE = re.compile(r'^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+
+_SUGGESTABLE_OPERATORS = frozenset({'site', 'inurl', 'intext', 'intitle', 'filetype'})
+_ENTITY_TYPES = frozenset({'person', 'company', 'email', 'phone', 'domain', 'topic'})
+_MAX_SUGGESTED_SOURCES = 5
 
 
 class QueryEnhancer:
@@ -142,12 +151,10 @@ Now for: "{query}"
             for line in response.split('\n'):
                 line = line.strip()
                 if ':' in line and not line.startswith('#'):
-                    parts = line.split(':', 1)
-                    if len(parts) == 2:
-                        operator = parts[0].strip()
-                        value = parts[1].strip().strip('"')
-                        if operator in ['site', 'inurl', 'intext', 'intitle', 'filetype']:
-                            suggestions[operator] = value
+                    operator, value = line.split(':', 1)
+                    operator = operator.strip()
+                    if operator in _SUGGESTABLE_OPERATORS:
+                        suggestions[operator] = value.strip().strip('"')
 
             logger.info(f"Suggested {len(suggestions)} operators")
             return suggestions
@@ -244,18 +251,15 @@ Respond with ONE expanded search query (max 15 words):"""
             'email'
         """
         # Simple pattern matching first
-        import re
+        stripped = query.strip()
 
-        # Email pattern
-        if re.match(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', query.strip()):
+        if EMAIL_SYNTAX_RE.match(stripped):
             return 'email'
 
-        # Phone pattern
-        if re.match(r'^\+?\d[\d\s\-\(\)]{7,}$', query.strip()):
+        if _PHONE_QUERY_RE.match(stripped):
             return 'phone'
 
-        # Domain pattern
-        if re.match(r'^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', query.strip()) and ' ' not in query:
+        if _DOMAIN_QUERY_RE.match(stripped) and ' ' not in query:
             return 'domain'
 
         # Use LLM for more complex detection
@@ -279,14 +283,11 @@ Respond ONLY with the type (one word):"""
                 system_prompt="You classify OSINT search queries. Respond only with the type."
             ).strip().lower()
 
-            # Validate
-            valid_types = ['person', 'company', 'email', 'phone', 'domain', 'topic']
-            if entity_type in valid_types:
+            if entity_type in _ENTITY_TYPES:
                 logger.info(f"Identified entity type: {entity_type}")
                 return entity_type
-            else:
-                logger.warning(f"Invalid entity type: {entity_type}, defaulting to 'topic'")
-                return 'topic'
+            logger.warning(f"Invalid entity type: {entity_type}, defaulting to 'topic'")
+            return 'topic'
 
         except Exception as e:
             logger.error(f"Failed to identify entity type: {e}")
@@ -348,7 +349,7 @@ Now for the investigation:
                 if line and '.' in line and ' ' not in line:
                     sources.append(line)
 
-            sources = sources[:5]  # Limit to 5
+            sources = sources[:_MAX_SUGGESTED_SOURCES]
             logger.info(f"Suggested {len(sources)} sources")
 
             return sources

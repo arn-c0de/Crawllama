@@ -9,15 +9,20 @@ Version: 1.0.0
 """
 
 import logging
-import re
 import time
 from typing import Any
 
 from core import telemetry
-from core.adaptive_hops import AdaptiveHopManager, ComplexityLevel
+from core.adaptive_hops import AdaptiveConfig, AdaptiveHopManager, ComplexityLevel, _contains_any_word
 from core.agent.privacy_guard import is_private_person_lookup
 
 logger = logging.getLogger(__name__)
+
+# Wording that marks a SearchAgent answer as failed (checked at its start only)
+# or as uncertain (checked anywhere).
+_ERROR_INDICATORS = ["error", "failed", "not found", "unavailable", "sorry"]
+_UNCERTAINTY_INDICATORS = ["might", "maybe", "possibly", "unclear", "unsure"]
+_ERROR_SCAN_CHARS = 120
 
 
 class AdaptiveQueryProcessor:
@@ -301,24 +306,20 @@ class AdaptiveQueryProcessor:
         # Check for error indicators
         # Error indicators only at the start: an answer that merely mentions
         # "error" (e.g. explaining an HTTP error) is not a failed answer.
-        answer_start = answer.lower()[:120]
-        error_indicators = ("error", "failed", "not found", "unavailable", "sorry")
-        if any(re.search(rf"\b{re.escape(ind)}\b", answer_start) for ind in error_indicators):
+        if _contains_any_word(answer.lower()[:_ERROR_SCAN_CHARS], _ERROR_INDICATORS):
             return 0.4
 
         # Check for uncertainty indicators
-        uncertainty_indicators = ("might", "maybe", "possibly", "unclear", "unsure")
-        if any(re.search(rf"\b{ind}\b", answer.lower()) for ind in uncertainty_indicators):
+        if _contains_any_word(answer, _UNCERTAINTY_INDICATORS):
             return 0.6
 
         # Default to reasonable confidence for normal answers
         answer_length = len(answer)
         if answer_length < 50:
             return 0.6
-        elif answer_length < 200:
+        if answer_length < 200:
             return 0.75
-        else:
-            return 0.85
+        return 0.85
 
     def get_stats(self) -> dict[str, Any]:
         """
@@ -327,15 +328,13 @@ class AdaptiveQueryProcessor:
         Returns:
             Statistics dictionary
         """
-        stats = {
+        return {
             "adaptive_manager": self.adaptive_manager.get_stats(),
             "agents": {
                 "search_agent": "available" if self.agent else "unavailable",
                 "multihop_agent": "available" if self.multihop_agent else "unavailable"
             }
         }
-
-        return stats
 
 
 def initialize_adaptive_system(
@@ -358,8 +357,6 @@ def initialize_adaptive_system(
     Returns:
         Tuple of (adaptive_manager, query_processor)
     """
-    from core.adaptive_hops import AdaptiveConfig
-
     # Create adaptive configuration
     config = AdaptiveConfig(
         enable_resource_monitoring=system_monitor is not None,

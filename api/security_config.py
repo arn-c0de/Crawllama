@@ -121,6 +121,11 @@ def hash_api_key_for_logging(key: str) -> str:
     return hmac_sha256_hex(key, key=RATE_LIMIT_SECRET)  # deterministic, keyed ID
 
 
+# The keyed hash doubles as the stable identity of a key (principal id, CSRF
+# binding, bootstrap role); this name says so at those call sites.
+derive_key_identity = hash_api_key_for_logging
+
+
 def _short_id(value: str) -> str:
     """Truncate an identifier/hash to a short, log-safe display form."""
     return f"{value[:16]}..."

@@ -12,6 +12,20 @@ from utils.validators import sanitize_for_logging
 logger = logging.getLogger("crawllama")
 
 
+def _valid_line(result: dict) -> str:
+    return f"**Valid:** {'✓' if result.get('valid') else '✗'} {result.get('valid', False)}"
+
+
+def _location_line(geo: dict) -> str:
+    return f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
+
+
+def _format_or_fallback(formatter, result: dict, fallback) -> list:
+    """Lines from ``formatter(result)``; ``fallback(result)`` if it fails or is empty."""
+    success, formatted = safe_execute(formatter, result, default="", log_error=True)
+    return [formatted] if success and formatted else fallback(result)
+
+
 class EntityOSINTMixin:
     def _process_domain_intelligence(self, domain: str, domain_intel) -> list:
         logger.info(f"Processing domain intelligence: {domain}")
@@ -28,28 +42,11 @@ class EntityOSINTMixin:
 
         response_parts = ["\n═══ Domain Intelligence ═══\n"]
 
-        success, formatted = safe_execute(
+        response_parts.extend(_format_or_fallback(
             domain_intel.format_results,
             domain_result,
-            default="",
-            log_error=True
-        )
-
-        if success and formatted:
-            response_parts.append(formatted)
-        else:
-            response_parts.append(f"**Domain:** {domain_result.get('domain', domain)}")
-            response_parts.append(f"**Valid:** {'✓' if domain_result.get('valid') else '✗'} {domain_result.get('valid', False)}")
-
-            if domain_result.get('valid'):
-                if domain_result.get('ips'):
-                    response_parts.append(f"**IPs:** {', '.join(domain_result['ips'][:3])}")
-                if domain_result.get('geolocation', {}).get('country'):
-                    geo = domain_result['geolocation']
-                    response_parts.append(
-                        f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
-                    )
-                response_parts.append(f"**Confidence:** {domain_result.get('confidence', 0):.2f}")
+            lambda result: self._domain_fallback_lines(result, domain),
+        ))
 
         if domain_result.get('valid'):
             try:
@@ -57,8 +54,7 @@ class EntityOSINTMixin:
                 clean_domain = domain_result.get('domain', domain)
                 if '://' in clean_domain:
                     clean_domain = clean_domain.split('://')[1]
-                if '/' in clean_domain:
-                    clean_domain = clean_domain.split('/')[0]
+                clean_domain = clean_domain.split('/')[0]
 
                 metadata = {
                     'source': 'osint_scan',
@@ -79,6 +75,33 @@ class EntityOSINTMixin:
 
         return response_parts
 
+    @staticmethod
+    def _domain_fallback_lines(domain_result: dict, domain: str) -> list:
+        """Minimal domain report for when the module's own formatter fails."""
+        lines = [f"**Domain:** {domain_result.get('domain', domain)}", _valid_line(domain_result)]
+        if domain_result.get('valid'):
+            if domain_result.get('ips'):
+                lines.append(f"**IPs:** {', '.join(domain_result['ips'][:3])}")
+            geo = domain_result.get('geolocation', {})
+            if geo.get('country'):
+                lines.append(_location_line(geo))
+            lines.append(f"**Confidence:** {domain_result.get('confidence', 0):.2f}")
+        return lines
+
+    @staticmethod
+    def _ip_fallback_lines(ip_result: dict, ip: str) -> list:
+        """Minimal IP report for when the module's own formatter fails."""
+        lines = [f"**IP:** {ip_result.get('ip', ip)}", _valid_line(ip_result)]
+        if ip_result.get('valid'):
+            lines.append(f"**Type:** {ip_result.get('type', 'Unknown')}")
+            geo = ip_result.get('geolocation', {})
+            if geo.get('country'):
+                lines.append(_location_line(geo))
+            if geo.get('isp'):
+                lines.append(f"**ISP:** {geo['isp']}")
+            lines.append(f"**Confidence:** {ip_result.get('confidence_score', 0):.2f}")
+        return lines
+
     def _process_ip_intelligence(self, ip: str, ip_intel) -> list:
         logger.info(f"Processing IP intelligence: {ip}")
 
@@ -90,29 +113,11 @@ class EntityOSINTMixin:
 
         response_parts = ["\n═══ IP Intelligence ═══\n"]
 
-        success, formatted = safe_execute(
+        response_parts.extend(_format_or_fallback(
             ip_intel.format_results,
             ip_result,
-            default="",
-            log_error=True
-        )
-
-        if success and formatted:
-            response_parts.append(formatted)
-        else:
-            response_parts.append(f"**IP:** {ip_result.get('ip', ip)}")
-            response_parts.append(f"**Valid:** {'✓' if ip_result.get('valid') else '✗'} {ip_result.get('valid', False)}")
-
-            if ip_result.get('valid'):
-                response_parts.append(f"**Type:** {ip_result.get('type', 'Unknown')}")
-                if ip_result.get('geolocation', {}).get('country'):
-                    geo = ip_result['geolocation']
-                    response_parts.append(
-                        f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
-                    )
-                if ip_result.get('geolocation', {}).get('isp'):
-                    response_parts.append(f"**ISP:** {ip_result['geolocation']['isp']}")
-                response_parts.append(f"**Confidence:** {ip_result.get('confidence_score', 0):.2f}")
+            lambda result: self._ip_fallback_lines(result, ip),
+        ))
 
         if ip_result.get('valid'):
             try:

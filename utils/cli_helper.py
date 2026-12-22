@@ -15,6 +15,20 @@ from utils.singleton import lazy_singleton
 logger = logging.getLogger("crawllama")
 console = Console()
 
+# Search results shown by visualize_search_results, and their preview length
+_MAX_VISUALIZED_RESULTS = 10
+_PREVIEW_CHARS = 80
+
+
+def _kv_table(rows, **table_options) -> Table:
+    """Two-column metric/value table from ``(key, value)`` pairs."""
+    table = Table(box=box.SIMPLE, **table_options)
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+    for key, value in rows:
+        table.add_row(str(key), str(value))
+    return table
+
 
 class CLIHelper:
     """Enhanced CLI helper with rich formatting."""
@@ -147,14 +161,7 @@ class CLIHelper:
         Args:
             stats: Statistics dictionary
         """
-        table = Table(title="Statistics", box=box.SIMPLE)
-        table.add_column("Metric", style="cyan")
-        table.add_column("Value", style="green")
-
-        for key, value in stats.items():
-            table.add_row(str(key), str(value))
-
-        self.console.print(table)
+        self.console.print(_kv_table(stats.items(), title="Statistics"))
 
     def progress_spinner(self, description: str = "Processing..."):
         """
@@ -176,8 +183,6 @@ class CLIHelper:
 
 def print_help_extended():
     """Print extended help information."""
-    console = Console()
-
     console.print("\n[bold cyan]CrawlLama - AI-Powered Web Research Agent[/bold cyan]\n")
 
     # Basic usage
@@ -225,8 +230,6 @@ def print_help_extended():
 
 def print_memory_help():
     """Print memory store help information."""
-    console = Console()
-
     help_md = """
 # Persistent Memory Store Commands
 
@@ -292,8 +295,6 @@ The agent will automatically extract and store relevant data from OSINT results.
 
 def print_examples():
     """Print usage examples."""
-    console = Console()
-
     examples_md = """
 # CrawlLama Usage Examples
 
@@ -378,8 +379,6 @@ def visualize_reasoning_path(reasoning_path: list[str]):
     Args:
         reasoning_path: List of reasoning steps
     """
-    console = Console()
-
     tree = Tree("[bold cyan]Reasoning Path[/bold cyan]")
 
     for i, step in enumerate(reasoning_path, 1):
@@ -395,18 +394,16 @@ def visualize_search_results(results: list[dict[str, Any]]):
     Args:
         results: List of search result dictionaries
     """
-    console = Console()
-
     table = Table(title="Search Results", box=box.ROUNDED)
     table.add_column("#", style="cyan", width=4)
     table.add_column("Source", style="yellow")
     table.add_column("Relevance", style="green", width=10)
     table.add_column("Preview", style="white")
 
-    for i, result in enumerate(results[:10], 1):
+    for i, result in enumerate(results[:_MAX_VISUALIZED_RESULTS], 1):
         source = result.get("metadata", {}).get("source", "Unknown")
         relevance = f"{result.get('relevance', 0):.2%}"
-        preview = result.get("text", "")[:80] + "..."
+        preview = result.get("text", "")[:_PREVIEW_CHARS] + "..."
 
         table.add_row(str(i), source, relevance, preview)
 
@@ -420,18 +417,10 @@ def show_system_info(stats: dict[str, Any]):
     Args:
         stats: System statistics
     """
-    console = Console()
-
     # Agent stats
     agent_stats = stats.get("agent_stats", {})
     if agent_stats:
-        agent_table = Table(box=box.SIMPLE, show_header=False)
-        agent_table.add_column("Metric", style="cyan")
-        agent_table.add_column("Value", style="green")
-
-        for key, value in agent_stats.items():
-            agent_table.add_row(str(key), str(value))
-
+        agent_table = _kv_table(agent_stats.items(), show_header=False)
         console.print(Panel(agent_table, title="Agent Statistics", border_style="blue"))
 
     # Resource stats
@@ -439,13 +428,14 @@ def show_system_info(stats: dict[str, Any]):
     if resource_stats:
         memory = resource_stats.get("memory", {})
         if memory:
-            mem_table = Table(box=box.SIMPLE, show_header=False)
-            mem_table.add_column("Metric", style="cyan")
-            mem_table.add_column("Value", style="green")
-
-            mem_table.add_row("Current Memory", f"{memory.get('current_rss_mb', 0):.1f} MB")
-            mem_table.add_row("Peak Memory", f"{memory.get('peak_rss_mb', 0):.1f} MB")
-            mem_table.add_row("Usage", f"{memory.get('current_percent', 0):.1f}%")
+            mem_table = _kv_table(
+                [
+                    ("Current Memory", f"{memory.get('current_rss_mb', 0):.1f} MB"),
+                    ("Peak Memory", f"{memory.get('peak_rss_mb', 0):.1f} MB"),
+                    ("Usage", f"{memory.get('current_percent', 0):.1f}%"),
+                ],
+                show_header=False,
+            )
 
             console.print(Panel(mem_table, title="Memory Usage", border_style="yellow"))
 

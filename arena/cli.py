@@ -29,7 +29,8 @@ from arena.drivers import known_drivers
 from arena.loader import ScenarioError, validate_all
 from arena.runner import ArenaRunner
 from arena.schema import Profile
-from arena.store import ArenaStore
+from arena.statistics import mean
+from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, _secure_mkdir, _write_secure
 
 # Built-in profiles usable by id without a file.
 _BUILTIN_PROFILES: dict[str, Profile] = {
@@ -49,6 +50,13 @@ def _resolve_profile(spec: str) -> Profile:
 def _store(args: argparse.Namespace) -> ArenaStore:
     """The run store under ``--root``, or the default location."""
     return ArenaStore(args.root) if args.root else ArenaStore()
+
+
+def _parse_areas(spec: str | None) -> set[str] | None:
+    """Comma-separated ``--area`` value as a set; None when nothing is selected."""
+    if not spec:
+        return None
+    return {a.strip() for a in spec.split(",") if a.strip()} or None
 
 
 def _log_stderr(message: str) -> None:
@@ -183,7 +191,7 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
     from arena.compare import ComparabilityError
     from arena.coordinator import CoordinatorError, compare_shas
 
-    root = args.root or "data/arena"
+    root = args.root or str(DEFAULT_ARENA_ROOT)
     try:
         report = compare_shas(
             args.before,
@@ -234,7 +242,7 @@ def _eval_options(args: argparse.Namespace, **overrides: Any):
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.eval import CLOUD_JUDGES, build_judge, volatile_scenarios
+    from arena.eval import CLOUD_JUDGES, _answers, build_judge, volatile_scenarios
     from arena.judging import judge_runs, to_json, to_markdown
     from arena.scoring.backends import JudgeBackendError
 
@@ -260,8 +268,6 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         print("no comparable scenarios (judge needs runs of a live suite, e.g. 'answers')", file=sys.stderr)
         return 2
 
-    from arena.store import _secure_mkdir, _write_secure
-
     out_dir = store.root / "judgements"
     _secure_mkdir(out_dir)
     out_path = out_dir / f"{args.before}__{args.after}.json"
@@ -269,9 +275,7 @@ def _cmd_judge(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(to_json(report))
     else:
-        print(to_markdown(report,
-                          {(r.scenario_id, r.repeat_index): r.raw_output for r in before_results},
-                          {(r.scenario_id, r.repeat_index): r.raw_output for r in after_results}))
+        print(to_markdown(report, _answers(before_results), _answers(after_results)))
     print(f"stored: {out_path}", file=sys.stderr)
     return 1 if (args.gate and report.regression) else 0
 
@@ -290,7 +294,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             return 2
         profile = store.read_manifest(args.run).profile
     opts = _eval_options(
-        args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
+        args, suite=args.suite, areas=_parse_areas(args.area),
         repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
     )
     log = _log_stderr
@@ -373,7 +377,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
 
     store = _store(args)
     log = _log_stderr
-    opts = _eval_options(args, suite=args.suite, areas={a.strip() for a in args.area.split(",") if a.strip()} or None if args.area else None,
+    opts = _eval_options(args, suite=args.suite, areas=_parse_areas(args.area),
                          repeats=args.repeats, seed=args.seed)
     rows = []
     for spec in [s.strip() for s in args.profiles.split(",") if s.strip()]:
@@ -388,7 +392,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
         except (JudgeBackendError, ScenarioError) as exc:
             print(f"ERROR ({spec}): {exc}", file=sys.stderr)
             return 2
-        lat = sum(r.metrics.latency_ms for r in results) / max(1, len(results)) / 1000
+        lat = (mean(r.metrics.latency_ms for r in results) or 0.0) / 1000
         gates = sum(r.score.passed for r in results)
         rows.append((profile.id, manifest.run_id, rep, lat, gates, len(results)))
         log(f"{profile.id}: score {rep.mean_score_after}")
@@ -438,10 +442,9 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
 
 
 def _cmd_history(args: argparse.Namespace) -> int:
-    from arena.drift import classify_drift  # noqa: F401 (available for extension)
     from arena.history import HistoryStore
 
-    root = args.root or "data/arena"
+    root = args.root or str(DEFAULT_ARENA_ROOT)
     hist = HistoryStore(root)
     timeline = hist.timeline(args.target)
     if not timeline:

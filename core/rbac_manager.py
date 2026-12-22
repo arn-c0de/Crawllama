@@ -12,16 +12,18 @@ Security Features:
 
 Example Usage:
     rbac_manager = RBACManager(redis_url="redis://localhost:6379/0")
-    
+
     # Assign role to API key
     rbac_manager.assign_role(api_key_hash="abc123...", role="user")
-    
+
     # Check permission
     has_permission = rbac_manager.check_permission(
         api_key_hash="abc123...",
         required_role="user"
     )
 """
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum
 from typing import Any
 
@@ -38,14 +40,14 @@ class Role(str, Enum):
     ADMIN = "admin"          # Full access: all operations
     USER = "user"            # Standard access: queries, memory, session
     READ_ONLY = "read_only"  # Read-only access: queries only
-    
+
     @classmethod
     def from_string(cls, role_str: str) -> "Role | None":
         """Convert string to Role enum.
-        
+
         Args:
             role_str: Role name as string
-            
+
         Returns:
             Role enum or None if invalid
         """
@@ -53,15 +55,25 @@ class Role(str, Enum):
             return cls(role_str.lower())
         except ValueError:
             return None
-    
+
     def __ge__(self, other: 'Role') -> bool:
         """Compare role levels (admin > user > read_only)."""
-        hierarchy = {
-            Role.READ_ONLY: 1,
-            Role.USER: 2,
-            Role.ADMIN: 3
-        }
-        return hierarchy.get(self, 0) >= hierarchy.get(other, 0)
+        return _ROLE_LEVELS.get(self, 0) >= _ROLE_LEVELS.get(other, 0)
+
+
+_ROLE_LEVELS = {Role.READ_ONLY: 1, Role.USER: 2, Role.ADMIN: 3}
+
+# HTTP methods that change state and therefore need at least the USER role.
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+@contextmanager
+def _role_store_errors() -> Iterator[None]:
+    """Report any failure of the Redis role store as SecurityStoreUnavailable."""
+    try:
+        yield
+    except Exception as error:
+        raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
 
 
 # Default role for unauthenticated/new API keys.
@@ -77,14 +89,14 @@ ENDPOINT_PERMISSIONS = {
     "/cache/clear": Role.ADMIN,
     "/plugins": Role.ADMIN,
     "/admin": Role.ADMIN,
-    
+
     # User endpoints (write operations)
     "/memory/remember": Role.USER,
     "/memory/forget": Role.USER,
     "/session/clear": Role.USER,
     "/session/save": Role.USER,
     "/session/load": Role.USER,
-    
+
     # Read-only endpoints (all roles)
     "/query": Role.READ_ONLY,
     "/query-adaptive": Role.READ_ONLY,
@@ -99,7 +111,7 @@ ENDPOINT_PERMISSIONS = {
 
 class RBACManager:
     """Role-Based Access Control manager."""
-    
+
     def __init__(
         self,
         redis_url: str | None = None,
@@ -107,14 +119,14 @@ class RBACManager:
         fallback_to_memory: bool = True
     ):
         """Initialize RBAC manager.
-        
+
         Args:
             redis_url: Redis connection URL (e.g., redis://localhost:6379/0)
             max_connections: Maximum Redis connection pool size
             fallback_to_memory: Allow memory storage when Redis is unavailable at initialization
         """
         self.memory_roles: dict[str, Role] = {}  # {api_key_hash: Role}
-        
+
         # Initialize Redis connection (None -> in-memory fallback)
         self.redis_client = connect_redis(
             "RBAC Manager", redis_url, max_connections, allow_fallback=fallback_to_memory
@@ -123,31 +135,28 @@ class RBACManager:
 
     def assign_role(self, api_key_hash: str, role: Role, user_info: str | None = None) -> bool:
         """Assign a role to an API key.
-        
+
         Args:
             api_key_hash: Hashed API key (user identifier)
             role: Role to assign
             user_info: Optional user information for audit log
-            
+
         Returns:
             True if successful, False otherwise
         """
         if not isinstance(role, Role):
             logger.error(f"Invalid role type: {type(role)}")
             return False
-        
+
         if self.redis_client is not None:
-            try:
-                with self.redis_client.pipeline() as transaction:
-                    transaction.set(f"rbac:role:{api_key_hash}", role.value)
-                    transaction.hset(f"rbac:meta:{api_key_hash}", mapping={
-                        "role": role.value,
-                        "assigned_at": utcnow().isoformat(),
-                        "user_info": user_info or "unknown",
-                    })
-                    transaction.execute()
-            except Exception as error:
-                raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
+            with _role_store_errors(), self.redis_client.pipeline() as transaction:
+                transaction.set(f"rbac:role:{api_key_hash}", role.value)
+                transaction.hset(f"rbac:meta:{api_key_hash}", mapping={
+                    "role": role.value,
+                    "assigned_at": utcnow().isoformat(),
+                    "user_info": user_info or "unknown",
+                })
+                transaction.execute()
             logger.info("Role assigned: %s", role.value)
         else:
             self.memory_roles[api_key_hash] = role
@@ -159,49 +168,45 @@ class RBACManager:
         if self.redis_client is None:
             return self.memory_roles.get(api_key_hash, DEFAULT_ROLE)
 
-        try:
+        with _role_store_errors():
             role_str = self.redis_client.get(f"rbac:role:{api_key_hash}")
-        except Exception as error:
-            raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
         return (Role.from_string(role_str) if role_str else None) or DEFAULT_ROLE
 
     def check_permission(self, api_key_hash: str, required_role: Role) -> bool:
         """Check if a user has permission for the required role.
-        
+
         Uses role hierarchy: admin >= user >= read_only
-        
+
         Args:
             api_key_hash: Hashed API key (user identifier)
             required_role: Minimum role required
-            
+
         Returns:
             True if user has sufficient permissions, False otherwise
         """
         user_role = self.get_role(api_key_hash)
         has_permission = user_role >= required_role
-        
+
         if not has_permission:
             logger.warning(
                 f"Permission denied: user has role {user_role.value}, "
                 f"requires {required_role.value}"
             )
-        
+
         return has_permission
-    
+
     def revoke_role(self, api_key_hash: str) -> bool:
         """Revoke (delete) a role assignment.
-        
+
         Args:
             api_key_hash: Hashed API key (user identifier)
-            
+
         Returns:
             True if role was revoked, False if no role existed
         """
         if self.redis_client is not None:
-            try:
+            with _role_store_errors():
                 revoked = self.redis_client.delete(f"rbac:role:{api_key_hash}", f"rbac:meta:{api_key_hash}") > 0
-            except Exception as error:
-                raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
         else:
             revoked = self.memory_roles.pop(api_key_hash, None) is not None
 
@@ -216,44 +221,42 @@ class RBACManager:
 
         roles = {}
         prefix = "rbac:role:"
-        try:
+        with _role_store_errors():
             for key in self.redis_client.scan_iter(f"{prefix}*"):
                 role = self.redis_client.get(key)
                 if role is not None:
                     roles[key.removeprefix(prefix)] = role
-        except Exception as error:
-            raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
         return roles
 
     def get_endpoint_required_role(self, endpoint: str, method: str) -> Role | None:
         """Get the required role for an endpoint.
-        
+
         Args:
             endpoint: API endpoint path
             method: HTTP method (GET, POST, etc.)
-            
+
         Returns:
             Required role or None if no restriction
         """
         # Exact match
         if endpoint in ENDPOINT_PERMISSIONS:
             return ENDPOINT_PERMISSIONS[endpoint]
-        
+
         # Prefix match for dynamic endpoints
         for pattern, role in ENDPOINT_PERMISSIONS.items():
             if endpoint.startswith(pattern):
                 return role
-        
+
         # Default: require USER role for state-changing methods
-        if method in ["POST", "PUT", "PATCH", "DELETE"]:
+        if method in _STATE_CHANGING_METHODS:
             return Role.USER
-        
+
         # GET/HEAD/OPTIONS: allow all roles
         return Role.READ_ONLY
-    
+
     def get_stats(self) -> dict[str, Any]:
         """Get RBAC manager statistics.
-        
+
         Returns:
             Dictionary with role counts and configuration
         """
@@ -262,34 +265,34 @@ class RBACManager:
             "default_role": DEFAULT_ROLE.value,
             "memory_role_count": len(self.memory_roles),
         }
-        
+
         if self.redis_client and self.using_redis:
             try:
                 # Count role keys in Redis
                 role_keys = list(self.redis_client.scan_iter("rbac:role:*"))
                 stats["redis_role_count"] = len(role_keys)
-                
+
                 # Count roles by type
-                role_counts = {"admin": 0, "user": 0, "read_only": 0}
+                role_counts = dict.fromkeys(get_role_hierarchy(), 0)
                 for key in role_keys:
                     role_str = self.redis_client.get(key)
                     if role_str in role_counts:
                         role_counts[role_str] += 1
-                
+
                 stats["role_distribution"] = role_counts
             except Exception as e:
                 logger.error("RBAC Manager: Failed to get Redis stats (%s)", type(e).__name__)
                 # Do not leak the raw exception (may contain a stack trace /
                 # connection string) into the API response; keep it generic.
                 stats["redis_error"] = "Failed to query Redis role statistics"
-        
+
         return stats
 
 
 @lazy_singleton
 def get_rbac_manager() -> RBACManager:
     """Get the global RBAC manager instance.
-    
+
     Initializes on first call with default configuration.
     """
     return RBACManager()
@@ -297,7 +300,7 @@ def get_rbac_manager() -> RBACManager:
 
 def get_role_hierarchy() -> list[str]:
     """Get role hierarchy list (highest to lowest).
-    
+
     Returns:
         List of role names in descending order of permissions
     """

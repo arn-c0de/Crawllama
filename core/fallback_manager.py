@@ -224,11 +224,7 @@ def register_web_search_fallbacks(
         serper_func: Optional Serper API function
         cache_func: Optional cache function
     """
-    fallbacks = []
-    if brave_func:
-        fallbacks.append(brave_func)
-    if serper_func:
-        fallbacks.append(serper_func)
+    fallbacks = [func for func in (brave_func, serper_func) if func]
 
     fallback_manager.register(
         name="web_search",

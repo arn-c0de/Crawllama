@@ -3,7 +3,6 @@ Quota management mixin for the memory store.
 Enforces per-user and global entry limits.
 """
 
-
 from utils.logger import Logger
 
 from .constants import CATEGORIES
@@ -25,19 +24,20 @@ class QuotaMixin:
         Returns:
             True if user is within limits, False if quota exceeded
         """
-        user_entries = [
-            entry for entry in self.data.get(category, [])
-            if entry.get('user_id') == user_id
-        ]
+        used = self._count_user_entries(category, user_id)
 
-        if len(user_entries) >= self.per_user_limit:
+        if used >= self.per_user_limit:
             logger.warning(
                 f"User {user_id} reached per-user limit for {category}: "
-                f"{len(user_entries)}/{self.per_user_limit}"
+                f"{used}/{self.per_user_limit}"
             )
             return False
 
         return True
+
+    def _count_user_entries(self, category: str, user_id: str) -> int:
+        """Number of entries *user_id* owns in *category*."""
+        return sum(1 for entry in self.data.get(category, []) if entry.get('user_id') == user_id)
 
     def _enforce_quotas(self, category: str, user_id: str) -> None:
         """Raise ``ValueError`` if *user_id* or the store is full for *category*."""
@@ -85,15 +85,12 @@ class QuotaMixin:
         """
         status = {}
         for category in CATEGORIES:
-            user_entries = [
-                entry for entry in self.data.get(category, [])
-                if entry.get('user_id') == user_id
-            ]
+            used = self._count_user_entries(category, user_id)
             status[category] = {
-                'used': len(user_entries),
+                'used': used,
                 'limit': self.per_user_limit,
-                'remaining': max(0, self.per_user_limit - len(user_entries)),
-                'percentage': int((len(user_entries) / self.per_user_limit) * 100)
+                'remaining': max(0, self.per_user_limit - used),
+                'percentage': int((used / self.per_user_limit) * 100)
             }
 
         return status

@@ -240,13 +240,17 @@ class PluginManager:
 
     def get_all_tools(self) -> list[Callable]:
         """Tools of all enabled plugins; a failing plugin is skipped, not fatal."""
-        tools: list[Callable] = []
+        return [func for _, func in self._tool_contributions()]
+
+    def _tool_contributions(self) -> list[tuple[str, Callable]]:
+        """``(plugin_name, tool)`` pairs of all enabled plugins, skipping failing plugins."""
+        contributions: list[tuple[str, Callable]] = []
         for name, plugin in self._active():
             try:
-                tools.extend(plugin.get_tools())
+                contributions.extend((name, func) for func in plugin.get_tools())
             except Exception as e:
                 logger.error(f"Plugin '{name}' failed to provide tools: {e}")
-        return tools
+        return contributions
 
     def get_plugin_tools(self, reserved: tuple[str, ...] = ()) -> list[PluginTool]:
         """Tools of all enabled plugins as named :class:`PluginTool` objects.
@@ -254,13 +258,7 @@ class PluginManager:
         ``reserved`` are built-in tool names a plugin tool may not take.
         """
         with self._lock:
-            contributions: list[tuple[str, Callable]] = []
-            for name, plugin in self._active():
-                try:
-                    contributions.extend((name, func) for func in plugin.get_tools())
-                except Exception as e:
-                    logger.error(f"Plugin '{name}' failed to provide tools: {e}")
-            tools = build_plugin_tools(contributions, reserved)
+            tools = build_plugin_tools(self._tool_contributions(), reserved)
             return [
                 replace(tool, func=partial(self._run_active_tool, tool, self._plugins[tool.plugin]))
                 for tool in tools

@@ -7,6 +7,8 @@ import json
 import logging
 import threading
 
+from core.model_registry import DEFAULT_OLLAMA_MODEL
+
 logger = logging.getLogger("crawllama")
 
 try:
@@ -16,7 +18,7 @@ try:
 except Exception as e:
     logger.error(f"Failed to load config: {e}")
     config = {
-        "llm": {"model": "qwen3:8b"},
+        "llm": {"model": DEFAULT_OLLAMA_MODEL},
         "cache": {"enabled": True}
     }
     # PATCH /config must never write this fallback skeleton over config.json

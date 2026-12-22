@@ -4,7 +4,9 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 
+import requests
 from ddgs import DDGS
 
 from tools.page_reader import filter_prompt_injection
@@ -19,8 +21,21 @@ from utils.validators import host_matches_domain, url_host
 
 logger = logging.getLogger("crawllama")
 
+# Length caps for result fields that flow into the LLM prompt
+_MAX_TITLE_CHARS = 180
+_MAX_SNIPPET_CHARS = 320
 
-def _sanitize_text_fragment(text: str, max_chars: int = 320) -> str:
+# Timeout for the Brave/Serper API calls
+_API_TIMEOUT_SECONDS = 10
+
+# Per-domain result cap for supplemental "site:" searches
+_MAX_SUPPLEMENTAL_RESULTS = 5
+
+# Likely domains taken from one query for supplemental lookups
+_MAX_DOMAIN_CANDIDATES = 2
+
+
+def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> str:
     """Remove HTML artifacts and normalize short text fragments (titles/snippets).
 
     SECURITY: search snippets/titles are attacker-influenceable (SEO, poisoned
@@ -49,9 +64,9 @@ def _sanitize_text_fragment(text: str, max_chars: int = 320) -> str:
 def _safe_search_result(title: str, url: str, snippet: str, **extra: str) -> dict[str, str]:
     """Build a normalized result dict from provider-specific fields."""
     result = {
-        "title": _sanitize_text_fragment(title, max_chars=180),
+        "title": _sanitize_text_fragment(title, max_chars=_MAX_TITLE_CHARS),
         "url": url or "",
-        "snippet": _sanitize_text_fragment(snippet, max_chars=320),
+        "snippet": _sanitize_text_fragment(snippet, max_chars=_MAX_SNIPPET_CHARS),
     }
     result.update(extra)
     return result
@@ -84,7 +99,7 @@ def _extract_domain_candidates(query: str, region: str) -> list[str]:
         r"\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", lowered_query
     )
     if explicit_domains:
-        return list(dict.fromkeys(explicit_domains))[:2]
+        return list(dict.fromkeys(explicit_domains))[:_MAX_DOMAIN_CANDIDATES]
 
     tld = ".de" if (region or "").lower().startswith("de-") else ".com"
     brand_tokens = re.findall(r"\b[a-z0-9]+(?:-[a-z0-9]+)+\b", lowered_query)
@@ -95,7 +110,7 @@ def _extract_domain_candidates(query: str, region: str) -> list[str]:
         domain = f"{token}{tld}"
         if domain not in candidates:
             candidates.append(domain)
-    return candidates[:2]
+    return candidates[:_MAX_DOMAIN_CANDIDATES]
 
 
 def _host_matches_domain(url: str, domain: str) -> bool:
@@ -391,6 +406,45 @@ def _finish_api_search(
     return reranked_results
 
 
+def _run_api_search(
+    provider: str,
+    env_var: str,
+    query: str,
+    max_results: int,
+    api_key: str | None,
+    ranking_profile: str,
+    send: Callable[[str, str], requests.Response],
+    extract_items: Callable[[dict], list[dict]],
+    url_key: str,
+    snippet_key: str,
+) -> list[dict[str, str]]:
+    """Shared pipeline of the API-key search providers.
+
+    ``send(api_key, query)`` performs the HTTP request and ``extract_items``
+    picks the hit list out of the decoded JSON body. Request and HTTP errors
+    are logged and re-raised so ``search_with_fallback`` can try the next
+    provider.
+    """
+    api_key = _require_api_key(provider, api_key, env_var)
+    query, effective_profile = _start_api_search(provider, query, ranking_profile)
+    if not query:
+        logger.warning(f"{provider} search skipped because cleaned query is empty")
+        return []
+
+    try:
+        response = send(api_key, query)
+        response.raise_for_status()
+
+        items = extract_items(response.json())
+        return _finish_api_search(
+            provider, query, items[:max_results], url_key, snippet_key, effective_profile
+        )
+
+    except Exception as e:
+        logger.error(f"{provider} search failed: {e}")
+        raise
+
+
 def brave_search(
     query: str,
     max_results: int = 3,
@@ -408,41 +462,18 @@ def brave_search(
     Returns:
         List of search results
     """
-    import requests
-
-    api_key = _require_api_key("Brave", api_key, "BRAVE_API_KEY")
-    query, effective_profile = _start_api_search("Brave", query, ranking_profile)
-    if not query:
-        logger.warning("Brave search skipped because cleaned query is empty")
-        return []
-
-    try:
-        headers = {
-            "Accept": "application/json",
-            "X-Subscription-Token": api_key
-        }
-
-        params = {
-            "q": query,
-            "count": max_results
-        }
-
-        response = requests.get(
+    return _run_api_search(
+        "Brave", "BRAVE_API_KEY", query, max_results, api_key, ranking_profile,
+        send=lambda key, cleaned_query: requests.get(
             "https://api.search.brave.com/res/v1/web/search",
-            headers=headers,
-            params=params,
-            timeout=10
-        )
-        response.raise_for_status()
-
-        items = response.json().get("web", {}).get("results", [])
-        return _finish_api_search(
-            "Brave", query, items[:max_results], "url", "description", effective_profile
-        )
-
-    except Exception as e:
-        logger.error(f"Brave search failed: {e}")
-        raise
+            headers={"Accept": "application/json", "X-Subscription-Token": key},
+            params={"q": cleaned_query, "count": max_results},
+            timeout=_API_TIMEOUT_SECONDS,
+        ),
+        extract_items=lambda body: body.get("web", {}).get("results", []),
+        url_key="url",
+        snippet_key="description",
+    )
 
 
 def serper_search(
@@ -462,41 +493,18 @@ def serper_search(
     Returns:
         List of search results
     """
-    import requests
-
-    api_key = _require_api_key("Serper", api_key, "SERPER_API_KEY")
-    query, effective_profile = _start_api_search("Serper", query, ranking_profile)
-    if not query:
-        logger.warning("Serper search skipped because cleaned query is empty")
-        return []
-
-    try:
-        headers = {
-            "X-API-KEY": api_key,
-            "Content-Type": "application/json"
-        }
-
-        payload = {
-            "q": query,
-            "num": max_results
-        }
-
-        response = requests.post(
+    return _run_api_search(
+        "Serper", "SERPER_API_KEY", query, max_results, api_key, ranking_profile,
+        send=lambda key, cleaned_query: requests.post(
             "https://google.serper.dev/search",
-            headers=headers,
-            json=payload,
-            timeout=10
-        )
-        response.raise_for_status()
-
-        items = response.json().get("organic", [])
-        return _finish_api_search(
-            "Serper", query, items[:max_results], "link", "snippet", effective_profile
-        )
-
-    except Exception as e:
-        logger.error(f"Serper search failed: {e}")
-        raise
+            headers={"X-API-KEY": key, "Content-Type": "application/json"},
+            json={"q": cleaned_query, "num": max_results},
+            timeout=_API_TIMEOUT_SECONDS,
+        ),
+        extract_items=lambda body: body.get("organic", []),
+        url_key="link",
+        snippet_key="snippet",
+    )
 
 
 def _supplement_missing_domains(
@@ -527,7 +535,7 @@ def _supplement_missing_domains(
         supplemental_results.extend(
             web_search(
                 site_query,
-                max_results=max(1, min(5, max_results)),
+                max_results=max(1, min(_MAX_SUPPLEMENTAL_RESULTS, max_results)),
                 region=region,
                 safesearch=safesearch,
                 ranking_profile=ranking_profile,

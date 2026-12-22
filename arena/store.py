@@ -47,14 +47,10 @@ def _secure_mkdir(path: Path) -> None:
 def _write_secure(path: Path, text: str) -> None:
     """Write *text* to *path* with owner-only perms and an fsync."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-    finally:
-        # os.fdopen closes fd; nothing else to do.
-        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def _fsync_dir(path: Path) -> None:

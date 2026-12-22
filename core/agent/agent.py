@@ -9,8 +9,8 @@ from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
     LOCAL_DOCUMENT_KEYWORDS,
     NAME_PATTERN,
-    RESULT_REFERENCE_PATTERNS,
     URL_PATTERN,
+    is_result_reference,
 )
 from core.agent.context_builder import ContextBuilder
 from core.agent.injection_guard import (
@@ -27,8 +27,10 @@ from core.cache import CacheManager
 from core.cloud_llm_client import create_llm_client_from_config
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
+from core.model_registry import DEFAULT_OLLAMA_MODEL
 from core.prompt_budget import compute_token_budgets
 from core.robustness import (
+    MAX_QUERY_LENGTH,
     health_checker,
     log_performance,
     retry_on_failure,
@@ -216,7 +218,7 @@ class SearchAgent:
         """Initialize the LLM client and the matching context manager."""
         llm_config = self.config.get("llm", {})
         provider = llm_config.get("provider", "ollama")
-        model_name = llm_config.get("model", "qwen3:8b")
+        model_name = llm_config.get("model", DEFAULT_OLLAMA_MODEL)
 
         model_context_window, safe_llm_max_tokens, response_reserve = (
             compute_token_budgets(llm_config, provider, model_name)
@@ -353,7 +355,7 @@ class SearchAgent:
         is_valid, error_msg = validate_input(
             user_query,
             min_length=1,
-            max_length=5000,
+            max_length=MAX_QUERY_LENGTH,
             allowed_types=(str,),
             not_empty=True
         )
@@ -577,8 +579,7 @@ class SearchAgent:
         Returns:
             True if query references a result (e.g., "ergebnis 1", "result 2", "quelle 3", "quellen 2, 3, 5")
         """
-        query_lower = query.lower()
-        return any(pattern.search(query_lower) for pattern in RESULT_REFERENCE_PATTERNS)
+        return is_result_reference(query)
 
     def _handle_result_reference(self, query: str) -> str:
         """Delegate 'result N' reference handling to the ResultFlow collaborator."""

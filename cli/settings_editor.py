@@ -7,8 +7,85 @@ parsing and the run loop. ``main`` re-imports :func:`show_settings` and
 import re
 
 from rich.prompt import Prompt
+from rich.table import Table
 
-from cli.ui import console
+from cli.providers import (
+    DEFAULT_OLLAMA_MODEL,
+    DEFAULT_PROVIDER,
+    PROVIDER_NAMES,
+    PROVIDERS,
+    needs_api_key,
+    print_provider_overview,
+)
+from cli.ui import confirm, console
+
+_URL_PATTERN = re.compile(
+    r'^https?://'  # http:// or https://
+    r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'  # domain...
+    r'localhost|'  # localhost...
+    r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'  # ...or ip
+    r'(?::\d+)?'  # optional port
+    r'(?:/?|[/?]\S+)$', re.IGNORECASE)
+# Alphanumeric, dots, colons, hyphens, underscores
+_MODEL_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9._:-]+$')
+_MIN_MODEL_NAME_LENGTH = 2
+
+_UNSET = "N/A"
+
+# Settings overview: (category label, config section, [(row label, config key), ...])
+_SETTINGS_OVERVIEW = (
+    ("LLM", "llm", (
+        ("Provider", "provider"),
+        ("Model", "model"),
+        ("Temperature", "temperature"),
+        ("Max Tokens", "max_tokens"),
+        ("Stream", "stream"),
+    )),
+    ("Search", "search", (
+        ("Provider", "provider"),
+        ("Max Results", "max_results"),
+        ("Region", "region"),
+    )),
+    ("RAG", "rag", (
+        ("Enabled", "enabled"),
+        ("Embedding Model", "embedding_model"),
+        ("Top K", "top_k"),
+    )),
+    ("Cache", "cache", (
+        ("Enabled", "enabled"),
+        ("TTL Hours", "ttl_hours"),
+    )),
+    ("OSINT", "osint", (
+        ("Max Results", "max_results"),
+        ("Email Search Limit", "email_search_limit"),
+        ("Phone Search Limit", "phone_search_limit"),
+        ("General OSINT Limit", "general_osint_limit"),
+        ("Safesearch", "safesearch"),
+    )),
+    ("Memory", "memory", (
+        ("Enabled", "enabled"),
+        ("Auto Clear on Clear", "auto_clear_on_clear"),
+        ("Max Entries", "max_entries"),
+        ("Max File Size (MB)", "max_file_size_mb"),
+        ("File Path", "file_path"),
+    )),
+    ("Hallucination", "hallucination_detection", (
+        ("Enabled", "enabled"),
+        ("Detection Level", "detection_level"),
+        ("Warning Mode", "warning_mode"),
+        ("Threshold", "hallucination_threshold"),
+        ("Context Alignment", "context_alignment_threshold"),
+        ("Fact Checking", "fact_checking_enabled"),
+        ("Max Processing Time", "max_processing_time"),
+    )),
+    ("UI Display", "ui", (
+        ("Show Adaptive Report", "show_adaptive_report"),
+    )),
+)
+# Rows that do not reflect a config value. rag.embedding_model is unused:
+# tools/rag.py relies on ChromaDB's built-in embedding model.
+_FIXED_VALUES = {("rag", "embedding_model"): "ChromaDB built-in (all-MiniLM-L6-v2)"}
+_DISPLAY_DEFAULTS = {("llm", "provider"): DEFAULT_PROVIDER}
 
 
 class InputValidator:
@@ -40,23 +117,14 @@ class InputValidator:
     @staticmethod
     def validate_url(value: str) -> bool:
         """Validate URL format."""
-        url_pattern = re.compile(
-            r'^https?://'  # http:// or https://
-            r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'  # domain...
-            r'localhost|'  # localhost...
-            r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'  # ...or ip
-            r'(?::\d+)?'  # optional port
-            r'(?:/?|[/?]\S+)$', re.IGNORECASE)
-        return bool(url_pattern.match(value))
+        return bool(_URL_PATTERN.match(value))
 
     @staticmethod
     def validate_model_name(value: str) -> bool:
         """Validate LLM model name format."""
-        if not value or len(value) < 2:
+        if not value or len(value) < _MIN_MODEL_NAME_LENGTH:
             return False
-        # Allow alphanumeric, dots, colons, hyphens, underscores
-        pattern = re.compile(r'^[a-zA-Z0-9._:-]+$')
-        return bool(pattern.match(value))
+        return bool(_MODEL_NAME_PATTERN.match(value))
 
 
 def show_settings(config: dict):
@@ -66,68 +134,17 @@ def show_settings(config: dict):
     Args:
         config: Configuration dictionary
     """
-    from rich.table import Table
-
     table = Table(title="CrawlLama Settings", show_header=True, header_style="bold cyan")
     table.add_column("Category", style="cyan")
     table.add_column("Setting", style="yellow")
     table.add_column("Value", style="green")
 
-    # LLM Settings
-    llm_config = config.get("llm", {})
-    provider = llm_config.get("provider", "ollama")
-    table.add_row("LLM", "Provider", provider)
-    table.add_row("", "Model", llm_config.get("model", "N/A"))
-    table.add_row("", "Temperature", str(llm_config.get("temperature", "N/A")))
-    table.add_row("", "Max Tokens", str(llm_config.get("max_tokens", "N/A")))
-    table.add_row("", "Stream", str(llm_config.get("stream", "N/A")))
-
-    # Search Settings
-    search_config = config.get("search", {})
-    table.add_row("Search", "Provider", search_config.get("provider", "N/A"))
-    table.add_row("", "Max Results", str(search_config.get("max_results", "N/A")))
-    table.add_row("", "Region", search_config.get("region", "N/A"))
-
-    # RAG Settings
-    rag_config = config.get("rag", {})
-    table.add_row("RAG", "Enabled", str(rag_config.get("enabled", "N/A")))
-    table.add_row("", "Embedding Model", "ChromaDB built-in (all-MiniLM-L6-v2)")
-    table.add_row("", "Top K", str(rag_config.get("top_k", "N/A")))
-
-    # Cache Settings
-    cache_config = config.get("cache", {})
-    table.add_row("Cache", "Enabled", str(cache_config.get("enabled", "N/A")))
-    table.add_row("", "TTL Hours", str(cache_config.get("ttl_hours", "N/A")))
-
-    # OSINT Settings
-    osint_config = config.get("osint", {})
-    table.add_row("OSINT", "Max Results", str(osint_config.get("max_results", "N/A")))
-    table.add_row("", "Email Search Limit", str(osint_config.get("email_search_limit", "N/A")))
-    table.add_row("", "Phone Search Limit", str(osint_config.get("phone_search_limit", "N/A")))
-    table.add_row("", "General OSINT Limit", str(osint_config.get("general_osint_limit", "N/A")))
-    table.add_row("", "Safesearch", str(osint_config.get("safesearch", "N/A")))
-
-    # Memory Store Settings
-    memory_config = config.get("memory", {})
-    table.add_row("Memory", "Enabled", str(memory_config.get("enabled", "N/A")))
-    table.add_row("", "Auto Clear on Clear", str(memory_config.get("auto_clear_on_clear", "N/A")))
-    table.add_row("", "Max Entries", str(memory_config.get("max_entries", "N/A")))
-    table.add_row("", "Max File Size (MB)", str(memory_config.get("max_file_size_mb", "N/A")))
-    table.add_row("", "File Path", str(memory_config.get("file_path", "N/A")))
-
-    # Hallucination Detection Settings
-    hallu_config = config.get("hallucination_detection", {})
-    table.add_row("Hallucination", "Enabled", str(hallu_config.get("enabled", "N/A")))
-    table.add_row("", "Detection Level", str(hallu_config.get("detection_level", "N/A")))
-    table.add_row("", "Warning Mode", str(hallu_config.get("warning_mode", "N/A")))
-    table.add_row("", "Threshold", str(hallu_config.get("hallucination_threshold", "N/A")))
-    table.add_row("", "Context Alignment", str(hallu_config.get("context_alignment_threshold", "N/A")))
-    table.add_row("", "Fact Checking", str(hallu_config.get("fact_checking_enabled", "N/A")))
-    table.add_row("", "Max Processing Time", str(hallu_config.get("max_processing_time", "N/A")))
-
-    # UI Display Settings
-    ui_config = config.get("ui", {})
-    table.add_row("UI Display", "Show Adaptive Report", str(ui_config.get("show_adaptive_report", "N/A")))
+    for section_label, section_key, rows in _SETTINGS_OVERVIEW:
+        section = config.get(section_key, {})
+        for index, (label, key) in enumerate(rows):
+            field = (section_key, key)
+            value = _FIXED_VALUES.get(field) or section.get(key, _DISPLAY_DEFAULTS.get(field, _UNSET))
+            table.add_row(section_label if index == 0 else "", label, str(value))
 
     console.print("\n")
     console.print(table)
@@ -171,6 +188,26 @@ def _ask_bool_setting(section: dict, key: str, prompt_label: str, current: bool,
         console.print(f"[green][OK] {change_label} changed: {answer}[/green]")
 
 
+def _ask_toggle(section: dict, key: str, prompt_label: str, change_label: str,
+                default: bool = True) -> None:
+    """Prompt y/n for an on/off setting and report when it changes."""
+    current = section.get(key, default)
+    enabled = confirm(f"[cyan]{prompt_label}[/cyan]", default=bool(current))
+    if enabled != bool(current):
+        section[key] = enabled
+        console.print(f"[green][OK] {change_label} {'enabled' if enabled else 'disabled'}[/green]")
+
+
+def _ask_choice_flag(section: dict, key: str, prompt_label: str, default: bool) -> None:
+    """Prompt true/false and always store the answer."""
+    answer = Prompt.ask(
+        f"[cyan]{prompt_label}[/cyan]",
+        choices=["true", "false"],
+        default=str(section.get(key, default)).lower()
+    )
+    section[key] = (answer == "true")
+
+
 def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: float) -> None:
     """Prompt for a float; keep the existing value if user provides invalid input."""
     raw = Prompt.ask(f"[cyan]{prompt_label}[/cyan]", default=str(current))
@@ -182,16 +219,13 @@ def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: floa
 
 def _edit_llm_provider(config: dict) -> None:
     """Prompt for the LLM provider."""
-    current_provider = config.get("llm", {}).get("provider", "ollama")
+    current_provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
     console.print("\n[dim]Available Providers:[/dim]")
-    console.print("[dim]  • ollama - Local models (free)[/dim]")
-    console.print("[dim]  • openai - GPT-3.5, GPT-4 (API key required)[/dim]")
-    console.print("[dim]  • anthropic - Claude 3 (API key required)[/dim]")
-    console.print("[dim]  • groq - Mixtral, LLaMA (free with Free Tier)[/dim]")
+    print_provider_overview()
 
     new_provider = Prompt.ask(
         "[cyan]LLM Provider[/cyan]",
-        choices=["ollama", "openai", "anthropic", "groq"],
+        choices=PROVIDER_NAMES,
         default=current_provider
     )
 
@@ -202,10 +236,9 @@ def _edit_llm_provider(config: dict) -> None:
     console.print(f"[green][OK] Provider changed: {new_provider}[/green]")
 
     # Show API key requirements for cloud providers
-    if new_provider in ["openai", "anthropic", "groq"]:
-        key_name = f"{new_provider.upper()}_API_KEY"
+    if needs_api_key(new_provider):
         console.print(f"[yellow]⚠️ {new_provider.title()} requires an API key![/yellow]")
-        console.print(f"[dim]Set {key_name} in .env file[/dim]")
+        console.print(f"[dim]Set {PROVIDERS[new_provider].api_key_env} in .env file[/dim]")
 
 
 def _print_settings_model_suggestions(provider: str, config: dict) -> None:
@@ -218,8 +251,8 @@ def _print_settings_model_suggestions(provider: str, config: dict) -> None:
 
 def _edit_llm_model(config: dict) -> None:
     """Prompt for the LLM model (with provider-specific suggestions)."""
-    current_model = config.get("llm", {}).get("model", "qwen3:8b")
-    provider = config.get("llm", {}).get("provider", "ollama")
+    current_model = config.get("llm", {}).get("model", DEFAULT_OLLAMA_MODEL)
+    provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
     _print_settings_model_suggestions(provider, config)
 
     new_model = Prompt.ask("[cyan]LLM Model[/cyan]", default=current_model)
@@ -323,16 +356,7 @@ def _edit_rag_settings(config: dict) -> None:
         }
 
     # RAG Enabled
-    current_rag = config.get("rag", {}).get("enabled", True)
-    rag_choice = Prompt.ask(
-        "[cyan]Enable RAG? (y/n)[/cyan]",
-        default="y" if current_rag else "n",
-        choices=["y", "n"]
-    )
-    new_rag = rag_choice.lower() == "y"
-    if new_rag != current_rag:
-        config["rag"]["enabled"] = new_rag
-        console.print(f"[green][OK] RAG {'enabled' if new_rag else 'disabled'}[/green]")
+    _ask_toggle(config["rag"], "enabled", "Enable RAG? (y/n)", "RAG")
 
     # rag.embedding_model is not used: tools/rag.py relies on ChromaDB's
     # built-in embedding model, so asking for it would only mislead.
@@ -351,16 +375,10 @@ def _edit_cache_settings(config: dict) -> None:
     console.print("\n[bold cyan]=== Cache Settings ===[/bold cyan]")
 
     # Cache Enabled
-    current_cache = config.get("cache", {}).get("enabled", True)
-    cache_choice = Prompt.ask(
-        "[cyan]Enable cache? (y/n)[/cyan]",
-        default="y" if current_cache else "n",
-        choices=["y", "n"]
-    )
-    new_cache = cache_choice.lower() == "y"
-    if new_cache != current_cache:
-        config["cache"]["enabled"] = new_cache
-        console.print(f"[green][OK] Cache {'enabled' if new_cache else 'disabled'}[/green]")
+    cache = config.get("cache", {})
+    _ask_toggle(cache, "enabled", "Enable cache? (y/n)", "Cache")
+    if cache:
+        config["cache"] = cache
 
 
 def _edit_osint_settings(config: dict) -> None:
@@ -441,12 +459,7 @@ def _edit_hallucination_settings(config: dict) -> None:
     hallu_config = config.get("hallucination_detection", {})
 
     # Enabled
-    new_enabled = Prompt.ask(
-        "[cyan]Detection Enabled (true/false)[/cyan]",
-        choices=["true", "false"],
-        default=str(hallu_config.get("enabled", False)).lower()
-    )
-    hallu_config["enabled"] = (new_enabled == "true")
+    _ask_choice_flag(hallu_config, "enabled", "Detection Enabled (true/false)", default=False)
 
     # Detection Level
     hallu_config["detection_level"] = Prompt.ask(
@@ -471,12 +484,8 @@ def _edit_hallucination_settings(config: dict) -> None:
                        hallu_config.get("context_alignment_threshold", 0.4))
 
     # Fact Checking
-    new_fact = Prompt.ask(
-        "[cyan]Fact Checking Enabled (true/false)[/cyan]",
-        choices=["true", "false"],
-        default=str(hallu_config.get("fact_checking_enabled", True)).lower()
-    )
-    hallu_config["fact_checking_enabled"] = (new_fact == "true")
+    _ask_choice_flag(hallu_config, "fact_checking_enabled",
+                     "Fact Checking Enabled (true/false)", default=True)
 
     # Max Processing Time
     _ask_float_or_keep(hallu_config, "max_processing_time",
@@ -497,21 +506,14 @@ def _edit_ui_settings(config: dict) -> None:
         }
 
     # Show Adaptive Report
-    current_show_report = config.get("ui", {}).get("show_adaptive_report", True)
     console.print("\n[dim]Adaptive Intelligence Report: Shows details after each query[/dim]")
     console.print("[dim]  • Complexity level (LOW/MID/HIGH)[/dim]")
     console.print("[dim]  • Selected Agent (SearchAgent/MultiHopReasoningAgent)[/dim]")
     console.print("[dim]  • Reasoning for agent selection[/dim]")
     console.print("[dim]  • Confidence score[/dim]")
     console.print("[dim]  • Processing time and attempts[/dim]")
-    new_show_report = Prompt.ask(
-        "[cyan]Show Adaptive Intelligence Report (y/n)[/cyan]",
-        choices=["y", "n"],
-        default="y" if current_show_report else "n"
-    )
-    if new_show_report != ("y" if current_show_report else "n"):
-        config["ui"]["show_adaptive_report"] = (new_show_report == "y")
-        console.print(f"[green][OK] Adaptive Report {'enabled' if new_show_report == 'y' else 'disabled'}[/green]")
+    _ask_toggle(config["ui"], "show_adaptive_report",
+                "Show Adaptive Intelligence Report (y/n)", "Adaptive Report")
 
 
 def edit_settings(config: dict) -> dict:

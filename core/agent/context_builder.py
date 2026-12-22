@@ -8,6 +8,21 @@ points. These methods reach back into the agent through ``self.agent``.
 import re
 from typing import Any
 
+# Trust-boundary markers around untrusted page content (see tools.page_reader)
+_EXTERNAL_CONTENT_START = "[EXTERNAL_WEB_CONTENT_START]"
+_EXTERNAL_CONTENT_END = "[EXTERNAL_WEB_CONTENT_END]"
+# Verbose link-dump sections of a crawled page, irrelevant for summarization
+# (removed one kind after the other)
+_SUBPAGE_DUMP_PATTERNS = tuple(
+    re.compile(rf"--- {kind} Subpages.*?(?=(?:\n---|\Z))", re.IGNORECASE | re.DOTALL)
+    for kind in ("Additional", "Contact")
+)
+_MAX_TITLE_CHARS = 220
+_MAX_SNIPPET_CHARS = 220
+# Search results / snippet length listed in the follow-up context
+_CONTEXT_RESULT_LIMIT = 15
+_CONTEXT_SNIPPET_CHARS = 150
+
 
 class ContextBuilder:
     """Build conversation context, compact search results and prep page content."""
@@ -72,14 +87,14 @@ class ContextBuilder:
             return []
 
         lines = ["Available search results (references):"]
-        for i, result in enumerate(self.agent.session.last_search_results[:15], 1):
+        for i, result in enumerate(self.agent.session.last_search_results[:_CONTEXT_RESULT_LIMIT], 1):
             title = result.get("title", "No Title")
             url = result.get("url", "")
-            snippet = result.get("snippet", "")[:150]
+            snippet = result.get("snippet", "")[:_CONTEXT_SNIPPET_CHARS]
             lines.append(f"[{i}] {title}")
             lines.append(f"URL: {url}")
             if snippet:
-                lines.append(f"{snippet}")
+                lines.append(snippet)
 
         return [{
             "label": "Search results",
@@ -140,8 +155,8 @@ class ContextBuilder:
             title = result.get("title", "No Title")
             url = result.get("url", "")
             snippet = (result.get("snippet", "") or "").strip()
-            if len(snippet) > 220:
-                snippet = snippet[:220].rsplit(" ", 1)[0] + "..."
+            if len(snippet) > _MAX_SNIPPET_CHARS:
+                snippet = snippet[:_MAX_SNIPPET_CHARS].rsplit(" ", 1)[0] + "..."
 
             formatted.append(f"[{i}] {title}")
             formatted.append(f"    URL: {url}")
@@ -187,7 +202,7 @@ class ContextBuilder:
                 snippet = snippet[:max_snippet_chars].rsplit(" ", 1)[0].strip() + "..."
 
             compact.append({
-                "title": title[:220] if len(title) > 220 else title,
+                "title": title[:_MAX_TITLE_CHARS],
                 "url": url,
                 "snippet": snippet,
             })
@@ -211,27 +226,17 @@ class ContextBuilder:
             return ""
 
         cleaned = str(content)
-        cleaned = cleaned.replace("[EXTERNAL_WEB_CONTENT_START]", "")
-        cleaned = cleaned.replace("[EXTERNAL_WEB_CONTENT_END]", "")
+        cleaned = cleaned.replace(_EXTERNAL_CONTENT_START, "")
+        cleaned = cleaned.replace(_EXTERNAL_CONTENT_END, "")
 
         # Drop verbose link dump sections that are usually irrelevant for semantic summarization
-        cleaned = re.sub(
-            r"--- Additional Subpages.*?(?=(?:\n---|\Z))",
-            "",
-            cleaned,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        cleaned = re.sub(
-            r"--- Contact Subpages.*?(?=(?:\n---|\Z))",
-            "",
-            cleaned,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
+        for pattern in _SUBPAGE_DUMP_PATTERNS:
+            cleaned = pattern.sub("", cleaned)
 
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
         cleaned = self.agent.context_manager.truncate(cleaned, max_tokens=max_tokens)
         if not cleaned:
             return ""
         # Re-wrap exactly once so the untrusted-data boundary reaches the LLM.
-        return f"[EXTERNAL_WEB_CONTENT_START]\n{cleaned}\n[EXTERNAL_WEB_CONTENT_END]"
+        return f"{_EXTERNAL_CONTENT_START}\n{cleaned}\n{_EXTERNAL_CONTENT_END}"
 

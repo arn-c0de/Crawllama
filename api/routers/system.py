@@ -18,7 +18,7 @@ from api.security_config import (
     API_KEY_EPHEMERAL,
     RATE_LIMIT,
     _dev_bypass_allowed,
-    hash_api_key_for_logging,
+    derive_key_identity,
     is_dev_mode,
 )
 from core.csrf_manager import get_csrf_manager
@@ -98,7 +98,7 @@ async def get_csrf_token(api_key: str = Depends(verify_api_key)):
 
     Tokens expire after 1 hour by default.
     """
-    user_id = hash_api_key_for_logging(api_key)
+    user_id = derive_key_identity(api_key)
     token = csrf_manager.generate_token(user_id)
 
     return {

@@ -14,7 +14,8 @@ from utils import tor_mode
 from utils.domain_blacklist import is_url_not_blacklisted
 from utils.logger import Logger
 from utils.proxy_validator import ProxyValidator
-from utils.rate_limiter import RequestThrottler
+from utils.rate_limiter import ROBOTS_MAX_SIZE_MB, RequestThrottler
+from utils.units import bytes_to_mb, mb_to_bytes
 from utils.validators import (
     ascii_hostname,
     sanitize_exception_message,
@@ -42,6 +43,17 @@ REDIRECT_STATUS_CODES = (301, 302, 303, 307, 308)
 
 # Download responses in chunks of this size to enforce the size limit
 DOWNLOAD_CHUNK_SIZE = 8192
+
+# Idempotent requests are attempted this often, with exponential backoff
+_MAX_REQUEST_ATTEMPTS = 3
+_RETRY_BACKOFF = {"multiplier": 1, "min": 2, "max": 10}
+
+# Methods that are safe to replay after a timeout
+_RETRYABLE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
+
+
+class ResponseTooLargeError(ValueError):
+    """The response is larger than the caller's ``max_size_mb`` limit."""
 
 
 class _ManualRedirectSession(requests.Session):
@@ -178,7 +190,9 @@ class SafeFetcher:
             user_agent=self.user_agent,
             allowed_domains=self.allowed_domains,
         )
-        return fetcher.get(url, max_size_mb=0.5, allow_client_errors=True, proxies=self._request_proxies.get())
+        return fetcher.get(
+            url, max_size_mb=ROBOTS_MAX_SIZE_MB, allow_client_errors=True, proxies=self._request_proxies.get()
+        )
 
     def _get_domain(self, url: str) -> str:
         """Extract domain from URL."""
@@ -245,14 +259,14 @@ class SafeFetcher:
         """
         # A timeout can occur after the server has committed an operation.
         # Also avoid replaying a consumed upload or generator on a read request.
-        if method.upper() not in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"} or any(
+        if method.upper() not in _RETRYABLE_METHODS or any(
             kwargs.get(argument) is not None for argument in _BODY_ARGUMENTS
         ):
             return self._request_once(method, url, timeout, headers, pinned_ip, allow_client_errors, **kwargs)
 
         attempts = Retrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
+            stop=stop_after_attempt(_MAX_REQUEST_ATTEMPTS),
+            wait=wait_exponential(**_RETRY_BACKOFF),
             retry=retry_if_exception(_is_retryable_error),
             before_sleep=lambda state: logger.warning("Retrying HTTP request after attempt %d", state.attempt_number),
             reraise=True,
@@ -540,24 +554,23 @@ class SafeFetcher:
         if not content_length:
             return
 
-        max_size_bytes = max_size_mb * 1024 * 1024
         try:
             size_bytes = int(content_length)
-            if size_bytes > max_size_bytes:
-                size_mb = size_bytes / (1024 * 1024)
-                logger.error(
-                    f"Response too large: {size_mb:.2f}MB exceeds limit of {max_size_mb}MB"
-                )  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging URLs
-                raise ValueError(
-                    f"Response size ({size_mb:.2f}MB) exceeds maximum allowed size ({max_size_mb}MB). "
-                    f"This prevents memory exhaustion attacks."
-                )
-        except ValueError as ve:
-            if "exceeds maximum" in str(ve):
-                raise  # Re-raise our custom error
+        except ValueError:
             # Invalid Content-Length header - continue with streaming check
             # lgtm[py/clear-text-logging-sensitive-data] - Not logging content length to avoid false positive
             logger.warning("Invalid Content-Length header detected")
+            return
+
+        if size_bytes > mb_to_bytes(max_size_mb):
+            size_mb = bytes_to_mb(size_bytes)
+            logger.error(
+                f"Response too large: {size_mb:.2f}MB exceeds limit of {max_size_mb}MB"
+            )  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging URLs
+            raise ResponseTooLargeError(
+                f"Response size ({size_mb:.2f}MB) exceeds maximum allowed size ({max_size_mb}MB). "
+                f"This prevents memory exhaustion attacks."
+            )
 
     def _download_with_size_limit(self, response: requests.Response, max_size_mb: int) -> float:
         """SECURITY: Download response content with a hard size limit.
@@ -571,16 +584,16 @@ class SafeFetcher:
         Raises:
             ValueError: If the download exceeds the size limit
         """
-        max_size_bytes = max_size_mb * 1024 * 1024
+        max_size_bytes = mb_to_bytes(max_size_mb)
         # A single buffer also bounds allocation overhead for tiny HTTP chunks.
         # Publish only after iter_content finishes, including transport decoding.
         with BytesIO() as content:
             for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                 if content.tell() + len(chunk) > max_size_bytes:
-                    raise ValueError(f"Response exceeded {max_size_mb}MB during download.")
+                    raise ResponseTooLargeError(f"Response exceeded {max_size_mb}MB during download.")
                 content.write(chunk)
             response._content = content.getvalue()
-        return len(response._content) / (1024 * 1024)
+        return bytes_to_mb(len(response._content))
 
     def _clear_failure_state(self, domain: str) -> None:
         """Remove domain from failure tracking after a successful fetch."""
@@ -614,6 +627,23 @@ class SafeFetcher:
         if code is not None and 400 <= code < 500 and code != 429:
             return
         self._record_failure(domain, is_permanent=False)
+
+    def _handle_fetch_failure(self, domain: str, error: Exception) -> None:
+        """Log a failed fetch and update the circuit breaker for its domain."""
+        # Order matters: ConnectTimeout is both a Timeout and a ConnectionError.
+        if isinstance(error, requests.Timeout):
+            logger.error("✗ Timeout fetching URL")
+            self._record_failure(domain, is_permanent=False)
+        elif isinstance(error, (requests.ConnectionError, ConnectionError)):
+            self._handle_connection_error(domain, error)
+        elif isinstance(error, requests.HTTPError):
+            self._handle_http_error(domain, error)
+        elif isinstance(error, requests.RequestException):
+            logger.error("Failed to fetch URL (%s)", type(error).__name__)
+            self._record_failure(domain, is_permanent=False)
+        else:
+            sanitized_error = sanitize_exception_message(str(error))
+            logger.error(f"✗ Unexpected error fetching URL: {sanitized_error}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted from logs
 
     def _close_response_quietly(self, response: requests.Response | None) -> None:
         """Close the response (and any pinned session), logging close errors."""
@@ -704,35 +734,16 @@ class SafeFetcher:
             return response
 
         except ValueError:
-            # ValueError from SSRF protection - re-raise it
+            # Security checks and the size limit report through ValueError
             logger.error("✗ Security validation failed")
-            raise  # Re-raise the ValueError
+            raise
 
         except requests.TooManyRedirects:
-            # Redirect loop detected - re-raise
             logger.error("✗ Too many redirects")
-            raise  # Re-raise the exception
+            raise
 
-        except (requests.Timeout, requests.ConnectTimeout):
-            logger.error("✗ Timeout fetching URL")
-            self._record_failure(domain, is_permanent=False)
-            return None
-
-        except (requests.ConnectionError, ConnectionError) as e:
-            self._handle_connection_error(domain, e)
-            return None
-
-        except requests.HTTPError as e:
-            self._handle_http_error(domain, e)
-            return None
-
-        except requests.RequestException as e:
-            logger.error("Failed to fetch URL (%s)", type(e).__name__)
-            self._record_failure(domain, is_permanent=False)
-            return None
         except Exception as e:
-            sanitized_error = sanitize_exception_message(str(e))
-            logger.error(f"✗ Unexpected error fetching URL: {sanitized_error}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted from logs
+            self._handle_fetch_failure(domain, e)
             return None
         finally:
             self._close_response_quietly(response)

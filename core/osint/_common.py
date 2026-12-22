@@ -5,7 +5,9 @@ re-implement. Keep this lean: only things genuinely used in more than one place.
 """
 
 import logging
+import re
 import socket
+from collections.abc import Sequence
 
 from utils.async_utils import run_async
 from utils.tor_mode import is_tor_enabled
@@ -13,10 +15,13 @@ from utils.tor_mode import is_tor_enabled
 __all__ = [
     "DEFAULT_BROWSER_HEADERS",
     "DEFAULT_USER_AGENTS",
+    "EMAIL_SYNTAX_RE",
+    "classify_severity",
     "ip_api_geo",
     "reverse_dns",
     "tor_blocks_local_lookup",
     "run_async",
+    "section_header",
     "weighted_confidence",
 ]
 
@@ -37,6 +42,10 @@ DEFAULT_BROWSER_HEADERS = {
     'Connection': 'keep-alive',
     'Upgrade-Insecure-Requests': '1',
 }
+
+# A whole string that is one e-mail address (utils.patterns.EMAIL_RE finds
+# addresses inside free text instead).
+EMAIL_SYNTAX_RE = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
 
 
 # Our geolocation keys -> ip-api.com response fields (shared by domain_intel
@@ -101,3 +110,25 @@ def weighted_confidence(signals: list[tuple[object, float]]) -> float:
     its (condition, weight) table instead of re-implementing the sum.
     """
     return min(sum((weight for condition, weight in signals if condition), 0.0), 1.0)
+
+
+def classify_severity(
+    counts: Sequence[float],
+    ladder: Sequence[tuple[Sequence[float], str]],
+    default: str = 'critical',
+) -> str:
+    """Return the label of the first ladder rung that all *counts* fit under.
+
+    Each rung is ``(limits, label)`` with one inclusive upper limit per count;
+    *default* applies when the counts exceed every rung.
+    """
+    for limits, label in ladder:
+        if all(count <= limit for count, limit in zip(counts, limits, strict=True)):
+            return label
+    return default
+
+
+def section_header(title: str, width: int) -> list[str]:
+    """Report lines for a section title framed by two ``=`` rules."""
+    rule = '=' * width
+    return [rule, title, rule]

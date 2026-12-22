@@ -2,11 +2,13 @@
 import logging
 import os
 import re
+import warnings
 
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
 from utils.patterns import EMAIL_RE, HTML_PARSER, has_min_phone_digits
 from utils.tokens import CHARS_PER_TOKEN, rough_token_count
+from utils.units import mb_to_bytes
 
 logger = logging.getLogger("crawllama")
 
@@ -17,6 +19,11 @@ logger = logging.getLogger("crawllama")
 _SPACE_BEFORE_PUNCT = re.compile(r"(?<!\s)\s+([.,;:!?])")
 # Dates ("15.01.2024", "2024-01-15") also match the loose phone patterns
 _DATE_LIKE = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}")
+
+_URL_RE = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
+
+# Default size limit for PDF/DOCX text extraction
+_MAX_DOCUMENT_SIZE_MB = 20
 
 _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
                          "article", "footer", "header", "address", "div"})
@@ -50,6 +57,17 @@ def _block_text(soup: BeautifulSoup) -> list[str]:
         lengths[block] += len(text) + bool(lengths[block])
         ordered.append((block, text))
     return [text for block, text in ordered if lengths[block] > 15]
+
+
+def _cut_at_word_boundary(text: str, max_chars: int, min_keep: int = 0) -> str:
+    """Cut ``text`` to ``max_chars``, backing up to the last space.
+
+    The cut only moves back to a space beyond index ``min_keep``; otherwise
+    the hard cut at ``max_chars`` stands.
+    """
+    truncated = text[:max_chars]
+    last_space = truncated.rfind(' ')
+    return truncated[:last_space] if last_space > min_keep else truncated
 
 
 # Try to import tiktoken for accurate token counting
@@ -147,12 +165,8 @@ class TextCleaner:
         
         # Fallback: approximate truncation
         max_chars = max_tokens * CHARS_PER_TOKEN
-        truncated = text[:max_chars]
-        last_space = truncated.rfind(' ')
-        
-        if last_space > max_chars // 2:
-            truncated = truncated[:last_space]
-        
+        truncated = _cut_at_word_boundary(text, max_chars, min_keep=max_chars // 2)
+
         logger.debug(f"Truncated by tokens (approximate): {estimated_tokens} -> ~{max_tokens} tokens")
         return truncated + ellipsis
     
@@ -171,14 +185,7 @@ class TextCleaner:
         if len(text) <= max_chars:
             return text
         
-        # Find last space before max_chars
-        truncated = text[:max_chars]
-        last_space = truncated.rfind(' ')
-        
-        if last_space > 0:
-            truncated = truncated[:last_space]
-        
-        return truncated + ellipsis
+        return _cut_at_word_boundary(text, max_chars) + ellipsis
     
     def clean_html(self, html: str, max_length: int | None = 8000) -> str:
         """
@@ -283,8 +290,7 @@ class TextCleaner:
         Returns:
             List of extracted URLs
         """
-        url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-        return re.findall(url_pattern, text)
+        return _URL_RE.findall(text)
     
     def remove_urls(self, text: str) -> str:
         """
@@ -296,8 +302,7 @@ class TextCleaner:
         Returns:
             Text with URLs removed
         """
-        url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-        return re.sub(url_pattern, '', text)
+        return _URL_RE.sub('', text)
 
 
 # Global instance for convenient access
@@ -324,17 +329,21 @@ def get_text_cleaner(model_name: str = "gpt-3.5-turbo") -> TextCleaner:
 # ============================================================================
 
 
+def _warn_deprecated(old_name: str, method_name: str) -> None:
+    """Emit the DeprecationWarning of a legacy wrapper, attributed to its caller."""
+    warnings.warn(
+        f"{old_name}() is deprecated. Use get_text_cleaner().{method_name}() instead.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
 def extract_contact_info(html: str) -> dict:
     """
     DEPRECATED: Use TextCleaner.extract_contact_info() instead.
     Extract contact information from HTML.
     """
-    import warnings
-    warnings.warn(
-        "extract_contact_info() is deprecated. Use get_text_cleaner().extract_contact_info() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("extract_contact_info", "extract_contact_info")
     return get_text_cleaner().extract_contact_info(html)
 
 
@@ -343,12 +352,7 @@ def clean_html(html: str, max_length: int | None = 8000) -> str:
     DEPRECATED: Use TextCleaner.clean_html() instead.
     Extract clean text from HTML.
     """
-    import warnings
-    warnings.warn(
-        "clean_html() is deprecated. Use get_text_cleaner().clean_html() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("clean_html", "clean_html")
     return get_text_cleaner().clean_html(html, max_length)
 
 
@@ -357,12 +361,7 @@ def truncate_text(text: str, max_chars: int = 1000, ellipsis: str = "...") -> st
     DEPRECATED: Use TextCleaner.truncate_by_chars() instead.
     Truncate text to maximum length, breaking at word boundaries.
     """
-    import warnings
-    warnings.warn(
-        "truncate_text() is deprecated. Use get_text_cleaner().truncate_by_chars() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("truncate_text", "truncate_by_chars")
     return get_text_cleaner().truncate_by_chars(text, max_chars, ellipsis)
 
 
@@ -371,12 +370,7 @@ def clean_whitespace(text: str) -> str:
     DEPRECATED: Use TextCleaner.clean_whitespace() instead.
     Normalize whitespace in text.
     """
-    import warnings
-    warnings.warn(
-        "clean_whitespace() is deprecated. Use get_text_cleaner().clean_whitespace() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("clean_whitespace", "clean_whitespace")
     return get_text_cleaner().clean_whitespace(text)
 
 
@@ -385,12 +379,7 @@ def extract_urls(text: str) -> list:
     DEPRECATED: Use TextCleaner.extract_urls() instead.
     Extract URLs from text.
     """
-    import warnings
-    warnings.warn(
-        "extract_urls() is deprecated. Use get_text_cleaner().extract_urls() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("extract_urls", "extract_urls")
     return get_text_cleaner().extract_urls(text)
 
 
@@ -399,12 +388,7 @@ def remove_urls(text: str) -> str:
     DEPRECATED: Use TextCleaner.remove_urls() instead.
     Remove URLs from text.
     """
-    import warnings
-    warnings.warn(
-        "remove_urls() is deprecated. Use get_text_cleaner().remove_urls() instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
+    _warn_deprecated("remove_urls", "remove_urls")
     return get_text_cleaner().remove_urls(text)
 
 
@@ -413,7 +397,7 @@ def remove_urls(text: str) -> str:
 # ============================================================================
 
 
-def extract_text_from_pdf(pdf_path: str, max_size_mb: int = 20, max_pages: int | None = None) -> str:
+def extract_text_from_pdf(pdf_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB, max_pages: int | None = None) -> str:
     """
     Extract text from a PDF file using PyPDF2.
     
@@ -425,8 +409,7 @@ def extract_text_from_pdf(pdf_path: str, max_size_mb: int = 20, max_pages: int |
     Returns:
         Extracted text content
     """
-    max_size_bytes = max_size_mb * 1024 * 1024
-    if os.path.getsize(pdf_path) > max_size_bytes:
+    if os.path.getsize(pdf_path) > mb_to_bytes(max_size_mb):
         raise RuntimeError(f"PDF too large (>{max_size_mb}MB).")
     try:
         from PyPDF2 import PdfReader  # type: ignore
@@ -442,7 +425,7 @@ def extract_text_from_pdf(pdf_path: str, max_size_mb: int = 20, max_pages: int |
     return text
 
 
-def extract_text_from_docx(docx_path: str, max_size_mb: int = 20) -> str:
+def extract_text_from_docx(docx_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB) -> str:
     """
     Extract text from a DOCX file using python-docx.
     
@@ -453,8 +436,7 @@ def extract_text_from_docx(docx_path: str, max_size_mb: int = 20) -> str:
     Returns:
         Extracted text content
     """
-    max_size_bytes = max_size_mb * 1024 * 1024
-    if os.path.getsize(docx_path) > max_size_bytes:
+    if os.path.getsize(docx_path) > mb_to_bytes(max_size_mb):
         raise RuntimeError(f"DOCX too large (>{max_size_mb}MB).")
     try:
         import docx  # type: ignore

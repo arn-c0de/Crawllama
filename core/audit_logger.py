@@ -13,7 +13,7 @@ Security Features:
 
 Example Usage:
     audit_logger = AuditLogger()
-    
+
     # Log an event
     audit_logger.log_event(
         event_type="authentication",
@@ -26,6 +26,7 @@ Example Usage:
 import json
 import logging
 import re
+import secrets
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -80,7 +81,7 @@ def _redact_sensitive(value: Any) -> Any:
 
 class AuditEvent:
     """Structured audit event."""
-    
+
     def __init__(
         self,
         event_type: str,
@@ -96,7 +97,7 @@ class AuditEvent:
         metadata: dict[str, Any] | None = None
     ):
         """Initialize audit event.
-        
+
         Args:
             event_type: Type of event (authentication, authorization, data_access, etc.)
             action: Specific action taken
@@ -123,12 +124,11 @@ class AuditEvent:
         self.response_time = response_time
         self.error = error
         self.metadata = metadata or {}
-    
+
     def _generate_event_id(self) -> str:
         """Generate unique event ID."""
-        import secrets
         return secrets.token_urlsafe(16)
-    
+
     def to_dict(self) -> dict[str, Any]:
         """Convert event to dictionary, redacting any sensitive values."""
         return {
@@ -146,7 +146,7 @@ class AuditEvent:
             "error": _redact_sensitive(self.error),
             "metadata": _redact_sensitive(self.metadata)
         }
-    
+
     def to_json(self) -> str:
         """Convert event to JSON string."""
         return json.dumps(self.to_dict(), default=str)
@@ -154,7 +154,7 @@ class AuditEvent:
 
 class AuditLogger:
     """Audit logging manager with structured JSON output."""
-    
+
     def __init__(
         self,
         log_dir: str = "logs",
@@ -163,7 +163,7 @@ class AuditLogger:
         backup_count: int = 10
     ):
         """Initialize audit logger.
-        
+
         Args:
             log_dir: Directory for audit logs
             log_file: Audit log filename
@@ -185,13 +185,13 @@ class AuditLogger:
             encoding='utf-8'
         )
         self._restrict_permissions(self.log_path, 0o600)
-        
+
         # Create logger
         self.logger = logging.Logger("audit")
         self.logger.setLevel(logging.INFO)
         self.logger.addHandler(self.handler)
         self.logger.propagate = False  # Don't propagate to root logger
-        
+
         logger.info(f"Audit logger initialized: {self.log_path}")
 
     @staticmethod
@@ -212,7 +212,7 @@ class AuditLogger:
         **kwargs
     ):
         """Log an audit event.
-        
+
         Args:
             event_type: Type of event
             action: Action performed
@@ -227,10 +227,10 @@ class AuditLogger:
             status=status,
             **kwargs
         )
-        
+
         # Log as JSON
         self.logger.info(event.to_json())
-    
+
     def log_authentication(
         self,
         user_id: str,
@@ -247,7 +247,7 @@ class AuditLogger:
             ip_address=ip_address,
             error=error
         )
-    
+
     def log_authorization(
         self,
         user_id: str,
@@ -265,7 +265,7 @@ class AuditLogger:
             endpoint=endpoint,
             metadata={"role": role, "required_role": required_role}
         )
-    
+
     def log_data_access(
         self,
         user_id: str,
@@ -283,7 +283,7 @@ class AuditLogger:
             ip_address=ip_address,
             metadata={"resource": resource}
         )
-    
+
     def log_config_change(
         self,
         user_id: str,
@@ -310,7 +310,7 @@ class AuditLogger:
                 "new_value": display_value(new_value)
             }
         )
-    
+
     def log_security_event(
         self,
         event_subtype: str,
@@ -328,7 +328,7 @@ class AuditLogger:
             ip_address=ip_address,
             metadata={"details": details}
         )
-    
+
     def log_api_request(
         self,
         user_id: str,
@@ -341,7 +341,7 @@ class AuditLogger:
     ):
         """Log API request."""
         status = "success" if 200 <= status_code < 400 else "failure"
-        
+
         self.log_event(
             event_type="api_request",
             action=f"{method} {endpoint}",
@@ -354,7 +354,7 @@ class AuditLogger:
             ip_address=ip_address,
             error=error
         )
-    
+
     def search_logs(
         self,
         event_type: str | None = None,
@@ -365,7 +365,7 @@ class AuditLogger:
         limit: int = 100
     ) -> list[dict[str, Any]]:
         """Search audit logs with filters.
-        
+
         Args:
             event_type: Filter by event type
             user_id: Filter by user ID
@@ -373,7 +373,7 @@ class AuditLogger:
             start_time: Filter by start timestamp
             end_time: Filter by end timestamp
             limit: Maximum number of results
-            
+
         Returns:
             List of matching audit events
         """
@@ -385,14 +385,14 @@ class AuditLogger:
         for log_file in self._log_files_newest_first():
             try:
                 for line in self._lines_newest_first(log_file):
+                    event = self._parse_event(line)
+                    if event is None:
+                        continue
                     try:
-                        event = json.loads(line.decode("utf-8"))
-                        if not isinstance(event, dict):
-                            continue
                         if not self._event_matches(event, event_type, user_id, status, start_time, end_time):
                             continue
-                    except (ValueError, TypeError, RecursionError):
-                        continue
+                    except (ValueError, TypeError):
+                        continue  # unusable timestamp
 
                     results.append(event)
                     if len(results) >= limit:
@@ -403,6 +403,15 @@ class AuditLogger:
                 logger.error("Failed to read audit log (%s)", type(error).__name__)
 
         return results
+
+    @staticmethod
+    def _parse_event(line: bytes) -> dict[str, Any] | None:
+        """Decode one log line; None for anything that is not a JSON object."""
+        try:
+            event = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return None
+        return event if isinstance(event, dict) else None
 
     @staticmethod
     def _lines_newest_first(path: Path) -> Iterator[bytes]:
@@ -456,10 +465,10 @@ class AuditLogger:
             if end_time and event_time > ensure_aware(end_time):
                 return False
         return True
-    
+
     def get_stats(self) -> dict[str, Any]:
         """Get audit log statistics.
-        
+
         Returns:
             Dictionary with log statistics
         """
@@ -469,37 +478,33 @@ class AuditLogger:
             "total_events": 0,
             "event_types": {}
         }
-        
+
         try:
             if self.log_path.exists():
                 stats["file_size_bytes"] = self.log_path.stat().st_size
-                
+
                 # Count events by type
                 with self.log_path.open("rb") as f:
                     for line in f:
-                        try:
-                            event = json.loads(line.decode("utf-8"))
-                            if not isinstance(event, dict):
-                                continue
-                            
-                            event_type = event.get("event_type", "unknown")
-                            if not isinstance(event_type, str):
-                                continue
-                            stats["total_events"] += 1
-                            stats["event_types"][event_type] = stats["event_types"].get(event_type, 0) + 1
-                        except (ValueError, RecursionError):
+                        event = self._parse_event(line)
+                        if event is None:
                             continue
-        
+                        event_type = event.get("event_type", "unknown")
+                        if not isinstance(event_type, str):
+                            continue
+                        stats["total_events"] += 1
+                        stats["event_types"][event_type] = stats["event_types"].get(event_type, 0) + 1
+
         except Exception as e:
             logger.error(f"Failed to get audit stats: {e}")
-        
+
         return stats
 
 
 @lazy_singleton
 def get_audit_logger() -> AuditLogger:
     """Get the global audit logger instance.
-    
+
     Initializes on first call with default configuration.
     """
     return AuditLogger()

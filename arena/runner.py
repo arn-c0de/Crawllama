@@ -32,6 +32,7 @@ from arena.schema import (
     Scenario,
 )
 from arena.scoring import score_scenario
+from arena.statistics import mean
 from arena.store import ArenaStore
 
 
@@ -195,7 +196,7 @@ def _to_metrics(result: DriverResult, latency_ms: float) -> MetricBundle:
 def _summarise(manifest: RunManifest, profile: Profile, results: list[RunResult]) -> RunSummary:
     passed = sum(1 for r in results if r.score.passed)
     failed = len(results) - passed
-    mean_latency = (sum(r.metrics.latency_ms for r in results) / len(results)) if results else 0.0
+    mean_latency = mean(r.metrics.latency_ms for r in results) or 0.0
     return RunSummary(
         run_id=manifest.run_id,
         created_at=manifest.created_at,

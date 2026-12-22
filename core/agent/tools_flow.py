@@ -69,6 +69,29 @@ def _with_current_year(search_query: str, user_query: str) -> str:
     return search_query
 
 
+_WIKI_KEYWORDS = ("wikipedia", "wiki", "enzyklopädie")
+_WEB_SEARCH_PHRASES = (
+    "suche im internet", "suche nach", "search for", "google",
+    "web search", "websearch", "web-search", "find online", "search online",
+    "look up online", "internet search", "web suche", "online suchen",
+    "search the internet", "search in internet", "search in the internet",
+    "search on the internet", "search the web", "search on the web",
+)
+_SEARCH_INTENT_TOKENS = ("search", "suche", "find", "lookup", "look up")
+_WEB_CONTEXT_TOKENS = ("internet", "web", "online", "google", "duckduckgo", "bing")
+_SEARCH_INTENT_PATTERNS = (
+    re.compile(r"(?i)^\s*(?:suche(?:\s+im\s+internet|\s+online)?\s+nach)\s+(.+)$"),
+    re.compile(r"(?i)^\s*(?:search\s+for|find\s+information\s+about|look\s+up|google(?:\s+for)?)\s+(.+)$"),
+)
+# Echoes of the extraction prompt: the LLM answered with no usable term.
+_FAILED_EXTRACTION_MARKERS = (
+    "search term",
+    "return only",
+    "actual search term",
+    "how can i help",
+)
+
+
 class ToolsFlow:
     def __init__(self, agent):
         self.agent = agent
@@ -158,7 +181,7 @@ class ToolsFlow:
     def handle_single_url_processing(self, url: str) -> str:
         """Process single URL and return content."""
         logger.info("URL detected")
-        read_page_tool = next((t for t in self.agent.tools if t.name == "read_page"), None)
+        read_page_tool = self._find_tool("read_page")
         if read_page_tool:
             logger.info("Using read_page tool")
             telemetry.emit("tool.selected", **{"gen_ai.tool.name": "read_page"})
@@ -187,8 +210,7 @@ class ToolsFlow:
         if tool_to_use == "web_search":
             search_query = _with_current_year(search_query, user_query)
 
-        context = self.execute_selected_tool(tool_to_use, search_query, user_query)
-        return context
+        return self.execute_selected_tool(tool_to_use, search_query, user_query)
 
     def decide_which_tool(self, user_query: str) -> str | PluginTool | None:
         """
@@ -202,43 +224,16 @@ class ToolsFlow:
         Returns:
             Built-in name, selected plugin tool, or None if no tool is needed
         """
-        query_lower = user_query.lower()
-
-        if self._has_rag_tool() and any(k in query_lower for k in LOCAL_DOCUMENT_KEYWORDS):
-            logger.info("Selected tool (keyword match): rag_search")
-            return "rag_search"
-
-        if self.is_explicit_web_search_intent(query_lower):
-            logger.info("Selected tool (explicit web intent): web_search")
-            return "web_search"
-
-        if any(keyword in query_lower for keyword in ("wikipedia", "wiki", "enzyklopädie")):
-            logger.info("Selected tool (keyword match): wiki_lookup")
-            return "wiki_lookup"
-
-        if _ARITHMETIC_ONLY.match(user_query):
-            logger.info("No tools needed (arithmetic)")
-            return None
-
-        if _CURRENT_INFO.search(query_lower):
-            logger.info("Selected tool (current-information wording): web_search")
-            return "web_search"
+        decided, tool = self._decide_tool_by_wording(user_query)
+        if decided:
+            return tool
 
         # Truncate query for the decision prompt to avoid oversized context
         decision_query = self.agent.context_manager.truncate(user_query, max_tokens=500)
         options = ["none", "web_search", "wiki_lookup"] + (["rag_search"] if self._has_rag_tool() else [])
         plugin_tools = self._plugin_tools()
         options += [tool.name for tool in plugin_tools]
-        decision_prompt = f"""Question: "{decision_query}"
-
-Which tool does answering this question need?
-- none: timeless general knowledge, math, definitions you know reliably, small talk
-- web_search: current or recent information, news, prices, versions, niche facts
-- wiki_lookup: encyclopedic background on a person, place, event or concept""" + (
-            "\n- rag_search: the user's own locally stored documents" if "rag_search" in options else ""
-        ) + "".join(f"\n- {tool.name}: {tool.description}" for tool in plugin_tools) + f"""
-
-Respond with exactly one word: {", ".join(options)}"""
+        decision_prompt = self._build_tool_decision_prompt(decision_query, options, plugin_tools)
 
         success, raw = safe_execute(
             lambda: self.agent.llm.generate(
@@ -257,6 +252,54 @@ Respond with exactly one word: {", ".join(options)}"""
         tool = _parse_tool_choice(raw, options)
         return next((candidate for candidate in plugin_tools if candidate.name == tool), tool)
 
+    def _decide_tool_by_wording(self, user_query: str) -> tuple[bool, str | None]:
+        """Decide clear cases without the LLM.
+
+        Returns ``(decided, tool)``; ``(True, None)`` means "no tool needed",
+        ``(False, None)`` leaves the decision to the LLM.
+        """
+        query_lower = user_query.lower()
+
+        if self._has_rag_tool() and any(k in query_lower for k in LOCAL_DOCUMENT_KEYWORDS):
+            logger.info("Selected tool (keyword match): rag_search")
+            return True, "rag_search"
+
+        if self.is_explicit_web_search_intent(query_lower):
+            logger.info("Selected tool (explicit web intent): web_search")
+            return True, "web_search"
+
+        if any(keyword in query_lower for keyword in _WIKI_KEYWORDS):
+            logger.info("Selected tool (keyword match): wiki_lookup")
+            return True, "wiki_lookup"
+
+        if _ARITHMETIC_ONLY.match(user_query):
+            logger.info("No tools needed (arithmetic)")
+            return True, None
+
+        if _CURRENT_INFO.search(query_lower):
+            logger.info("Selected tool (current-information wording): web_search")
+            return True, "web_search"
+
+        return False, None
+
+    @staticmethod
+    def _build_tool_decision_prompt(decision_query: str, options: list[str], plugin_tools: list) -> str:
+        """One-word tool-choice prompt listing exactly the tools in *options*."""
+        return f"""Question: "{decision_query}"
+
+Which tool does answering this question need?
+- none: timeless general knowledge, math, definitions you know reliably, small talk
+- web_search: current or recent information, news, prices, versions, niche facts
+- wiki_lookup: encyclopedic background on a person, place, event or concept""" + (
+            "\n- rag_search: the user's own locally stored documents" if "rag_search" in options else ""
+        ) + "".join(f"\n- {tool.name}: {tool.description}" for tool in plugin_tools) + f"""
+
+Respond with exactly one word: {", ".join(options)}"""
+
+    def _find_tool(self, name: str):
+        """The agent's built-in tool called *name*, or None."""
+        return next((t for t in self.agent.tools if t.name == name), None)
+
     def _plugin_tools(self) -> list:
         """Tools of the currently loaded, enabled plugins (never raises)."""
         return active_plugin_tools()
@@ -268,20 +311,11 @@ Respond with exactly one word: {", ".join(options)}"""
         """Detect explicit intent to search the web/internet."""
         query_lower = query.lower()
 
-        web_search_keywords = [
-            "suche im internet", "suche nach", "search for", "google",
-            "web search", "websearch", "web-search", "find online", "search online",
-            "look up online", "internet search", "web suche", "online suchen",
-            "search the internet", "search in internet", "search in the internet",
-            "search on the internet", "search the web", "search on the web"
-        ]
-        if any(keyword in query_lower for keyword in web_search_keywords):
+        if any(keyword in query_lower for keyword in _WEB_SEARCH_PHRASES):
             return True
 
-        search_intent_tokens = ["search", "suche", "find", "lookup", "look up"]
-        web_context_tokens = ["internet", "web", "online", "google", "duckduckgo", "bing"]
-        return any(tok in query_lower for tok in search_intent_tokens) and any(
-            tok in query_lower for tok in web_context_tokens
+        return any(tok in query_lower for tok in _SEARCH_INTENT_TOKENS) and any(
+            tok in query_lower for tok in _WEB_CONTEXT_TOKENS
         )
 
     def extract_search_query(self, user_query: str) -> str:
@@ -336,12 +370,8 @@ Return ONLY the search term, nothing else."""
         if not query:
             return ""
 
-        intent_patterns = [
-            r"(?i)^\s*(?:suche(?:\s+im\s+internet|\s+online)?\s+nach)\s+(.+)$",
-            r"(?i)^\s*(?:search\s+for|find\s+information\s+about|look\s+up|google(?:\s+for)?)\s+(.+)$",
-        ]
-        for pattern in intent_patterns:
-            match = re.match(pattern, query)
+        for pattern in _SEARCH_INTENT_PATTERNS:
+            match = pattern.match(query)
             if match:
                 return self._normalize_extracted_query(match.group(1))
 
@@ -356,14 +386,8 @@ Return ONLY the search term, nothing else."""
         query = re.sub(r"[\s\.\,\;\:\!\?\u2026]+$", "", query).strip()
 
         # Reject obvious non-queries from failed extraction.
-        bad_markers = (
-            "search term",
-            "return only",
-            "actual search term",
-            "how can i help",
-        )
         lowered = query.lower()
-        if any(marker in lowered for marker in bad_markers):
+        if any(marker in lowered for marker in _FAILED_EXTRACTION_MARKERS):
             return ""
 
         return query
@@ -436,7 +460,7 @@ Return ONLY the search term, nothing else."""
 
     def execute_wiki_search(self, search_query: str, original_query: str) -> str:
         """Execute Wikipedia search and return content."""
-        wiki_tool = next((t for t in self.agent.tools if t.name == "wiki_lookup"), None)
+        wiki_tool = self._find_tool("wiki_lookup")
         if not wiki_tool:
             return ""
 
@@ -454,7 +478,7 @@ Return ONLY the search term, nothing else."""
 
     def execute_rag_search(self, search_query: str) -> str:
         """Execute RAG search and return context."""
-        rag_tool = next((t for t in self.agent.tools if t.name == "rag_search"), None)
+        rag_tool = self._find_tool("rag_search")
         if not rag_tool:
             return ""
 

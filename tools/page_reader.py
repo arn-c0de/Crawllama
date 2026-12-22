@@ -3,8 +3,7 @@ import html
 import logging
 import re
 import unicodedata
-import urllib.parse
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, unquote_plus, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -16,6 +15,47 @@ from utils.safe_fetch import safe_get
 from utils.text_cleaner import get_text_cleaner
 
 logger = logging.getLogger("crawllama")
+
+# Fetch limits (seconds / MB) per kind of page
+_FETCH_TIMEOUT_SECONDS = 10
+_MAX_PAGE_SIZE_MB = 20
+_MAX_CONTACT_PAGE_SIZE_MB = 10
+_MAX_METADATA_PAGE_SIZE_MB = 5
+
+# Caps on what read_page appends to the page text
+_MAX_CONTACT_SUBPAGES = 3
+_MAX_PHONES_SMART = 5
+_MAX_PHONES_SIMPLE = 3
+_MAX_LISTED_CONTACT_PAGES = 10
+_MAX_LISTED_OTHER_PAGES = 15
+
+# URL schemes neutralized in text shown to users
+_DANGEROUS_PROTOCOLS = (
+    'javascript:', 'data:', 'vbscript:', 'file:',
+    'about:', 'jar:', 'res:', 'ms-its:', 'mhtml:',
+)
+
+# Fragment keywords that make an anchor link worth keeping
+_IMPORTANT_ANCHORS = ('kontakt', 'contact', 'about', 'uber', 'impressum', 'datenschutz', 'privacy')
+
+# Path/query/fragment keywords that mark a potential contact page
+_CONTACT_KEYWORDS = (
+    'kontakt', 'contact', 'impressum', 'imprint',
+    'about', 'uber', 'über', 'datenschutz', 'privacy',
+    'anfahrt', 'location', 'team', 'unternehmen', 'company',
+)
+
+# Containers that usually hold a page's main article, most specific first
+_MAIN_CONTENT_SELECTORS = (
+    "article",
+    "main",
+    "[role='main']",
+    ".main-content",
+    "#main-content",
+    ".article-content",
+    ".post-content",
+)
+
 
 def sanitize_for_output(text: str) -> str:
     """
@@ -40,12 +80,7 @@ def sanitize_for_output(text: str) -> str:
     text = html.escape(text)
     
     # 2. Remove dangerous URL protocols
-    dangerous_protocols = [
-        'javascript:', 'data:', 'vbscript:', 'file:',
-        'about:', 'jar:', 'res:', 'ms-its:', 'mhtml:'
-    ]
-    
-    for proto in dangerous_protocols:
+    for proto in _DANGEROUS_PROTOCOLS:
         # Case-insensitive replacement
         text = re.sub(
             re.escape(proto),
@@ -87,10 +122,10 @@ _INJECTION_PATTERNS = [
 
 def _url_decode_repeated(content: str, plus_as_space: bool, rounds: int = 3) -> str:
     """URL-decode up to ``rounds`` times to defeat multi-level encoding."""
-    unquote = urllib.parse.unquote_plus if plus_as_space else urllib.parse.unquote
+    decode = unquote_plus if plus_as_space else unquote
     for _ in range(rounds):
         try:
-            decoded = unquote(content)
+            decoded = decode(content)
         except (TypeError, ValueError, UnicodeDecodeError):
             break
         if decoded == content:
@@ -189,9 +224,6 @@ def extract_links(html: str, base_url: str) -> list[str]:
     links = []
     base_domain = urlparse(base_url).netloc
 
-    # Important anchor keywords to keep
-    important_anchors = ['kontakt', 'contact', 'about', 'uber', 'impressum', 'datenschutz', 'privacy']
-
     for link in soup.find_all("a", href=True):
         href = link.get("href")
         # Convert relative URLs to absolute
@@ -203,7 +235,7 @@ def extract_links(html: str, base_url: str) -> list[str]:
             if "#" in absolute_url:
                 parts = absolute_url.split("#")
                 anchor = parts[1].lower() if len(parts) > 1 else ""
-                if not any(keyword in anchor for keyword in important_anchors):
+                if not any(keyword in anchor for keyword in _IMPORTANT_ANCHORS):
                     absolute_url = parts[0]
 
             if absolute_url and absolute_url not in links:
@@ -222,25 +254,19 @@ def find_contact_pages(links: list[str]) -> list[str]:
     Returns:
         List of potential contact page URLs
     """
-    contact_keywords = [
-        'kontakt', 'contact', 'impressum', 'imprint',
-        'about', 'uber', 'über', 'datenschutz', 'privacy',
-        'anfahrt', 'location', 'team', 'unternehmen', 'company'
-    ]
-
     contact_pages = []
     for link in links:
         # Path, query and fragment only: on "kontakt-mueller.de" or
         # "company.com" the domain matched and EVERY link became a contact page.
         parsed = urlparse(link)
         target = f"{parsed.path}?{parsed.query}#{parsed.fragment}".lower()
-        if any(keyword in target for keyword in contact_keywords):
+        if any(keyword in target for keyword in _CONTACT_KEYWORDS):
             contact_pages.append(link)
 
     return contact_pages
 
 
-def search_contact_info(url: str, max_subpages: int = 3, main_html: str | None = None) -> dict:
+def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, main_html: str | None = None) -> dict:
     """
     Intelligently search for contact information on a website.
 
@@ -286,7 +312,9 @@ def search_contact_info(url: str, max_subpages: int = 3, main_html: str | None =
             for contact_url in contact_pages[:max_subpages]:
                 try:
                     logger.info("Checking contact page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
-                    subpage_response = safe_get(contact_url, timeout=10, max_size_mb=10)
+                    subpage_response = safe_get(
+                        contact_url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_CONTACT_PAGE_SIZE_MB
+                    )
                     if subpage_response:
                         content_type = subpage_response.headers.get("Content-Type", "")
                         if "text/html" not in content_type:
@@ -313,7 +341,7 @@ def search_contact_info(url: str, max_subpages: int = 3, main_html: str | None =
 def _fetch_html_page(url: str) -> requests.Response | None:
     """Fetch a URL via safe_get and return the response only if it is HTML."""
     # Fetch with safe_get (includes retry, rate limiting, robots.txt, size limit)
-    response = safe_get(url, timeout=10, max_size_mb=20)
+    response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_PAGE_SIZE_MB)
 
     if response is None:
         logger.warning("Failed to fetch page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
@@ -365,11 +393,11 @@ def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool)
     if smart_contact_search:
         # Use intelligent contact search
         # Reuse the page read_page already fetched instead of loading it again
-        all_contacts = search_contact_info(url, max_subpages=3, main_html=page_html)
+        all_contacts = search_contact_info(url, max_subpages=_MAX_CONTACT_SUBPAGES, main_html=page_html)
         return _build_contact_block(
             all_contacts["emails"],
             all_contacts["phones"],
-            phone_limit=5,
+            phone_limit=_MAX_PHONES_SMART,
             pages_checked=all_contacts["pages_checked"],
         )
 
@@ -378,7 +406,7 @@ def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool)
     return _build_contact_block(
         contact_info["emails"],
         contact_info["phones"],
-        phone_limit=3,
+        phone_limit=_MAX_PHONES_SIMPLE,
     )
 
 
@@ -395,7 +423,7 @@ def _build_link_blocks(page_html: str, url: str) -> list[str]:
     if contact_pages:
         links_block = f"\n--- Contact Subpages ({len(contact_pages)}) ---\n"
         # Sanitize URLs to prevent XSS in links
-        safe_contact_pages = [sanitize_for_output(link) for link in contact_pages[:10]]
+        safe_contact_pages = [sanitize_for_output(link) for link in contact_pages[:_MAX_LISTED_CONTACT_PAGES]]
         links_block += "\n".join(f"- {link}" for link in safe_contact_pages)
         blocks.append(links_block)
 
@@ -404,10 +432,10 @@ def _build_link_blocks(page_html: str, url: str) -> list[str]:
     if other_pages:
         other_block = f"\n--- Additional Subpages ({len(other_pages)}) ---\n"
         # Sanitize URLs to prevent XSS in links
-        safe_other_pages = [sanitize_for_output(link) for link in other_pages[:15]]
+        safe_other_pages = [sanitize_for_output(link) for link in other_pages[:_MAX_LISTED_OTHER_PAGES]]
         other_block += "\n".join(f"- {link}" for link in safe_other_pages)
-        if len(other_pages) > 15:
-            other_block += f"\n... and {len(other_pages) - 15} more"
+        if len(other_pages) > _MAX_LISTED_OTHER_PAGES:
+            other_block += f"\n... and {len(other_pages) - _MAX_LISTED_OTHER_PAGES} more"
         blocks.append(other_block)
 
     return blocks
@@ -496,17 +524,7 @@ def extract_main_content(html: str) -> str | None:
     soup = BeautifulSoup(html, HTML_PARSER)
 
     # Try to find main content containers
-    main_selectors = [
-        "article",
-        "main",
-        "[role='main']",
-        ".main-content",
-        "#main-content",
-        ".article-content",
-        ".post-content"
-    ]
-
-    for selector in main_selectors:
+    for selector in _MAIN_CONTENT_SELECTORS:
         main_content = soup.select_one(selector)
         if main_content:
             return get_text_cleaner().clean_html(str(main_content))
@@ -526,7 +544,7 @@ def extract_metadata(url: str) -> dict:
         Dictionary with metadata (title, description, etc.)
     """
     try:
-        response = safe_get(url, timeout=10, max_size_mb=5)
+        response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_METADATA_PAGE_SIZE_MB)
         if response is None:
             return {"url": url, "title": "", "description": "", "keywords": []}
 

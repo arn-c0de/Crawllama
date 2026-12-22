@@ -7,6 +7,10 @@ import logging
 
 logger = logging.getLogger("crawllama")
 
+# Defaults used wherever the config does not name an Ollama endpoint/model
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = "qwen3:8b"
+
 # Model name -> total context window in tokens
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     # OpenAI

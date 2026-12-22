@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
 
-from api.security_config import API_KEY, hash_api_key_for_logging
+from api.security_config import API_KEY, derive_key_identity
 from core.memory.store import MemoryStore, use_memory_store
 from core.osint.compliance import use_osint_principal
 from utils.secure_hash import hmac_sha256_hex
@@ -62,7 +62,7 @@ def principal_memory(principal_id: str):
 
 @contextmanager
 def _principal_memory_store(principal_id: str):
-    if principal_id in {"dev", hash_api_key_for_logging(API_KEY)}:
+    if principal_id in {"dev", derive_key_identity(API_KEY)}:
         with legacy_memory_lock:
             store = memory_store
             if store is None:

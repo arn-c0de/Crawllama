@@ -2,7 +2,7 @@
 
 Provides secure API key lifecycle management with support for:
 - Multiple active keys per user
-- Graceful key rotation without downtime  
+- Graceful key rotation without downtime
 - Key expiration and auto-revocation
 - Key usage tracking
 - Audit trail for key operations
@@ -16,13 +16,13 @@ Security Features:
 
 Example Usage:
     key_manager = APIKeyManager()
-    
+
     # Generate new key
     new_key = key_manager.generate_key(user_id="user_123")
-    
+
     # Validate key
     is_valid, user_id = key_manager.validate_key(api_key="...")
-    
+
     # Rotate keys
     old_key = "..."
     new_key = key_manager.rotate_key(old_key)
@@ -49,9 +49,18 @@ from utils.singleton import lazy_singleton
 logger = Logger.get(__name__)
 
 
+def _parse_timestamp(value: str | None) -> datetime | None:
+    """Parse a stored ISO timestamp as an aware datetime (None stays None)."""
+    return ensure_aware(datetime.fromisoformat(value)) if value else None
+
+
+def _format_timestamp(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
 class APIKey:
     """Represents an API key with metadata."""
-    
+
     def __init__(
         self,
         key_id: str,
@@ -71,20 +80,20 @@ class APIKey:
         self.last_used = last_used
         self.is_active = is_active
         self.metadata = metadata or {}
-    
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for storage."""
         return {
             "key_id": self.key_id,
             "key_hash": self.key_hash,
             "user_id": self.user_id,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
-            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
-            "last_used": self.last_used.isoformat() if self.last_used else None,
+            "created_at": _format_timestamp(self.created_at),
+            "expires_at": _format_timestamp(self.expires_at),
+            "last_used": _format_timestamp(self.last_used),
             "is_active": self.is_active,
             "metadata": self.metadata
         }
-    
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'APIKey':
         """Create from dictionary."""
@@ -92,13 +101,13 @@ class APIKey:
             key_id=data["key_id"],
             key_hash=data["key_hash"],
             user_id=data["user_id"],
-            created_at=ensure_aware(datetime.fromisoformat(data["created_at"])) if data.get("created_at") else None,
-            expires_at=ensure_aware(datetime.fromisoformat(data["expires_at"])) if data.get("expires_at") else None,
-            last_used=ensure_aware(datetime.fromisoformat(data["last_used"])) if data.get("last_used") else None,
+            created_at=_parse_timestamp(data.get("created_at")),
+            expires_at=_parse_timestamp(data.get("expires_at")),
+            last_used=_parse_timestamp(data.get("last_used")),
             is_active=data.get("is_active", True),
             metadata=data.get("metadata", {})
         )
-    
+
     def is_expired(self) -> bool:
         """Check if key is expired."""
         if not self.expires_at:
@@ -108,7 +117,7 @@ class APIKey:
 
 class APIKeyManager:
     """Manage API key lifecycle with rotation support."""
-    
+
     def __init__(
         self,
         redis_url: str | None = None,
@@ -118,7 +127,7 @@ class APIKeyManager:
         storage_file: str = "data/api_keys.json"
     ):
         """Initialize API key manager.
-        
+
         Args:
             redis_url: Redis connection URL
             max_keys_per_user: Maximum active keys per user
@@ -135,7 +144,7 @@ class APIKeyManager:
             self.storage_file.parent.chmod(0o700)
         except OSError as e:  # unsupported filesystem / Windows
             logger.debug(f"Could not restrict permissions on key store dir: {e}")
-        
+
         # Secret for key hashing (see _load_or_create_secret for resolution).
         self.secret = self._load_or_create_secret()
 
@@ -188,7 +197,7 @@ class APIKeyManager:
     def _hash_key(self, api_key: str) -> str:
         """Hash API key for secure storage."""
         return hmac_sha256_hex(api_key, key=self.secret)
-    
+
     def generate_key(
         self,
         user_id: str,
@@ -196,23 +205,24 @@ class APIKeyManager:
         metadata: dict[str, Any] | None = None
     ) -> tuple[str, str]:
         """Generate a new API key.
-        
+
         Args:
             user_id: User identifier
             expiry_days: Days until expiration (None = use default, 0 = no expiry)
             metadata: Optional key metadata
-            
+
         Returns:
             Tuple of (plaintext_key, key_id)
         """
-        # Calculate expiry
-        expiry_days = expiry_days if expiry_days is not None else self.default_expiry_days
-        if expiry_days < 0:
+        return self._issue_key(user_id, self._expiry_from_days(expiry_days), metadata)
+
+    def _expiry_from_days(self, expiry_days: int | None) -> datetime | None:
+        """Expiry timestamp for *expiry_days* (None = default, 0 = no expiry)."""
+        days = self.default_expiry_days if expiry_days is None else expiry_days
+        if days < 0:
             # A negative value used to mean "never expires" (only > 0 set a date)
             raise ValueError("expiry_days must be 0 (no expiry) or positive")
-        expires_at = utcnow() + timedelta(days=expiry_days) if expiry_days > 0 else None
-
-        return self._issue_key(user_id, expires_at, metadata)
+        return utcnow() + timedelta(days=days) if days > 0 else None
 
     def _issue_key(
         self, user_id: str, expires_at: datetime | None, metadata: dict[str, Any] | None,
@@ -222,7 +232,7 @@ class APIKeyManager:
         plaintext_key = secrets.token_urlsafe(32)
         key_hash = self._hash_key(plaintext_key)
         key_id = secrets.token_urlsafe(16)
-        
+
         # Create API key object
         api_key = APIKey(
             key_id=key_id,
@@ -232,20 +242,20 @@ class APIKeyManager:
             expires_at=expires_at,
             metadata=metadata or {}
         )
-        
+
         # Store key
         self._store_key(api_key, source_hash)
-        
+
         logger.info(f"Generated API key, expires: {expires_at}")
-        
+
         return plaintext_key, key_id
-    
+
     def validate_key(self, api_key: str) -> tuple[bool, str | None]:
         """Validate an API key.
-        
+
         Args:
             api_key: Plaintext API key
-            
+
         Returns:
             Tuple of (is_valid, user_id)
         """
@@ -263,18 +273,18 @@ class APIKeyManager:
         else:
             key.last_used = utcnow()
         return key
-    
+
     def rotate_key(
         self,
         old_key: str,
         expiry_days: int | None = None
     ) -> tuple[str, str]:
         """Rotate an API key (generate new, keep old active temporarily).
-        
+
         Args:
             old_key: Current API key to rotate
             expiry_days: Days until new key expiration
-            
+
         Returns:
             Tuple of (new_plaintext_key, new_key_id)
         """
@@ -282,10 +292,7 @@ class APIKeyManager:
         if source is None or not source.is_active:
             raise ValueError("Invalid or expired API key")
 
-        days = self.default_expiry_days if expiry_days is None else expiry_days
-        if days < 0:
-            raise ValueError("expiry_days must be 0 (no expiry) or positive")
-        expires_at = utcnow() + timedelta(days=days) if days > 0 else None
+        expires_at = self._expiry_from_days(expiry_days)
         if source.expires_at is not None and (expires_at is None or source.expires_at < expires_at):
             expires_at = source.expires_at
 
@@ -294,7 +301,7 @@ class APIKeyManager:
         )
         logger.info("Rotated API key, new key_id: %s", new_key_id)
         return new_key, new_key_id
-    
+
     def get_key_owner(self, key_id: str) -> str | None:
         """Return the owning user_id for a key id, or None if unknown.
 
@@ -306,18 +313,18 @@ class APIKeyManager:
 
     def revoke_key(self, key_id: str) -> bool:
         """Revoke (deactivate) an API key.
-        
+
         Args:
             key_id: Key ID to revoke
-            
+
         Returns:
             True if revoked, False if not found
         """
         stored_key = self._get_key_by_id(key_id)
-        
+
         if not stored_key:
             return False
-        
+
         if self._update_key(stored_key.key_hash, self._deactivate_key) is None:
             return False
 
@@ -328,30 +335,30 @@ class APIKeyManager:
     def _deactivate_key(key: APIKey) -> APIKey:
         key.is_active = False
         return key
-    
+
     def list_keys(
         self,
         user_id: str,
         active_only: bool = False
     ) -> list[dict[str, Any]]:
         """List API keys for a user.
-        
+
         Args:
             user_id: User identifier
             active_only: Only return active keys
-            
+
         Returns:
             List of key metadata (no plaintext keys)
         """
         keys = self._get_keys_by_user(user_id)
-        
+
         # Older records stored the source hash in rotation metadata. Resolve it
         # against all owned keys, including revoked ones, before filtering.
         source_ids = {key.key_hash: key.key_id for key in keys}
         public_ids = set(source_ids.values())
         if active_only:
             keys = [k for k in keys if k.is_active and not k.is_expired()]
-        
+
         # Convert to display format (hide key hash)
         result = []
         for key in keys:
@@ -365,16 +372,16 @@ class APIKeyManager:
                         metadata["rotated_from"] = source
             result.append({
                 "key_id": key.key_id,
-                "created_at": key.created_at.isoformat() if key.created_at else None,
-                "expires_at": key.expires_at.isoformat() if key.expires_at else None,
-                "last_used": key.last_used.isoformat() if key.last_used else None,
+                "created_at": _format_timestamp(key.created_at),
+                "expires_at": _format_timestamp(key.expires_at),
+                "last_used": _format_timestamp(key.last_used),
                 "is_active": key.is_active,
                 "is_expired": key.is_expired(),
                 "metadata": metadata
             })
-        
+
         return result
-    
+
     @property
     def _redis_marker(self) -> Path:
         return self.storage_file.with_name(f"{self.storage_file.name}.redis")
