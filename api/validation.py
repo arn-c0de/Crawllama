@@ -19,6 +19,10 @@ from api.constants import (
 from utils.sanitize import redact_urls_in_text
 
 
+def _bad_request(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
 def validate_plugin_name(plugin_name: str) -> str:
     """
     Validate plugin name to prevent path traversal attacks.
@@ -41,10 +45,7 @@ def validate_plugin_name(plugin_name: str) -> str:
         HTTPException: If validation fails
     """
     if not plugin_name:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Plugin name cannot be empty."
-        )
+        raise _bad_request("Plugin name cannot be empty.")
 
     # 1. Unicode normalization (NFKC) to prevent Unicode bypass attacks
     # This converts characters like . (Unicode dot) to actual dot
@@ -52,32 +53,20 @@ def validate_plugin_name(plugin_name: str) -> str:
 
     # 2. Length limit to prevent excessively long names
     if len(plugin_name) > MAX_PLUGIN_NAME_LENGTH:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Plugin name too long. Maximum {MAX_PLUGIN_NAME_LENGTH} characters allowed."
-        )
+        raise _bad_request(f"Plugin name too long. Maximum {MAX_PLUGIN_NAME_LENGTH} characters allowed.")
 
     # 3. Whitelist-based validation - only alphanumeric, underscore, and hyphen
     if not PLUGIN_NAME_PATTERN.match(plugin_name):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid plugin name. Only alphanumeric, underscore, and hyphen allowed."
-        )
+        raise _bad_request("Invalid plugin name. Only alphanumeric, underscore, and hyphen allowed.")
 
     # 4. Prevent path traversal patterns
     for pattern in DANGEROUS_PLUGIN_NAME_PATTERNS:
         if pattern in plugin_name:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid plugin name. Path traversal or dangerous characters detected."
-            )
+            raise _bad_request("Invalid plugin name. Path traversal or dangerous characters detected.")
 
     # 5. Forbidden names blacklist
     if plugin_name.lower() in FORBIDDEN_PLUGIN_NAMES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Plugin name is forbidden."
-        )
+        raise _bad_request("Plugin name is forbidden.")
 
     # 6. Verify that constructed path stays within plugins directory
     plugin_path = os.path.join("plugins", plugin_name)
@@ -85,10 +74,7 @@ def validate_plugin_name(plugin_name: str) -> str:
 
     # Ensure the normalized path still starts with "plugins"
     if not plugin_path_normalized.startswith("plugins" + os.sep):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid plugin path. Security violation detected."
-        )
+        raise _bad_request("Invalid plugin path. Security violation detected.")
 
     return plugin_name
 
@@ -96,10 +82,7 @@ def validate_plugin_name(plugin_name: str) -> str:
 def validate_memory_category(category: str) -> str:
     """Validate memory category against whitelist."""
     if category not in VALID_MEMORY_CATEGORIES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid category. Must be one of: {', '.join(sorted(VALID_MEMORY_CATEGORIES))}"
-        )
+        raise _bad_request(f"Invalid category. Must be one of: {', '.join(sorted(VALID_MEMORY_CATEGORIES))}")
     return category
 
 

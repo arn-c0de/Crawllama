@@ -8,6 +8,11 @@ from collections import defaultdict
 from pathlib import Path
 
 
+def _first_docstring_line(node) -> str:
+    """First line of a node's docstring, or an empty string."""
+    return (ast.get_docstring(node) or "").split('\n')[0]
+
+
 class FunctionExtractor(ast.NodeVisitor):
     """Extract functions and classes from Python AST."""
     
@@ -17,73 +22,38 @@ class FunctionExtractor(ast.NodeVisitor):
         self.classes = []
         self.current_class = None
         
+    def _record_function(self, node, is_async: bool) -> None:
+        """Record a (possibly async) function definition and visit its body."""
+        return_type = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+
+        self.functions.append({
+            'name': node.name,
+            'args': [arg.arg for arg in node.args.args],
+            'return_type': return_type,
+            'docstring': _first_docstring_line(node),
+            'lineno': node.lineno,
+            'is_async': is_async,
+            'class': self.current_class
+        })
+        self.generic_visit(node)
+
     def visit_FunctionDef(self, node):
         """Visit function definition."""
-        # Get function signature
-        args = [arg.arg for arg in node.args.args]
-        
-        # Get return annotation if exists
-        return_type = ""
-        if node.returns:
-            return_type = f" -> {ast.unparse(node.returns)}"
-        
-        # Get docstring
-        docstring = ast.get_docstring(node) or ""
-        first_line = docstring.split('\n')[0] if docstring else ""
-        
-        func_info = {
-            'name': node.name,
-            'args': args,
-            'return_type': return_type,
-            'docstring': first_line,
-            'lineno': node.lineno,
-            'is_async': False,
-            'class': self.current_class
-        }
-        
-        self.functions.append(func_info)
-        self.generic_visit(node)
-    
+        self._record_function(node, is_async=False)
+
     def visit_AsyncFunctionDef(self, node):
         """Visit async function definition."""
-        args = [arg.arg for arg in node.args.args]
-        return_type = ""
-        if node.returns:
-            return_type = f" -> {ast.unparse(node.returns)}"
-        
-        docstring = ast.get_docstring(node) or ""
-        first_line = docstring.split('\n')[0] if docstring else ""
-        
-        func_info = {
-            'name': node.name,
-            'args': args,
-            'return_type': return_type,
-            'docstring': first_line,
-            'lineno': node.lineno,
-            'is_async': True,
-            'class': self.current_class
-        }
-        
-        self.functions.append(func_info)
-        self.generic_visit(node)
-    
+        self._record_function(node, is_async=True)
+
     def visit_ClassDef(self, node):
         """Visit class definition."""
-        docstring = ast.get_docstring(node) or ""
-        first_line = docstring.split('\n')[0] if docstring else ""
-        
-        # Get base classes
-        bases = [ast.unparse(base) for base in node.bases]
-        
-        class_info = {
+        self.classes.append({
             'name': node.name,
-            'bases': bases,
-            'docstring': first_line,
+            'bases': [ast.unparse(base) for base in node.bases],
+            'docstring': _first_docstring_line(node),
             'lineno': node.lineno
-        }
-        
-        self.classes.append(class_info)
-        
+        })
+
         # Visit methods
         old_class = self.current_class
         self.current_class = node.name
@@ -105,6 +75,15 @@ def extract_from_file(filepath: Path) -> tuple[list[dict], list[dict]]:
     except Exception as e:
         print(f"Error processing {filepath}: {e}")
         return [], []
+
+
+def _count_totals(results: dict[str, tuple[list[dict], list[dict]]]) -> tuple[int, int, int]:
+    """Return (files, functions, classes) counted over the scan results."""
+    return (
+        len(results),
+        sum(len(funcs) for funcs, _ in results.values()),
+        sum(len(classes) for _, classes in results.values()),
+    )
 
 
 def scan_project(root_dir: Path) -> dict[str, tuple[list[dict], list[dict]]]:
@@ -137,6 +116,15 @@ def scan_project(root_dir: Path) -> dict[str, tuple[list[dict], list[dict]]]:
     return results
 
 
+def _write_function(out_file, func: dict, indent: str, keyword: str = "") -> None:
+    """Write one function/method entry with its docstring line."""
+    prefix = "async " if func['is_async'] else ""
+    args_str = ", ".join(func['args'])
+    out_file.write(f"{indent}- {prefix}{keyword}{func['name']}({args_str}){func['return_type']}\n")
+    if func['docstring']:
+        out_file.write(f"{indent}  → {func['docstring']}\n")
+
+
 def generate_report(results: dict[str, tuple[list[dict], list[dict]]], output_file: Path):
     """Generate comprehensive function overview."""
     
@@ -146,9 +134,7 @@ def generate_report(results: dict[str, tuple[list[dict], list[dict]]], output_fi
         out_file.write("Complete analysis of all functions and classes\n\n")
         
         # Count statistics
-        total_files = len(results)
-        total_functions = sum(len(funcs) for funcs, _ in results.values())
-        total_classes = sum(len(classes) for _, classes in results.values())
+        total_files, total_functions, total_classes = _count_totals(results)
         
         out_file.write("STATISTICS:\n")
         out_file.write(f"- Files analyzed: {total_files}\n")
@@ -199,22 +185,14 @@ def generate_report(results: dict[str, tuple[list[dict], list[dict]]], output_fi
                     
                     # Standalone functions
                     for func in standalone:
-                        prefix = "async " if func['is_async'] else ""
-                        args_str = ", ".join(func['args'])
-                        out_file.write(f"  - {prefix}def {func['name']}({args_str}){func['return_type']}\n")
-                        if func['docstring']:
-                            out_file.write(f"    → {func['docstring']}\n")
-                    
+                        _write_function(out_file, func, indent="  ", keyword="def ")
+
                     # Class methods
                     for class_name in sorted(by_class.keys()):
                         out_file.write(f"\n  **Class {class_name}:**\n")
                         for func in by_class[class_name]:
-                            prefix = "async " if func['is_async'] else ""
-                            args_str = ", ".join(func['args'])
-                            out_file.write(f"    - {prefix}{func['name']}({args_str}){func['return_type']}\n")
-                            if func['docstring']:
-                                out_file.write(f"      → {func['docstring']}\n")
-                
+                            _write_function(out_file, func, indent="    ")
+
                 out_file.write("\n" + "-"*80 + "\n\n")
         
         out_file.write("\n" + "="*80 + "\n")
@@ -236,9 +214,7 @@ def main():
 
     print(f"✅ Report created: {output_file}")
     print("\nStatistics:")
-    total_files = len(results)
-    total_functions = sum(len(funcs) for funcs, _ in results.values())
-    total_classes = sum(len(classes) for _, classes in results.values())
+    total_files, total_functions, total_classes = _count_totals(results)
     print(f"  Files: {total_files}")
     print(f"  Functions: {total_functions}")
     print(f"  Classes: {total_classes}")

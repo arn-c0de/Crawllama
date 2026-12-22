@@ -193,21 +193,17 @@ class RobotsChecker:
         robots_url = self._get_robots_url(url)
 
         with self.lock:
-            # Check cache
-            now = time.time()
-            if robots_url in self.parsers:
-                last_fetch = self.last_fetch.get(robots_url, 0)
-                if now - last_fetch < self.cache_ttl:
-                    parser = self.parsers[robots_url]
-                    can_fetch = parser.can_fetch(self.user_agent, url)
-                    logger.debug(f"robots.txt check for {url}: {can_fetch}")
-                    return can_fetch
-
-            # Fetch new robots.txt
-            parser = self._fetch_robots(robots_url)
+            parser = self._current_parser(robots_url)
             can_fetch = parser.can_fetch(self.user_agent, url)
             logger.debug(f"robots.txt check for {url}: {can_fetch}")
             return can_fetch
+
+    def _current_parser(self, robots_url: str) -> RobotFileParser:
+        """Cached parser while it is fresh, else a newly fetched one (caller holds the lock)."""
+        parser = self.parsers.get(robots_url)
+        if parser is not None and time.time() - self.last_fetch.get(robots_url, 0) < self.cache_ttl:
+            return parser
+        return self._fetch_robots(robots_url)
 
     def get_crawl_delay(self, url: str) -> float | None:
         """
@@ -222,10 +218,7 @@ class RobotsChecker:
         robots_url = self._get_robots_url(url)
 
         with self.lock:
-            parser = self.parsers.get(robots_url)
-            if parser is None or time.time() - self.last_fetch[robots_url] >= self.cache_ttl:
-                parser = self._fetch_robots(robots_url)
-            delay = parser.crawl_delay(self.user_agent)
+            delay = self._current_parser(robots_url).crawl_delay(self.user_agent)
             return float(delay) if delay else None
 
     def clear_cache(self, domain: str | None = None):

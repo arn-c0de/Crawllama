@@ -5,6 +5,23 @@ from rich.table import Table
 from cli.ui import console
 from core.agent import SearchAgent
 
+# Context usage (percent) below which the usage bar is green / yellow
+_USAGE_OK_PERCENT = 50
+_USAGE_WARN_PERCENT = 80
+# Width of the usage bar: one block per this many percent
+_PERCENT_PER_BAR_BLOCK = 2
+_SEARCH_QUERY_PREVIEW_CHARS = 50
+
+# Memory summary rows: (label padded to the value column, summary key)
+_MEMORY_SUMMARY_ROWS = (
+    ("📧 Emails:      ", "emails"),
+    ("📱 Phones:      ", "phones"),
+    ("🌐 IPs:         ", "ips"),
+    ("👤 Usernames:   ", "usernames"),
+    ("🔗 Domains:     ", "domains"),
+    ("📝 Notes:       ", "notes"),
+)
+
 
 def _count_session_tokens(agent: SearchAgent) -> tuple[int, int]:
     """Count tokens used by the conversation history and saved search results."""
@@ -27,6 +44,9 @@ def _build_context_table(conversation_tokens: int, search_results_tokens: int,
                          max_tokens: int, usage_percent: float):
     """Build the context usage table."""
 
+    def share(tokens: int) -> str:
+        return f"{(tokens/max_tokens*100):.1f}%" if max_tokens > 0 else "0%"
+
     table = Table(title="Context Usage Tracker", show_header=True, header_style="bold cyan")
     table.add_column("Source", style="cyan", width=20)
     table.add_column("Tokens", style="yellow", justify="right", width=12)
@@ -35,12 +55,12 @@ def _build_context_table(conversation_tokens: int, search_results_tokens: int,
     table.add_row(
         "Conversation",
         f"{conversation_tokens:,}",
-        f"{(conversation_tokens/max_tokens*100):.1f}%" if max_tokens > 0 else "0%"
+        share(conversation_tokens)
     )
     table.add_row(
         "Search Results",
         f"{search_results_tokens:,}",
-        f"{(search_results_tokens/max_tokens*100):.1f}%" if max_tokens > 0 else "0%"
+        share(search_results_tokens)
     )
     table.add_row(
         "[bold]Total Used[/bold]",
@@ -63,15 +83,17 @@ def _build_context_table(conversation_tokens: int, search_results_tokens: int,
 def _print_usage_bar(usage_percent: float) -> None:
     """Print a colored visual progress bar for the context usage."""
     # Determine color based on usage
-    if usage_percent < 50:
+    if usage_percent < _USAGE_OK_PERCENT:
         color = "green"
-    elif usage_percent < 80:
+    elif usage_percent < _USAGE_WARN_PERCENT:
         color = "yellow"
     else:
         color = "red"
 
     console.print("\n[bold]Context Usage:[/bold]")
-    console.print(f"[{color}]{'█' * int(usage_percent / 2)}[/{color}]{'░' * int((100 - usage_percent) / 2)} {usage_percent:.1f}%")
+    filled = int(usage_percent / _PERCENT_PER_BAR_BLOCK)
+    empty = int((100 - usage_percent) / _PERCENT_PER_BAR_BLOCK)
+    console.print(f"[{color}]{'█' * filled}[/{color}]{'░' * empty} {usage_percent:.1f}%")
 
 
 def _print_session_info(agent: SearchAgent) -> None:
@@ -82,7 +104,7 @@ def _print_session_info(agent: SearchAgent) -> None:
     )
     console.print(f"  • Saved Search Results: {len(agent.session.last_search_results)}")
     if agent.session.last_search_query:
-        console.print(f"  • Last Search: '{agent.session.last_search_query[:50]}...'")
+        console.print(f"  • Last Search: '{agent.session.last_search_query[:_SEARCH_QUERY_PREVIEW_CHARS]}...'")
 
 
 def _print_memory_summary() -> None:
@@ -93,12 +115,8 @@ def _print_memory_summary() -> None:
         summary = memory.get_summary()
 
         console.print("\n[bold cyan]💾 Memory Store:[/bold cyan]")
-        console.print(f"  📧 Emails:      {summary['emails']:,}")
-        console.print(f"  📱 Phones:      {summary['phones']:,}")
-        console.print(f"  🌐 IPs:         {summary['ips']:,}")
-        console.print(f"  👤 Usernames:   {summary['usernames']:,}")
-        console.print(f"  🔗 Domains:     {summary['domains']:,}")
-        console.print(f"  📝 Notes:       {summary['notes']:,}")
+        for label, key in _MEMORY_SUMMARY_ROWS:
+            console.print(f"  {label}{summary[key]:,}")
         console.print(f"  [bold]Total:       {summary['total_entries']:,}[/bold]")
     except Exception as e:
         console.print(f"\n[dim]Memory Store: Not available ({e})[/dim]")
@@ -128,8 +146,3 @@ def show_context_status(agent: SearchAgent):
     _print_session_info(agent)
     _print_memory_summary()
     console.print()
-
-
-# ---------------------------------------------------------------------------
-# Query routing helpers (shared by interactive and direct query mode)
-# ---------------------------------------------------------------------------

@@ -48,6 +48,14 @@ def _local_phone(separators: str) -> str:
 CONTEXT_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _SLASH_PHONE, _local_phone(r'\s/.-')]
 QUERY_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _local_phone(r'\s.-')]
 
+# Plain-value memory categories shown after the emails: (store key, header)
+_PLAIN_MEMORY_CATEGORIES = (
+    ('phones', '📱 Phone numbers'),
+    ('ips', '🌐 IP addresses'),
+    ('usernames', '👤 Usernames'),
+    ('domains', '🔗 Domains'),
+)
+
 NOTE_URL_PATTERN = re.compile(r'https?://[^\s<>"\']+')
 LOOSE_PHONE_PATTERN = re.compile(r'\+?\d[\d\s.-]{6,}')
 
@@ -203,10 +211,8 @@ class MemoryIntelFlow:
 
             context_parts = ["💾 Stored Information (Memory Store):"]
             context_parts.extend(self._format_memory_emails(memory, summary))
-            context_parts.extend(self._format_memory_category(memory, summary, 'phones', '📱 Phone numbers'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'ips', '🌐 IP addresses'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'usernames', '👤 Usernames'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'domains', '🔗 Domains'))
+            for key, header in _PLAIN_MEMORY_CATEGORIES:
+                context_parts.extend(self._format_memory_category(memory, summary, key, header))
             context_parts.extend(self._format_memory_notes(memory, summary))
 
             return "\n".join(context_parts)

@@ -146,9 +146,7 @@ class ToolsFlow:
         # knowledge, arithmetic): answer directly with the normal assistant
         # prompt and conversation context, not with an empty "use the provided
         # information" prompt.
-        tool_to_use = self.decide_which_tool(user_query)
-        tool_name = tool_to_use.name if isinstance(tool_to_use, PluginTool) else tool_to_use
-        telemetry.emit("tool.selected", **{"gen_ai.tool.name": tool_name or "none"})
+        tool_to_use = self._decide_and_report_tool(user_query)
         if not tool_to_use:
             return self.agent._query_direct(user_query)
         context = self.execute_tool_based_query(user_query, tool_to_use)
@@ -158,6 +156,13 @@ class ToolsFlow:
         return self.generate_final_answer(
             user_query, context, append_sources=tool_to_use == "web_search"
         )
+
+    def _decide_and_report_tool(self, user_query: str) -> str | PluginTool | None:
+        """decide_which_tool() plus the "tool.selected" telemetry event."""
+        tool = self.decide_which_tool(user_query)
+        name = tool.name if isinstance(tool, PluginTool) else tool
+        telemetry.emit("tool.selected", **{"gen_ai.tool.name": name or "none"})
+        return tool
 
     def extract_urls_from_query(self, query: str) -> list:
         """Extract URLs from query string."""
@@ -199,9 +204,7 @@ class ToolsFlow:
         4. Return context
         """
         if tool_to_use is None:
-            tool_to_use = self.decide_which_tool(user_query)
-            name = tool_to_use.name if isinstance(tool_to_use, PluginTool) else tool_to_use
-            telemetry.emit("tool.selected", **{"gen_ai.tool.name": name or "none"})
+            tool_to_use = self._decide_and_report_tool(user_query)
 
         if not tool_to_use:
             return ""
@@ -460,34 +463,27 @@ Return ONLY the search term, nothing else."""
 
     def execute_wiki_search(self, search_query: str, original_query: str) -> str:
         """Execute Wikipedia search and return content."""
-        wiki_tool = self._find_tool("wiki_lookup")
-        if not wiki_tool:
-            return ""
-
-        success, context = safe_execute(
-            wiki_tool.func,
-            search_query,
-            default="",
-            log_error=True
-        )
-
-        if not success:
-            logger.warning("Wiki lookup failed")
-
-        return context if success else ""
+        return self._run_builtin_tool("wiki_lookup", search_query, failure_log="Wiki lookup failed")
 
     def execute_rag_search(self, search_query: str) -> str:
         """Execute RAG search and return context."""
-        rag_tool = self._find_tool("rag_search")
-        if not rag_tool:
+        return self._run_builtin_tool("rag_search", search_query)
+
+    def _run_builtin_tool(self, name: str, search_query: str, failure_log: str | None = None) -> str:
+        """Run the agent's built-in tool *name*; "" if it is missing or fails."""
+        tool = self._find_tool(name)
+        if not tool:
             return ""
 
         success, context = safe_execute(
-            rag_tool.func,
+            tool.func,
             search_query,
             default="",
             log_error=True
         )
+
+        if not success and failure_log:
+            logger.warning(failure_log)
 
         return context if success else ""
 

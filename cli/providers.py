@@ -65,6 +65,11 @@ def api_key_env_var(provider: str) -> str:
     return f"{provider.upper()}_API_KEY"
 
 
+def configured_provider(config: dict) -> str:
+    """The LLM provider named in the config (``llm.provider``), or the default."""
+    return config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
+
+
 def needs_api_key(provider: str) -> bool:
     """True for known cloud providers that authenticate with an API key."""
     known = PROVIDERS.get(provider)

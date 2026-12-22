@@ -19,20 +19,21 @@ regression** — a scenario that passed in *before* and fails in *after* — set
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import TYPE_CHECKING
 
-from arena.schema import RunManifest, RunResult
+from pydantic import Field
+
+from arena.schema import RunManifest, RunResult, _Strict
 from arena.statistics import mean
+
+if TYPE_CHECKING:
+    from arena.store import ArenaStore
 
 _DIMENSIONS = ("code", "model", "scenarios", "scorer", "evidence")
 
 
 class ComparabilityError(ValueError):
     """Raised when runs cannot be compared along the requested axis."""
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class ScenarioDelta(_Strict):
@@ -176,4 +177,23 @@ def compare_runs(
         tie=tie,
         loss=loss,
         regression=bool(regressions),
+    )
+
+
+def compare_stored_runs(
+    store: ArenaStore,
+    before_id: str,
+    after_id: str,
+    *,
+    varying: str = "code",
+    allow_mismatch: set[str] | None = None,
+) -> ComparisonReport:
+    """:func:`compare_runs` over two runs read from *store*."""
+    return compare_runs(
+        store.read_manifest(before_id),
+        store.read_results(before_id),
+        store.read_manifest(after_id),
+        store.read_results(after_id),
+        varying=varying,
+        allow_mismatch=allow_mismatch,
     )

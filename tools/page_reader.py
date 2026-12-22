@@ -297,10 +297,7 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
                 main_html = response.text
                 url = _final_url(response, url)
         if main_html is not None:
-            contact_info = get_text_cleaner().extract_contact_info(main_html)
-            all_contacts["emails"].update(contact_info["emails"])
-            all_contacts["phones"].update(contact_info["phones"])
-            all_contacts["pages_checked"].append(url)
+            _merge_page_contacts(all_contacts, main_html, url)
 
             # Extract and filter links
             links = extract_links(main_html, url)
@@ -319,10 +316,7 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
                         content_type = subpage_response.headers.get("Content-Type", "")
                         if "text/html" not in content_type:
                             continue
-                        subpage_contact = get_text_cleaner().extract_contact_info(subpage_response.text)
-                        all_contacts["emails"].update(subpage_contact["emails"])
-                        all_contacts["phones"].update(subpage_contact["phones"])
-                        all_contacts["pages_checked"].append(contact_url)
+                        _merge_page_contacts(all_contacts, subpage_response.text, contact_url)
                 except Exception as e:
                     logger.warning(f"Failed to check contact page: {e}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
 
@@ -336,6 +330,14 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
     logger.info(f"Total found: {len(all_contacts['emails'])} emails, {len(all_contacts['phones'])} phones")
 
     return all_contacts
+
+
+def _merge_page_contacts(all_contacts: dict, page_html: str, page_url: str) -> None:
+    """Add one page's e-mails and phone numbers to the running totals."""
+    contact_info = get_text_cleaner().extract_contact_info(page_html)
+    all_contacts["emails"].update(contact_info["emails"])
+    all_contacts["phones"].update(contact_info["phones"])
+    all_contacts["pages_checked"].append(page_url)
 
 
 def _fetch_html_page(url: str) -> requests.Response | None:
@@ -533,6 +535,11 @@ def extract_main_content(html: str) -> str | None:
     return get_text_cleaner().clean_html(html)
 
 
+def _empty_metadata(url: str) -> dict:
+    """Metadata record with no title, description or keywords."""
+    return {"url": url, "title": "", "description": "", "keywords": []}
+
+
 def extract_metadata(url: str) -> dict:
     """
     Extract metadata from a web page.
@@ -546,17 +553,12 @@ def extract_metadata(url: str) -> dict:
     try:
         response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_METADATA_PAGE_SIZE_MB)
         if response is None:
-            return {"url": url, "title": "", "description": "", "keywords": []}
+            return _empty_metadata(url)
 
         # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
         soup = BeautifulSoup(response.text, HTML_PARSER)
 
-        metadata = {
-            "url": url,
-            "title": "",
-            "description": "",
-            "keywords": []
-        }
+        metadata = _empty_metadata(url)
 
         # Extract title
         title_tag = soup.find("title")
@@ -578,4 +580,4 @@ def extract_metadata(url: str) -> dict:
 
     except Exception:
         logger.error("Failed to extract metadata from page: error occurred")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
-        return {"url": "REDACTED", "title": "", "description": "", "keywords": []}
+        return _empty_metadata("REDACTED")

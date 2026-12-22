@@ -25,12 +25,13 @@ Test Dashboard Features:
     - Export results (JSON/HTML)
 
 Requirements:
-    - Python 3.8+
+    - Python 3.11+
     - rich, psutil (for live monitor)
     - tkinter, pytest (for test dashboard)
 """
 
 import argparse
+import importlib
 import sys
 from pathlib import Path
 
@@ -55,44 +56,46 @@ if sys.platform == 'win32':
         # If encoding fix fails, disable emojis
         EMOJI_SUPPORT = False
 
-# Emoji replacements for Windows systems without UTF-8 support
+# ASCII replacements for Windows systems without UTF-8 support
+EMOJI_FALLBACKS = {
+    '🚀': '[START]',
+    '📊': '[MONITOR]',
+    '🧪': '[TEST]',
+    '❌': '[X]',
+    '✅': '[OK]',
+    '⚠️': '[!]',
+    '🏥': '[HEALTH]',
+    '👋': '[BYE]',
+    '🔍': '[SEARCH]',
+    '🧠': '[BRAIN]',
+    '📈': '[CHART]',
+    '🚨': '[ALERT]',
+    '🎨': '[UI]',
+}
+
+
 def safe_print(text):
     """Print with emoji fallback for Windows."""
     if not EMOJI_SUPPORT and sys.platform == 'win32':
-        # Replace emojis with ASCII equivalents
-        replacements = {
-            '🚀': '[START]',
-            '📊': '[MONITOR]',
-            '🧪': '[TEST]',
-            '❌': '[X]',
-            '✅': '[OK]',
-            '⚠️': '[!]',
-            '🏥': '[HEALTH]',
-            '👋': '[BYE]',
-            '🔍': '[SEARCH]',
-            '🧠': '[BRAIN]',
-            '📈': '[CHART]',
-            '🚨': '[ALERT]',
-            '🎨': '[UI]',
-        }
-        for emoji, replacement in replacements.items():
+        for emoji, replacement in EMOJI_FALLBACKS.items():
             text = text.replace(emoji, replacement)
     print(text)
 
 
+def _missing_modules(*names):
+    """Names of the given modules that cannot be imported."""
+    missing = []
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+    return missing
+
+
 def check_monitor_dependencies():
     """Check if live monitor dependencies are installed."""
-    missing = []
-
-    try:
-        import rich  # noqa: F401 - availability probe
-    except ImportError:
-        missing.append("rich")
-
-    try:
-        import psutil  # noqa: F401 - availability probe
-    except ImportError:
-        missing.append("psutil")
+    missing = _missing_modules("rich", "psutil")
 
     if missing:
         safe_print("❌ Missing dependencies for Live Monitor:")
@@ -106,17 +109,7 @@ def check_monitor_dependencies():
 
 def check_test_dependencies():
     """Check if test dashboard dependencies are installed."""
-    missing = []
-
-    try:
-        import tkinter  # noqa: F401 - availability probe
-    except ImportError:
-        missing.append("tkinter")
-
-    try:
-        import pytest  # noqa: F401 - availability probe
-    except ImportError:
-        missing.append("pytest")
+    missing = _missing_modules("tkinter", "pytest")
 
     if missing:
         safe_print("❌ Missing dependencies for Test Dashboard:")
@@ -237,10 +230,7 @@ def show_menu():
             else:
                 safe_print("⚠️  Invalid choice. Please enter 1, 2, or 3.")
 
-        except KeyboardInterrupt:
-            safe_print("\n\n👋 Goodbye!")
-            return 0
-        except EOFError:
+        except (KeyboardInterrupt, EOFError):
             safe_print("\n\n👋 Goodbye!")
             return 0
 

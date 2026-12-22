@@ -29,8 +29,9 @@ from arena.drivers import known_drivers
 from arena.loader import ScenarioError, validate_all
 from arena.runner import ArenaRunner
 from arena.schema import Profile
+from arena.scoring.backends import DEFAULT_JUDGE_URL
 from arena.statistics import mean
-from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, _secure_mkdir, _write_secure
+from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, _write_secure
 
 # Built-in profiles usable by id without a file.
 _BUILTIN_PROFILES: dict[str, Profile] = {
@@ -52,11 +53,18 @@ def _store(args: argparse.Namespace) -> ArenaStore:
     return ArenaStore(args.root) if args.root else ArenaStore()
 
 
+def _root(args: argparse.Namespace) -> str:
+    return args.root or str(DEFAULT_ARENA_ROOT)
+
+
+def _split_csv(spec: str | None) -> list[str]:
+    """The non-blank, stripped items of a comma-separated option value."""
+    return [item.strip() for item in (spec or "").split(",") if item.strip()]
+
+
 def _parse_areas(spec: str | None) -> set[str] | None:
     """Comma-separated ``--area`` value as a set; None when nothing is selected."""
-    if not spec:
-        return None
-    return {a.strip() for a in spec.split(",") if a.strip()} or None
+    return set(_split_csv(spec)) or None
 
 
 def _log_stderr(message: str) -> None:
@@ -154,31 +162,29 @@ def _cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_report(report: Any, args: argparse.Namespace, to_json: Any, to_markdown: Any) -> None:
+    """Print *report* in the ``--format`` the user asked for."""
+    print(to_json(report) if args.format == "json" else to_markdown(report))
+
+
 def _emit_report(report, args: argparse.Namespace) -> int:
     """Print a comparison report; exit 1 if --gate is set and it regressed."""
     from arena.report import to_json, to_markdown
 
-    print(to_json(report) if args.format == "json" else to_markdown(report))
-    if args.gate and report.regression:
-        return 1
-    return 0
+    _print_report(report, args, to_json, to_markdown)
+    return 1 if (args.gate and report.regression) else 0
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
-    from arena.compare import ComparabilityError, compare_runs
+    from arena.compare import ComparabilityError, compare_stored_runs
 
     store = _store(args)
     if not _runs_complete(store, args.before, args.after):
         return 2
 
     try:
-        report = compare_runs(
-            store.read_manifest(args.before),
-            store.read_results(args.before),
-            store.read_manifest(args.after),
-            store.read_results(args.after),
-            varying=args.varying,
-            allow_mismatch=set(args.allow_mismatch or []),
+        report = compare_stored_runs(
+            store, args.before, args.after, varying=args.varying, allow_mismatch=set(args.allow_mismatch or [])
         )
     except ComparabilityError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
@@ -191,14 +197,13 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
     from arena.compare import ComparabilityError
     from arena.coordinator import CoordinatorError, compare_shas
 
-    root = args.root or str(DEFAULT_ARENA_ROOT)
     try:
         report = compare_shas(
             args.before,
             args.after,
             suite=args.suite,
             profile=args.profile,
-            arena_root=root,
+            arena_root=_root(args),
             seed=args.seed,
             allow_mismatch=set(args.allow_mismatch or []),
         )
@@ -218,7 +223,7 @@ def _add_judge_args(p: argparse.ArgumentParser) -> None:
                         "OpenAI-compatible server")
     p.add_argument("--judge-model", default=None,
                    help="judge model (default claude-opus-5-5; e.g. claude-haiku-5-5 for cheap runs)")
-    p.add_argument("--judge-url", default="http://127.0.0.1:8081/v1", help="endpoint for --judge openai-compat")
+    p.add_argument("--judge-url", default=DEFAULT_JUDGE_URL, help="endpoint for --judge openai-compat")
     p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default=None,
                    help="judge effort (Claude backends)")
     p.add_argument("--workers", type=int, default=4, help="parallel judge calls (default 4)")
@@ -242,7 +247,7 @@ def _eval_options(args: argparse.Namespace, **overrides: Any):
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.eval import CLOUD_JUDGES, _answers, build_judge, volatile_scenarios
+    from arena.eval import CLOUD_JUDGES, _answers, build_judge, judgements_dir, volatile_scenarios
     from arena.judging import judge_runs, to_json, to_markdown
     from arena.scoring.backends import JudgeBackendError
 
@@ -268,9 +273,7 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         print("no comparable scenarios (judge needs runs of a live suite, e.g. 'answers')", file=sys.stderr)
         return 2
 
-    out_dir = store.root / "judgements"
-    _secure_mkdir(out_dir)
-    out_path = out_dir / f"{args.before}__{args.after}.json"
+    out_path = judgements_dir(store) / f"{args.before}__{args.after}.json"
     _write_secure(out_path, to_json(report))
     if args.format == "json":
         print(to_json(report))
@@ -297,9 +300,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         args, suite=args.suite, areas=_parse_areas(args.area),
         repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
     )
-    log = _log_stderr
     try:
-        outcome = run_eval(profile, opts, store, log=log)
+        outcome = run_eval(profile, opts, store, log=_log_stderr)
     except (JudgeBackendError, ScenarioError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -318,10 +320,9 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
     store = _store(args)
     reg = BaselineRegistry(store)
     if args.set:
-        manifest = store.read_manifest(args.set) if store.is_complete(args.set) else None
-        if manifest is None:
-            print(f"run {args.set!r} not found or incomplete", file=sys.stderr)
+        if not _runs_complete(store, args.set):
             return 2
+        manifest = store.read_manifest(args.set)
         reg.set(manifest.suite_id, manifest.profile.id, args.set)
         print(f"baseline {manifest.suite_id}/{manifest.profile.id} = {args.set}")
         return 0
@@ -336,6 +337,8 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
 
 def _cmd_evals(args: argparse.Namespace) -> int:
     """Judge-score history: one line per stored judgement, oldest first."""
+    from arena.judging import _f
+
     store = _store(args)
     rows = []
     for path in sorted((store.root / "judgements").glob("*.json")):
@@ -360,7 +363,7 @@ def _cmd_evals(args: argparse.Namespace) -> int:
         wtl = f"{rep.get('win', 0)}/{rep.get('tie', 0)}/{rep.get('loss', 0)}" if rep.get("before_run_id") else "-"
         code = m.git_sha[:10] + ("+" if m.git_dirty else "")
         print(f"{created[:19]:<20} {m.run_id:<28} {m.profile.model[:22]:<22} {code:<14} "
-              f"{'-' if score is None else f'{score:.2f}':>5}  {wtl:<7} {rep.get('before_run_id') or '-'}"
+              f"{_f(score):>5}  {wtl:<7} {rep.get('before_run_id') or '-'}"
               + ("  REGRESSION" if rep.get("regression") else ""))
     return 0
 
@@ -380,7 +383,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     opts = _eval_options(args, suite=args.suite, areas=_parse_areas(args.area),
                          repeats=args.repeats, seed=args.seed)
     rows = []
-    for spec in [s.strip() for s in args.profiles.split(",") if s.strip()]:
+    for spec in _split_csv(args.profiles):
         profile = _resolve_profile(spec)
         log(f"running {args.suite!r} with {profile.id}")
         try:
@@ -397,29 +400,31 @@ def _cmd_tune(args: argparse.Namespace) -> int:
         rows.append((profile.id, manifest.run_id, rep, lat, gates, len(results)))
         log(f"{profile.id}: score {rep.mean_score_after}")
 
+    _print_tune_table(args.suite, rows)
+    return 0
+
+
+def _print_tune_table(suite: str, rows: list[tuple]) -> None:
+    """Markdown ranking, best judge score first, one column per category."""
+    from arena.judging import _f
+
     rows.sort(key=lambda r: -(r[2].mean_score_after or 0))
     cats = sorted({c for _, _, rep, *_ in rows for c in rep.categories})
     head = "| rank | profile | score | gates | avg s | " + " | ".join(cats) + " |"
-    print("# Tuning: " + args.suite + "\n\n" + head)
+    print("# Tuning: " + suite + "\n\n" + head)
     print("|" + "---|" * (5 + len(cats)))
     for i, (pid, run_id, rep, lat, gates, n) in enumerate(rows, 1):
-        per = []
-        for c in cats:
-            v = rep.categories.get(c, {}).get("mean_after")
-            per.append("-" if v is None else f"{v:.2f}")
-        score = "-" if rep.mean_score_after is None else f"{rep.mean_score_after:.2f}"
-        print(f"| {i} | {pid} (`{run_id}`) | {score} | {gates}/{n} | {lat:.0f} | " + " | ".join(per) + " |")
-    return 0
+        per = [_f(rep.categories.get(c, {}).get("mean_after")) for c in cats]
+        print(f"| {i} | {pid} (`{run_id}`) | {_f(rep.mean_score_after)} | {gates}/{n} | {lat:.0f} | "
+              + " | ".join(per) + " |")
 
 
 def _cmd_coverage(args: argparse.Namespace) -> int:
     from arena.coverage import coverage_report, to_json, to_markdown
 
     report = coverage_report()
-    print(to_json(report) if args.format == "json" else to_markdown(report))
-    if args.gate and not report.complete:
-        return 1
-    return 0
+    _print_report(report, args, to_json, to_markdown)
+    return 1 if (args.gate and not report.complete) else 0
 
 
 def _cmd_tournament(args: argparse.Namespace) -> int:
@@ -428,32 +433,26 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
     store = _store(args)
     runner = ArenaRunner(store)
     runs_by_profile: dict = {}
-    for spec in args.profiles.split(","):
-        spec = spec.strip()
-        if not spec:
-            continue
+    for spec in _split_csv(args.profiles):
         profile = _resolve_profile(spec)
         manifest, results, _ = runner.run_suite(args.suite, profile, seed=args.seed, persist=not args.no_store)
         runs_by_profile[profile.id] = (manifest, results)
 
     report = run_tournament(args.suite, runs_by_profile)
-    print(to_json(report) if args.format == "json" else to_markdown(report))
+    _print_report(report, args, to_json, to_markdown)
     return 0
 
 
 def _cmd_history(args: argparse.Namespace) -> int:
     from arena.history import HistoryStore
 
-    root = args.root or str(DEFAULT_ARENA_ROOT)
-    hist = HistoryStore(root)
-    timeline = hist.timeline(args.target)
+    timeline = HistoryStore(_root(args)).timeline(args.target)
     if not timeline:
         print(f"(no history snapshots for target {args.target!r})")
         return 0
     print(f"# History timeline: {args.target}\n")
     for snap in timeline:
-        cov = snap.get("coverage")
-        print(f"- {snap.get('date')}  coverage={cov}  fields={len(snap.get('fields', {}))}")
+        print(f"- {snap.get('date')}  coverage={snap.get('coverage')}  fields={len(snap.get('fields', {}))}")
     return 0
 
 
@@ -489,6 +488,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1
 
 
+def _add_seed_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--seed", type=int, default=0)
+
+
+def _add_gate_arg(p: argparse.ArgumentParser, help: str = "exit non-zero on regression") -> None:
+    p.add_argument("--gate", action="store_true", help=help)
+
+
+def _add_format_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--format", choices=["md", "json"], default="md")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="arena", description="CrawlLama Model Arena harness")
     parser.add_argument("--root", help="arena data root (default data/arena)")
@@ -500,7 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run a suite against a profile")
     run.add_argument("--suite", required=True)
     run.add_argument("--profile", required=True, help="built-in id (e.g. mock) or path to a profile JSON")
-    run.add_argument("--seed", type=int, default=0)
+    _add_seed_arg(run)
     run.add_argument("--no-store", action="store_true", help="do not persist the run")
     run.add_argument("--json", action="store_true", help="print the summary as JSON")
     run.set_defaults(func=_cmd_run)
@@ -526,8 +537,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="permit a required-equal dimension to differ (repeatable)",
     )
-    comp.add_argument("--gate", action="store_true", help="exit non-zero on regression")
-    comp.add_argument("--format", choices=["md", "json"], default="md")
+    _add_gate_arg(comp)
+    _add_format_arg(comp)
     comp.set_defaults(func=_cmd_compare)
 
     csha = sub.add_parser("compare-sha", help="run a suite at two git SHAs (worktrees) and compare")
@@ -535,18 +546,18 @@ def build_parser() -> argparse.ArgumentParser:
     csha.add_argument("--after", required=True, help="candidate git SHA/ref")
     csha.add_argument("--suite", required=True)
     csha.add_argument("--profile", default="mock")
-    csha.add_argument("--seed", type=int, default=0)
+    _add_seed_arg(csha)
     csha.add_argument("--allow-mismatch", action="append", default=[])
-    csha.add_argument("--gate", action="store_true", help="exit non-zero on regression")
-    csha.add_argument("--format", choices=["md", "json"], default="md")
+    _add_gate_arg(csha)
+    _add_format_arg(csha)
     csha.set_defaults(func=_cmd_compare_sha)
 
     jdg = sub.add_parser("judge", help="LLM-judged answer A/B of two stored runs (live suites)")
     jdg.add_argument("--before", required=True, help="baseline run id (A)")
     jdg.add_argument("--after", required=True, help="candidate run id (B)")
     _add_judge_args(jdg)
-    jdg.add_argument("--gate", action="store_true", help="exit non-zero on regression")
-    jdg.add_argument("--format", choices=["md", "json"], default="md")
+    _add_gate_arg(jdg)
+    _add_format_arg(jdg)
     jdg.set_defaults(func=_cmd_judge)
 
     ev = sub.add_parser("eval", help="run a live suite, compare with the baseline, judge, report")
@@ -558,10 +569,10 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--baseline", help="compare against this run instead of the registered baseline")
     ev.add_argument("--promote", action="store_true",
                     help="make this run the baseline when it is a full run without regression")
-    ev.add_argument("--seed", type=int, default=0)
+    _add_seed_arg(ev)
     _add_judge_args(ev)
-    ev.add_argument("--gate", action="store_true", help="exit non-zero on regression")
-    ev.add_argument("--format", choices=["md", "json"], default="md")
+    _add_gate_arg(ev)
+    _add_format_arg(ev)
     ev.set_defaults(func=_cmd_eval)
 
     bl = sub.add_parser("baseline", help="list baselines or set one")
@@ -577,21 +588,21 @@ def build_parser() -> argparse.ArgumentParser:
     tune.add_argument("--suite", default="answers-full")
     tune.add_argument("--area", help="comma-separated categories")
     tune.add_argument("--repeats", type=int, default=None)
-    tune.add_argument("--seed", type=int, default=0)
+    _add_seed_arg(tune)
     _add_judge_args(tune)
     tune.set_defaults(func=_cmd_tune)
 
     cov = sub.add_parser("coverage", help="capability coverage report")
-    cov.add_argument("--format", choices=["md", "json"], default="md")
-    cov.add_argument("--gate", action="store_true", help="exit non-zero if any required capability is uncovered")
+    _add_format_arg(cov)
+    _add_gate_arg(cov, help="exit non-zero if any required capability is uncovered")
     cov.set_defaults(func=_cmd_coverage)
 
     tour = sub.add_parser("tournament", help="run a suite across profiles and rank them")
     tour.add_argument("--profiles", required=True, help="comma-separated profile ids/paths")
     tour.add_argument("--suite", required=True)
-    tour.add_argument("--seed", type=int, default=0)
+    _add_seed_arg(tour)
     tour.add_argument("--no-store", action="store_true")
-    tour.add_argument("--format", choices=["md", "json"], default="md")
+    _add_format_arg(tour)
     tour.set_defaults(func=_cmd_tournament)
 
     hist = sub.add_parser("history", help="show a target's longitudinal timeline")

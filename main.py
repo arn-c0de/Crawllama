@@ -39,7 +39,7 @@ from cli.commands import (
 )
 from cli.errors import CrawllamaException
 from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
-from cli.providers import DEFAULT_PROVIDER
+from cli.providers import configured_provider
 from cli.ui import console
 from core.agent import SearchAgent
 from core.agent.constants import has_osint_operators, is_result_reference
@@ -527,6 +527,23 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
             console.print("[yellow]Continuing with old agents...[/yellow]\n")
 
 
+def _run_startup_checks(config: dict, config_path: str) -> None:
+    """Run the startup checks and resolve an unreachable or model-less Ollama."""
+    startup_results = startup_check(config)
+
+    # Check for critical failures (directories)
+    if startup_results.get("directories", {}).get("status") is False:
+        raise CrawllamaException("Critical: Directory initialization failed", 1)
+
+    # Show warning if Ollama is not available and ask user what to do
+    ollama_unavailable = startup_results.get("ollama", {}).get("status") is False
+    if ollama_unavailable:
+        ollama_unavailable = not _handle_unavailable_ollama(config, config_path)
+
+    if configured_provider(config) == "ollama" and not ollama_unavailable:
+        _verify_ollama_model_installed(config, config_path)
+
+
 def main():
     """Main entry point."""
     args = _build_arg_parser().parse_args()
@@ -561,22 +578,7 @@ def main():
         clear_configured_cache(config)
         return
 
-    # Startup checks
-    startup_results = startup_check(config)
-
-    # Check for critical failures (directories)
-    if startup_results.get("directories", {}).get("status") is False:
-        raise CrawllamaException("Critical: Directory initialization failed", 1)
-
-    # Show warning if Ollama is not available and ask user what to do
-    ollama_unavailable = startup_results.get("ollama", {}).get("status") is False
-    if ollama_unavailable:
-        ollama_unavailable = not _handle_unavailable_ollama(config, args.config)
-
-    provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
-    if provider == "ollama" and not ollama_unavailable:
-        _verify_ollama_model_installed(config, args.config)
-
+    _run_startup_checks(config, args.config)
     _clean_cache_on_startup(config)
 
     # Initialize agents and the Adaptive System

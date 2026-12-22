@@ -42,6 +42,13 @@ class PerformanceStats:
     last_updated: datetime
 
 
+def _nearest_rank(sorted_values: list[float], fraction: float) -> float:
+    """Nearest-rank percentile of a non-empty ascending list."""
+    # ceil(p*n) - 1: int(p*n) was one rank too high, so the median of
+    # [100, 900] was 900 and P95 of 20 samples was the maximum
+    return sorted_values[max(0, math.ceil(len(sorted_values) * fraction) - 1)]
+
+
 class PerformanceTracker:
     """Track and analyze performance metrics."""
 
@@ -89,8 +96,7 @@ class PerformanceTracker:
             self._metrics[operation].append(metric)
             
             # Invalidate cache for this operation
-            if operation in self._cached_stats:
-                del self._cached_stats[operation]
+            self._cached_stats.pop(operation, None)
 
     def get_stats(self, operation: str) -> PerformanceStats | None:
         """Get performance statistics for an operation.
@@ -167,20 +173,11 @@ class PerformanceTracker:
                 last_updated=datetime.now()
             )
         
-        # Extract durations
         durations = [m.duration_ms for m in metrics]
-        successes = [m for m in metrics if m.success]
-        
-        # Calculate percentiles
         sorted_durations = sorted(durations)
-        count = len(sorted_durations)
-        
-        # Nearest rank (ceil(p*n) - 1): int(p*n) was one rank too high, so the
-        # median of [100, 900] was 900 and P95 of 20 samples was the maximum
-        p50_idx = max(0, math.ceil(count * 0.50) - 1)
-        p95_idx = max(0, math.ceil(count * 0.95) - 1)
-        p99_idx = max(0, math.ceil(count * 0.99) - 1)
-        
+        count = len(durations)
+        success_count = sum(1 for m in metrics if m.success)
+
         # Calculate throughput (operations in last N minutes)
         cutoff_time = datetime.now() - timedelta(minutes=self.window_minutes)
         recent_metrics = [m for m in metrics if m.timestamp >= cutoff_time]
@@ -199,10 +196,10 @@ class PerformanceTracker:
             avg_duration_ms=statistics.mean(durations),
             min_duration_ms=min(durations),
             max_duration_ms=max(durations),
-            p50_duration_ms=sorted_durations[p50_idx] if count > 0 else 0.0,
-            p95_duration_ms=sorted_durations[p95_idx] if count > 0 else 0.0,
-            p99_duration_ms=sorted_durations[p99_idx] if count > 0 else 0.0,
-            success_rate=len(successes) / count * 100 if count > 0 else 0.0,
+            p50_duration_ms=_nearest_rank(sorted_durations, 0.50),
+            p95_duration_ms=_nearest_rank(sorted_durations, 0.95),
+            p99_duration_ms=_nearest_rank(sorted_durations, 0.99),
+            success_rate=success_count / count * 100,
             throughput_per_min=throughput,
             last_updated=datetime.now()
         )
@@ -217,8 +214,7 @@ class PerformanceTracker:
             if operation:
                 if operation in self._metrics:
                     self._metrics[operation].clear()
-                if operation in self._cached_stats:
-                    del self._cached_stats[operation]
+                self._cached_stats.pop(operation, None)
             else:
                 self._metrics.clear()
                 self._cached_stats.clear()

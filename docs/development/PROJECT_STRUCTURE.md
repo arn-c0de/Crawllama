@@ -300,7 +300,6 @@ tools/
 ```
 utils/
 ├── async_utils.py        # Safe sync-to-async execution helpers
-├── cli_helper.py         # CLI help & formatting helpers
 ├── cli_input.py          # Interactive input handling
 ├── datetime_utils.py     # Timezone-aware UTC timestamp helpers
 ├── domain_blacklist.py   # Compiled hostname blacklist filter

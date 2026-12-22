@@ -4,6 +4,7 @@ import logging
 import os
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any
 
 from core import telemetry
@@ -14,45 +15,62 @@ from utils.tor_mode import sdk_http_client
 logger = logging.getLogger("crawllama")
 
 
-def _emit_openai_style_usage(response: Any, provider: str, request_model: str, started_ns: int) -> None:
-    """Emit an ``llm.completed`` event from an OpenAI/Groq-shaped response.
+def _emit_usage(
+    response: Any,
+    provider: str,
+    request_model: str,
+    started_ns: int,
+    *,
+    input_field: str,
+    output_field: str,
+    finish_reason: Callable[[Any], Any],
+) -> None:
+    """Emit an ``llm.completed`` event from a provider response.
 
-    Guarded and no-op unless an arena telemetry sink is installed; never affects
-    the returned text.
+    ``input_field``/``output_field`` name the token counts on ``response.usage``
+    and ``finish_reason`` reads the stop reason from the response. Guarded and
+    no-op unless an arena telemetry sink is installed; never affects the
+    returned text.
     """
     try:
         usage = getattr(response, "usage", None)
-        choice = (getattr(response, "choices", None) or [None])[0]
         telemetry.emit_llm(
             provider=provider,
             request_model=request_model,
             response_model=getattr(response, "model", None),
-            input_tokens=getattr(usage, "prompt_tokens", None),
-            output_tokens=getattr(usage, "completion_tokens", None),
-            finish_reason=getattr(choice, "finish_reason", None),
+            input_tokens=getattr(usage, input_field, None),
+            output_tokens=getattr(usage, output_field, None),
+            finish_reason=finish_reason(response),
             token_source="provider",  # nosec B106 - provenance label, not a credential
             duration_ns=time.monotonic_ns() - started_ns,
         )
     except Exception:  # noqa: BLE001  # nosec B110 - telemetry must never break generation
         pass
+
+
+def _first_choice_finish_reason(response: Any) -> Any:
+    choice = (getattr(response, "choices", None) or [None])[0]
+    return getattr(choice, "finish_reason", None)
+
+
+def _emit_openai_style_usage(response: Any, provider: str, request_model: str, started_ns: int) -> None:
+    """Emit an ``llm.completed`` event from an OpenAI/Groq-shaped response."""
+    _emit_usage(
+        response, provider, request_model, started_ns,
+        input_field="prompt_tokens",
+        output_field="completion_tokens",
+        finish_reason=_first_choice_finish_reason,
+    )
 
 
 def _emit_anthropic_usage(response: Any, request_model: str, started_ns: int) -> None:
     """Emit an ``llm.completed`` event from an Anthropic-shaped response."""
-    try:
-        usage = getattr(response, "usage", None)
-        telemetry.emit_llm(
-            provider="anthropic",
-            request_model=request_model,
-            response_model=getattr(response, "model", None),
-            input_tokens=getattr(usage, "input_tokens", None),
-            output_tokens=getattr(usage, "output_tokens", None),
-            finish_reason=getattr(response, "stop_reason", None),
-            token_source="provider",  # nosec B106 - provenance label, not a credential
-            duration_ns=time.monotonic_ns() - started_ns,
-        )
-    except Exception:  # noqa: BLE001  # nosec B110 - telemetry must never break generation
-        pass
+    _emit_usage(
+        response, "anthropic", request_model, started_ns,
+        input_field="input_tokens",
+        output_field="output_tokens",
+        finish_reason=lambda resp: getattr(resp, "stop_reason", None),
+    )
 
 
 class BaseLLMClient(ABC):

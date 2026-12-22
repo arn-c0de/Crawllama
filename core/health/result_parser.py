@@ -15,6 +15,11 @@ STATUS_COLORS = {
 
 DEFAULT_STATUS_COLOR = '#6b7280'
 
+# File-level statuses where the run itself broke (no per-test verdicts), and
+# every status that counts as a failure.
+CRASHED_STATUSES = ('error', 'timeout')
+FAILED_STATUSES = ('failed', *CRASHED_STATUSES)
+
 # CSS for the HTML report. `{status_color}` is filled in via str.format,
 # so all literal CSS braces are doubled.
 REPORT_CSS_TEMPLATE = """\
@@ -87,7 +92,7 @@ def _failed_count(result: dict[str, Any]) -> int:
     """Failed tests of a file result; an error/timeout without explicit
     failures counts the whole file (at least 1) as failed."""
     failed = result.get('failed', 0)
-    if result.get('status') in ('error', 'timeout') and failed == 0:
+    if result.get('status') in CRASHED_STATUSES and failed == 0:
         return result.get('total', 1) or 1
     return failed
 
@@ -142,19 +147,15 @@ class ResultParser:
             }
 
         total_passed = sum(r.get('passed', 0) for r in self.results)
-        total_failed = sum(r.get('failed', 0) for r in self.results)
+        # Error and timeout files without explicit failed tests count the
+        # whole file as failed
+        total_failed = sum(_failed_count(r) for r in self.results)
         total_skipped = sum(r.get('skipped', 0) for r in self.results)
         total_tests = sum(r.get('total', 0) for r in self.results)
         total_duration = sum(r.get('duration', 0) for r in self.results)
 
-        # Count errors and timeouts (also count them as failed)
         errors = sum(1 for r in self.results if r.get('status') == 'error')
         timeout = sum(1 for r in self.results if r.get('status') == 'timeout')
-        
-        # Add error and timeout files to failed count
-        # (if they don't have explicit failed tests, count the whole file as failed)
-        for r in self.results:
-            total_failed += _failed_count(r) - r.get('failed', 0)
 
         # Calculate pass rate
         pass_rate = (total_passed / total_tests * 100) if total_tests > 0 else 0
@@ -217,22 +218,15 @@ class ResultParser:
         categories = {}
 
         for result in self.results:
-            category = result['test_file'].get('category', 'other')
-
-            if category not in categories:
-                categories[category] = {
-                    'files': 0,
-                    'tests': 0,
-                    'passed': 0,
-                    'failed': 0,
-                    'skipped': 0
-                }
-
-            categories[category]['files'] += 1
-            categories[category]['tests'] += result.get('total', 0)
-            categories[category]['passed'] += result.get('passed', 0)
-            categories[category]['failed'] += _failed_count(result)
-            categories[category]['skipped'] += result.get('skipped', 0)
+            stats = categories.setdefault(
+                result['test_file'].get('category', 'other'),
+                {'files': 0, 'tests': 0, 'passed': 0, 'failed': 0, 'skipped': 0},
+            )
+            stats['files'] += 1
+            stats['tests'] += result.get('total', 0)
+            stats['passed'] += result.get('passed', 0)
+            stats['failed'] += _failed_count(result)
+            stats['skipped'] += result.get('skipped', 0)
 
         return categories
 
@@ -379,7 +373,7 @@ class ResultParser:
 
         # A crashed or timed-out file is a failure, not a grey "skipped" entry
         status_class = ('passed' if status == 'passed'
-                        else 'failed' if status in ('failed', 'error', 'timeout') else 'skipped')
+                        else 'failed' if status in FAILED_STATUSES else 'skipped')
 
         return f"""
         <div class="test-item">

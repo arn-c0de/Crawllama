@@ -34,6 +34,27 @@ except ImportError:
 
 logger = logging.getLogger("crawllama")
 
+# Numeric extract-pattern fields -> profile_data key they are stored under
+_NUMERIC_PROFILE_FIELDS = {
+    'followers': 'follower_count',
+    'following': 'following_count',
+    'posts': 'post_count',
+    'repos': 'repos',
+    'karma': 'karma',
+}
+# Platform names stripped from page titles ("Jane Doe - GitHub")
+_TITLE_PLATFORM_NAMES = ('Twitter', 'Instagram', 'LinkedIn', 'Facebook', 'GitHub', 'YouTube')
+# <meta> families copied into raw_data: (attribute holding the name, prefix)
+_META_TAG_FAMILIES = (('property', 'og:'), ('name', 'twitter:'))
+# Platforms probed for a domain's corporate accounts
+_CORPORATE_PLATFORMS = ('twitter', 'linkedin', 'facebook')
+_MAX_BIO_CHARS = 200
+_MAX_TITLE_CHARS = 50
+_REPORT_BIO_CHARS = 80
+# Response size limits (MB) for profile pages and robots.txt
+_PROFILE_MAX_SIZE_MB = 5
+_ROBOTS_MAX_SIZE_MB = 0.5
+
 
 def _linkedin_profile_data(profile: dict, **raw_extra) -> dict:
     """Map a LinkedIn API profile onto the common ``profile_data`` shape."""
@@ -304,7 +325,8 @@ class SocialIntelligence:
 
             # Try HEAD request first (faster)
             response = await asyncio.to_thread(
-                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB,
             )
             if response is None or response.status_code != 200:
                 return False
@@ -314,7 +336,8 @@ class SocialIntelligence:
 
             # Get full content for data extraction
             response = await asyncio.to_thread(
-                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB,
             )
             if response is not None and response.status_code == 200:
                 result['profile_data'] = self._extract_profile_data(response.text, platform)
@@ -367,7 +390,7 @@ class SocialIntelligence:
 
         for username in corporate_usernames[:2]:  # Limit to 2 variations
             # Direct platform check without calling analyze_username
-            for platform in ['twitter', 'linkedin', 'facebook']:
+            for platform in _CORPORATE_PLATFORMS:
                 if platform not in self.platforms:
                     continue
 
@@ -420,20 +443,7 @@ class SocialIntelligence:
             # Use BeautifulSoup for better HTML parsing
             soup = BeautifulSoup(content, 'html.parser')
 
-            # Extract using platform-specific patterns
-            for field, pattern in extract_patterns.items():
-                matches = re.search(pattern, content, re.IGNORECASE | re.DOTALL)
-                if matches:
-                    if field in ['followers', 'following', 'posts', 'repos', 'karma']:
-                        # Convert numeric fields
-                        try:
-                            profile_data[f"{field.replace('followers', 'follower_count').replace('following', 'following_count').replace('posts', 'post_count')}"] = int(matches.group(1).replace(',', ''))
-                        except Exception:
-                            profile_data['raw_data'][field] = matches.group(1)
-                    elif field == 'verified':
-                        profile_data['verified'] = True
-                    else:
-                        profile_data[field] = matches.group(1).strip()
+            self._apply_extract_patterns(profile_data, content, extract_patterns)
 
             # Generic extraction fallbacks
             if not profile_data['display_name']:
@@ -446,7 +456,7 @@ class SocialIntelligence:
             if not profile_data['bio']:
                 meta_desc = soup.find('meta', attrs={'name': 'description'})
                 if meta_desc:
-                    profile_data['bio'] = meta_desc.get('content', '')[:200]
+                    profile_data['bio'] = meta_desc.get('content', '')[:_MAX_BIO_CHARS]
 
             # Extract additional metadata
             profile_data['raw_data'].update(self._extract_metadata(soup, platform))
@@ -459,6 +469,23 @@ class SocialIntelligence:
             logger.error(f"Error extracting profile data for {platform}: {e}")
 
         return profile_data
+
+    @staticmethod
+    def _apply_extract_patterns(profile_data: dict, content: str, extract_patterns: dict) -> None:
+        """Fill *profile_data* from the platform-specific regex patterns."""
+        for field, pattern in extract_patterns.items():
+            matches = re.search(pattern, content, re.IGNORECASE | re.DOTALL)
+            if not matches:
+                continue
+            if field in _NUMERIC_PROFILE_FIELDS:
+                try:
+                    profile_data[_NUMERIC_PROFILE_FIELDS[field]] = int(matches.group(1).replace(',', ''))
+                except Exception:
+                    profile_data['raw_data'][field] = matches.group(1)
+            elif field == 'verified':
+                profile_data['verified'] = True
+            else:
+                profile_data[field] = matches.group(1).strip()
 
     def _calculate_overall_sentiment(self, platforms_data: dict) -> str:
         """Calculate overall sentiment from platform data."""
@@ -516,7 +543,7 @@ class SocialIntelligence:
         try:
             response = await asyncio.to_thread(
                 self._fetcher.get, robots_url, headers={'User-Agent': self.user_agents[0]},
-                timeout=self.session_timeout, max_size_mb=0.5, allow_client_errors=True,
+                timeout=self.session_timeout, max_size_mb=_ROBOTS_MAX_SIZE_MB, allow_client_errors=True,
             )
             if response is not None and response.status_code == 200:
                 parser = RobotFileParser()
@@ -565,7 +592,7 @@ class SocialIntelligence:
         title = title.strip()
 
         # Remove platform names
-        for platform_name in ['Twitter', 'Instagram', 'LinkedIn', 'Facebook', 'GitHub', 'YouTube']:
+        for platform_name in _TITLE_PLATFORM_NAMES:
             title = title.replace(f" - {platform_name}", "")
             title = title.replace(f" | {platform_name}", "")
             title = title.replace(f" ({platform_name})", "")
@@ -575,28 +602,21 @@ class SocialIntelligence:
         if match:
             return match.group(1).strip()
 
-        return title[:50]  # Limit length
+        return title[:_MAX_TITLE_CHARS]  # Limit length
 
     def _extract_metadata(self, soup: BeautifulSoup, platform: str) -> dict:
         """Extract additional metadata from HTML soup."""
         metadata = {}
 
         try:
-            # Extract Open Graph data
-            og_tags = soup.find_all('meta', property=lambda x: x and x.startswith('og:'))
-            for tag in og_tags:
-                property_name = tag.get('property', '').replace('og:', '')
-                content = tag.get('content', '')
-                if content:
-                    metadata[f"og_{property_name}"] = content
-
-            # Extract Twitter Card data
-            twitter_tags = soup.find_all('meta', attrs={'name': lambda x: x and x.startswith('twitter:')})
-            for tag in twitter_tags:
-                name = tag.get('name', '').replace('twitter:', '')
-                content = tag.get('content', '')
-                if content:
-                    metadata[f"twitter_{name}"] = content
+            # Open Graph ("og:title" -> og_title) and Twitter Card data
+            for attr, prefix in _META_TAG_FAMILIES:
+                tags = soup.find_all('meta', attrs={attr: lambda x, prefix=prefix: x and x.startswith(prefix)})
+                for tag in tags:
+                    name = tag.get(attr, '').replace(prefix, '')
+                    content = tag.get('content', '')
+                    if content:
+                        metadata[f"{prefix[:-1]}_{name}"] = content
 
             # Look for JSON-LD structured data
             json_ld_scripts = soup.find_all('script', type='application/ld+json')
@@ -699,7 +719,9 @@ def _format_platform_entry(platform_data: dict) -> str:
     if profile.get('display_name'):
         lines += f"│  ├─ 👤 Name: {profile['display_name']}\n"
     if profile.get('bio'):
-        bio = profile['bio'][:80] + "..." if len(profile['bio']) > 80 else profile['bio']
+        bio = profile['bio']
+        if len(bio) > _REPORT_BIO_CHARS:
+            bio = bio[:_REPORT_BIO_CHARS] + "..."
         lines += f"│  ├─ 📝 Bio: {bio}\n"
     if profile.get('follower_count'):
         lines += f"│  ├─ 👥 Followers: {profile['follower_count']:,}\n"

@@ -117,6 +117,56 @@ _GENERIC_NAME_WORDS = {
 # specialized searches return no results for them.
 DOMAIN_FALLBACK_CATEGORIES = ("business", "leadership", "structure", "risk")
 
+# Search terms of the site-restricted fallback query per category; unknown
+# categories use the risk terms.
+_DOMAIN_FALLBACK_TERMS = {
+    "business": "about products services solutions",
+    "leadership": "CEO CFO Vorstand executive team",
+    "structure": "subsidiaries holding Tochtergesellschaften",
+    "risk": "lawsuit fine sanction compliance",
+}
+
+# Terms a result must mention to count for a category; categories without an
+# entry (profile, business) accept every result.
+_CATEGORY_RELEVANCE_TERMS = {
+    "leadership": LEADERSHIP_TERMS,
+    "structure": STRUCTURE_TERMS,
+    "risk": RISK_TERMS,
+}
+
+_BUSINESS_TERMS = {
+    "produces", "provides", "manufactures", "develops", "offers", "specializes",
+    "focuses", "delivers", "solutions", "products", "services", "herstellt",
+    "bietet", "entwickelt", "spezialisiert", "produziert", "liefert",
+}
+_STRUCTURE_SIGNAL_TERMS = ("subsidiary", "holding", "group", "tochter", "beteiligung", "ownership")
+
+# A leadership role ("Name, Title" / "Title Name" snippets)
+_ROLE_RE = re.compile(
+    r"\b(CEO|CFO|CTO|COO|President|Chair(?:man|woman)?|Vorstand(?:svorsitzende(?:r|n)?)?|Geschäftsführer(?:in)?)\b",
+    re.IGNORECASE,
+)
+# A person name near the role (Firstname Lastname)
+_PERSON_NAME_RE = re.compile(r"[A-ZÄÖÜ][a-zäöü]+\s+[A-ZÄÖÜ][a-zäöü]+")
+
+# Common official TLDs, preferred to break ties between candidate domains
+_PREFERRED_TLDS = {"com", "de", "net", "org", "eu", "io"}
+
+# Report sections: (result key, heading, max entries, line shown when empty)
+_REPORT_SECTIONS = (
+    ("business_signals", "Business Description", 4, "No business description found."),
+    ("leadership_signals", "Leadership", 6, "No leadership information found."),
+    ("structure_signals", "Structure Signals", 6, "No strong structure signals found."),
+    ("risk_signals", "Risk Signals", 6, "No strong risk signals found."),
+)
+# Source categories in the order the report lists them
+_REPORT_SOURCE_CATEGORIES = ("profile", "business", "leadership", "structure", "risk")
+_MAX_REPORT_SOURCES = 10
+_MAX_LOW_VALUE_SOURCES = 3
+_REPORT_SNIPPET_CHARS = 180
+_NAME_PART_STRIP_CHARS = ".,&;"
+_MIN_NAME_PART_CHARS = 3
+
 
 def _registrable_label(parts: list[str]) -> str:
     """Name label of a host: "examplecorp" for www.examplecorp.de / shop.examplecorp.co.uk."""
@@ -349,70 +399,46 @@ class CompanyIntelligence:
         if data.get("official_domain"):
             lines.append(f"- **Likely Official Domain:** {data['official_domain']}")
 
-        business = data.get("business_signals", [])
-        lines.append("\n### Business Description")
-        if business:
-            for entry in business[:4]:
-                lines.append(f"- {entry}")
-        else:
-            lines.append("- No business description found.")
+        for key, heading, max_entries, empty_line in _REPORT_SECTIONS:
+            entries = data.get(key, [])
+            lines.append(f"\n### {heading}")
+            if entries:
+                lines.extend(f"- {entry}" for entry in entries[:max_entries])
+            else:
+                lines.append(f"- {empty_line}")
 
-        leadership = data.get("leadership_signals", [])
-        lines.append("\n### Leadership")
-        if leadership:
-            for entry in leadership[:6]:
-                lines.append(f"- {entry}")
-        else:
-            lines.append("- No leadership information found.")
+        lines.extend(self._format_source_lines(data.get("sources_by_category", {})))
 
-        structures = data.get("structure_signals", [])
-        lines.append("\n### Structure Signals")
-        if structures:
-            for entry in structures[:6]:
-                lines.append(f"- {entry}")
-        else:
-            lines.append("- No strong structure signals found.")
+        return "\n".join(lines)
 
-        risk_signals = data.get("risk_signals", [])
-        lines.append("\n### Risk Signals")
-        if risk_signals:
-            for entry in risk_signals[:6]:
-                lines.append(f"- {entry}")
-        else:
-            lines.append("- No strong risk signals found.")
-
+    def _format_source_lines(self, sources_by_category: dict) -> list[str]:
+        """The report's "Sources" section: unique URLs across all categories."""
         # Aggregate sources from all categories, preserving insertion order.
         all_sources: list = []
         seen_urls: set = set()
-        for cat in ("profile", "business", "leadership", "structure", "risk"):
-            for src in data.get("sources_by_category", {}).get(cat, []):
+        for cat in _REPORT_SOURCE_CATEGORIES:
+            for src in sources_by_category.get(cat, []):
                 url = src.get("url", "")
                 if url and url not in seen_urls:
                     seen_urls.add(url)
                     all_sources.append(src)
+        if not all_sources:
+            return []
 
-        if all_sources:
-            # Prefer non-directory/non-proxy sources in visible report output.
-            preferred_sources = [
-                src for src in all_sources if not self._is_low_value_source(src.get("url", ""))
-            ]
-            low_value_sources = [
-                src for src in all_sources if self._is_low_value_source(src.get("url", ""))
-            ]
-            display_sources = preferred_sources if preferred_sources else low_value_sources[:3]
+        # Prefer non-directory/non-proxy sources in visible report output.
+        preferred_sources = [
+            src for src in all_sources if not self._is_low_value_source(src.get("url", ""))
+        ]
+        display_sources = preferred_sources or all_sources[:_MAX_LOW_VALUE_SOURCES]
 
-            lines.append("\n### Sources")
-            for idx, src in enumerate(display_sources[:10], 1):
-                title = src.get("title", "No title")
-                url = src.get("url", "")
-                cat = src.get("category", "")
-                snippet = src.get("snippet", "").strip()
-                lines.append(f"{idx}. **[{cat}] {title}**")
-                lines.append(f"   {url}")
-                if snippet:
-                    lines.append(f"   {snippet[:180]}")
-
-        return "\n".join(lines)
+        lines = ["\n### Sources"]
+        for idx, src in enumerate(display_sources[:_MAX_REPORT_SOURCES], 1):
+            snippet = src.get("snippet", "").strip()
+            lines.append(f"{idx}. **[{src.get('category', '')}] {src.get('title', 'No title')}**")
+            lines.append(f"   {src.get('url', '')}")
+            if snippet:
+                lines.append(f"   {snippet[:_REPORT_SNIPPET_CHARS]}")
+        return lines
 
     @staticmethod
     def _company_name_parts(company_name: str) -> list[str]:
@@ -420,13 +446,12 @@ class CompanyIntelligence:
         lower = company_name.lower()
         for suffix in CORPORATE_SUFFIXES:
             lower = re.sub(rf"(?<!\w){re.escape(suffix)}(?!\w)\.?", "", lower)
-        parts = [
-            w.strip(".,&;") for w in lower.split()
-            if len(w.strip(".,&;")) >= 3 and w.strip(".,&;") not in _GENERIC_NAME_WORDS
+        words = [
+            word for word in (w.strip(_NAME_PART_STRIP_CHARS) for w in lower.split())
+            if len(word) >= _MIN_NAME_PART_CHARS
         ]
-        if not parts:
-            # Fall back to all words (including generic), at least 3 chars.
-            parts = [w.strip(".,&;") for w in lower.split() if len(w.strip(".,&;")) >= 3]
+        # Generic words only count when nothing else is left.
+        parts = [word for word in words if word not in _GENERIC_NAME_WORDS] or words
         return parts or [company_name.lower()[:30]]
 
     @staticmethod
@@ -476,7 +501,6 @@ class CompanyIntelligence:
         best_score = -1
 
         all_generic = GENERIC_PLATFORM_DOMAINS | GENERIC_BUSINESS_DIRECTORIES
-        PREFERRED_TLDS = {"com", "de", "net", "org", "eu", "io"}
         for domain in domains:
             parts = domain.split(".")
             base = _registrable_label(parts)
@@ -491,7 +515,7 @@ class CompanyIntelligence:
             if len(base) >= 4:
                 score += 1
             # Prefer common official TLDs to break ties (.com > .de > others).
-            if tld in PREFERRED_TLDS:
+            if tld in _PREFERRED_TLDS:
                 score += 1
             if score > best_score:
                 best_domain = domain
@@ -502,24 +526,12 @@ class CompanyIntelligence:
 
     def _extract_business_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
         """Extract what the company does from profile/business category sources."""
-        BUSINESS_TERMS = {
-            "produces", "provides", "manufactures", "develops", "offers", "specializes",
-            "focuses", "delivers", "solutions", "products", "services", "herstellt",
-            "bietet", "entwickelt", "spezialisiert", "produziert", "liefert",
-        }
         business_sources = [s for s in sources if s.get("category") in ("profile", "business")]
-        return self._extract_signals(business_sources, BUSINESS_TERMS, company_name, max_len=200)
+        return self._extract_signals(business_sources, _BUSINESS_TERMS, company_name, max_len=200)
 
     def _extract_leadership(self, sources: list[dict], company_name: str = "") -> list[str]:
         name_parts = self._company_name_parts(company_name) if company_name else []
-        # Pattern to capture "Name, Title" or "Title Name" snippets
-        role_pattern = re.compile(
-            r"\b(CEO|CFO|CTO|COO|President|Chair(?:man|woman)?|Vorstand(?:svorsitzende(?:r|n)?)?|Geschäftsführer(?:in)?)\b",
-            re.IGNORECASE,
-        )
-        # Pattern to detect a person name near the role (Firstname Lastname)
-        name_near_role = re.compile(r"[A-ZÄÖÜ][a-zäöü]+\s+[A-ZÄÖÜ][a-zäöü]+")
-        matches: list[str] = []
+        matches: list[tuple[int, str]] = []
         for source in sources:
             url = source.get("url", "")
             # Skip financial/market news sites — they report about executives, not org-chart data
@@ -527,20 +539,19 @@ class CompanyIntelligence:
             if self._host_in_set(host, FINANCIAL_NEWS_DOMAINS):
                 continue
             text = f"{source.get('title', '')} {source.get('snippet', '')}"
-            if not role_pattern.search(text):
+            if not _ROLE_RE.search(text):
                 continue
             if name_parts and not self._text_contains_company(text, name_parts):
                 continue
             # Prefer snippets that also contain a person name
-            has_name = bool(name_near_role.search(text))
+            has_name = bool(_PERSON_NAME_RE.search(text))
             matches.append((0 if has_name else 1, text[:180].strip()))
         # Sort: entries with actual names first
         matches.sort(key=lambda x: x[0])
         return self._deduplicate_preserve_order([m[1] for m in matches])
 
     def _extract_structure_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
-        terms = ("subsidiary", "holding", "group", "tochter", "beteiligung", "ownership")
-        return self._extract_signals(sources, terms, company_name, max_len=160)
+        return self._extract_signals(sources, _STRUCTURE_SIGNAL_TERMS, company_name, max_len=160)
 
     def _extract_risk_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
         return self._extract_signals(sources, RISK_TERMS, company_name, max_len=160)
@@ -585,25 +596,15 @@ class CompanyIntelligence:
         return match.group(1).strip() if match else ""
 
     def _build_domain_fallback_query(self, category: str, domain: str, company_name: str) -> str:
-        if category == "business":
-            return f'site:{domain} "{company_name}" about products services solutions'
-        if category == "leadership":
-            return f'site:{domain} "{company_name}" CEO CFO Vorstand executive team'
-        if category == "structure":
-            return f'site:{domain} "{company_name}" subsidiaries holding Tochtergesellschaften'
-        return f'site:{domain} "{company_name}" lawsuit fine sanction compliance'
+        terms = _DOMAIN_FALLBACK_TERMS.get(category, _DOMAIN_FALLBACK_TERMS["risk"])
+        return f'site:{domain} "{company_name}" {terms}'
 
     def _is_category_relevant(self, category: str, text: str) -> bool:
-        if category in ("profile", "business"):
+        terms = _CATEGORY_RELEVANCE_TERMS.get(category)
+        if terms is None:
             return True
         lowered = text.lower()
-        if category == "leadership":
-            return any(term in lowered for term in LEADERSHIP_TERMS)
-        if category == "structure":
-            return any(term in lowered for term in STRUCTURE_TERMS)
-        if category == "risk":
-            return any(term in lowered for term in RISK_TERMS)
-        return True
+        return any(term in lowered for term in terms)
 
     def _is_low_value_source(self, url: str) -> bool:
         host = self._extract_host(url)

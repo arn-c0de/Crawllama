@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `/settings` shows the same provider descriptions as the startup setup.
   - `scripts/cleanup_memory.py` and `scripts/debug_ddgs.py` no longer run on import.
 
+- **Refactoring pass, round 2** (output, stored formats, API and CLI surface unchanged): long functions split and repeated blocks moved into helpers or lookup tables in `core/health/`, `arena/`, the OSINT modules, `core/agent/`, `api/`, `cli/` and `scripts/`.
+  - Notable helpers: `arena.compare.compare_stored_runs`, shared JSONL read/write in `arena/store.py`, `ComponentHealth` result factory in `core/health/component_checker.py`, `cli.providers.configured_provider`, `_bad_request` in `api/validation.py`.
+  - Health widgets import the theme relatively (`from ..theme import ...`); importing them as a package no longer puts `core/health` on `sys.path`.
+  - `scripts/check_issues.py` no longer runs on import and lists an error finding without a location instead of crashing.
+
+### Removed
+- `utils/cli_helper.py`: not imported anywhere.
 ### Fixed
 - `--clear-cache` crashed with a `TypeError` before clearing anything; it now clears the configured cache directory.
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.

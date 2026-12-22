@@ -299,12 +299,9 @@ class EmailIntelligence(BreachManagerMixin):
         username, domain = self.extract_parts(email)
         variations = [email]
 
-        # Remove dots
         if '.' in username:
+            # Remove dots / replace dot with underscore
             variations.append(f"{username.replace('.', '')}@{domain}")
-
-        # Replace dot with underscore
-        if '.' in username:
             variations.append(f"{username.replace('.', '_')}@{domain}")
 
         # Replace underscore with dot

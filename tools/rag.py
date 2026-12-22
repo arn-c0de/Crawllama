@@ -12,6 +12,15 @@ from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
 
+# Collection settings: cosine distance, so relevance = 1 - distance
+_COLLECTION_METADATA = {"hnsw:space": "cosine"}
+
+# Punctuation stripped from query tokens before keyword matching
+_TOKEN_PUNCTUATION = ".,!?;:\"'()[]{}"
+
+# Keyword-score bonus when the whole query occurs verbatim in a document
+_EXACT_PHRASE_BONUS = 0.15
+
 
 def _dedupe_by_id(texts: list[str], metadatas: list[dict], ids: list[str]):
     """Keep the first occurrence of each ID (order preserved)."""
@@ -93,22 +102,23 @@ class RAGManager:
             )
             self.collection = self.client.get_or_create_collection(
                 name=collection_name,
-                metadata={"hnsw:space": "cosine"}
+                metadata=dict(_COLLECTION_METADATA)
             )
             logger.info(f"RAG initialized: collection={collection_name}, batch_size={batch_size}, models_dir={models_path}")
 
         except ImportError as e:
             logger.error(f"ChromaDB not available: {e}")
-            self.chroma_available = False
-            self.fallback_mode = True
-            self.client = None
-            self.collection = None
+            self._enter_fallback_mode()
         except Exception as e:
             logger.error(f"Failed to initialize ChromaDB: {e} - enabling fallback mode")
-            self.chroma_available = False
-            self.fallback_mode = True
-            self.client = None
-            self.collection = None
+            self._enter_fallback_mode()
+
+    def _enter_fallback_mode(self) -> None:
+        """Run without ChromaDB: guarded methods then return their defaults."""
+        self.chroma_available = False
+        self.fallback_mode = True
+        self.client = None
+        self.collection = None
 
     @_chroma_guarded("skipping document addition", "Failed to add documents")
     def add_documents(
@@ -343,9 +353,9 @@ class RAGManager:
         # Compute lexical keyword overlap + exact phrase bonus
         query_lower = query.lower().strip()
         query_tokens = {
-            tok.strip(".,!?;:\"'()[]{}")
+            stripped
             for tok in query_lower.split()
-            if len(tok.strip(".,!?;:\"'()[]{}")) >= 2
+            if len(stripped := tok.strip(_TOKEN_PUNCTUATION)) >= 2
         }
 
         blended = []
@@ -357,7 +367,7 @@ class RAGManager:
                 matched = sum(1 for tok in query_tokens if tok in text_lower)
                 keyword_score = matched / len(query_tokens)
                 if query_lower and query_lower in text_lower:
-                    keyword_score = min(1.0, keyword_score + 0.15)
+                    keyword_score = min(1.0, keyword_score + _EXACT_PHRASE_BONUS)
             else:
                 keyword_score = 0.0
 
@@ -386,7 +396,7 @@ class RAGManager:
         self.client.delete_collection(self.collection.name)
         self.collection = self.client.create_collection(
             name=self.collection.name,
-            metadata={"hnsw:space": "cosine"}
+            metadata=dict(_COLLECTION_METADATA)
         )
         logger.info("Collection cleared")
 

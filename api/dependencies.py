@@ -58,6 +58,19 @@ def _prune_idle_keys(counts: dict[str, list[float]], now: float) -> None:
         del counts[k]
 
 
+def _recent_stamps(counts: dict[str, list[float]], key: str, now: float) -> list[float]:
+    """The key's timestamps that are still inside the sliding window."""
+    return [t for t in counts.get(key, []) if now - t < _WINDOW_SECONDS]
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or missing API key",
+        headers={"WWW-Authenticate": "ApiKey"},
+    )
+
+
 async def _auth_failure_budget_ok(ip_address: str) -> bool:
     """Return False when this IP has exhausted its failed-auth budget for the window.
 
@@ -67,7 +80,7 @@ async def _auth_failure_budget_ok(ip_address: str) -> bool:
     now = time.time()
     async with rate_limit_lock:
         _prune_idle_keys(auth_failure_counts, now)
-        recent = [t for t in auth_failure_counts.get(ip_address, []) if now - t < _WINDOW_SECONDS]
+        recent = _recent_stamps(auth_failure_counts, ip_address, now)
         auth_failure_counts[ip_address] = recent
         return len(recent) < AUTH_FAILURE_LIMIT
 
@@ -138,11 +151,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     if not x_api_key:
         await _record_auth_failure(ip_address)
         logger.warning("Missing API key attempt")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+        raise _unauthorized()
 
     # 1. Constant-time comparison against the bootstrap key (prevents timing
     #    side-channel recovery of the shared secret).
@@ -163,11 +172,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     # SECURITY: Never log API keys - only log that authentication failed
     await _record_auth_failure(ip_address)
     logger.warning("Invalid or missing API key attempt")
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or missing API key",
-        headers={"WWW-Authenticate": "ApiKey"},
-    )
+    raise _unauthorized()
 
 
 def verify_csrf_token(
@@ -283,10 +288,7 @@ async def check_rate_limit(request: Request, response: Response, api_key: str = 
         _prune_idle_keys(request_counts, current_time)
 
         # Remove old requests (older than 1 minute)
-        request_counts[key] = [
-            ts for ts in request_counts.get(key, [])
-            if current_time - ts < _WINDOW_SECONDS
-        ]
+        request_counts[key] = _recent_stamps(request_counts, key, current_time)
 
         if len(request_counts[key]) >= RATE_LIMIT:
             # SECURITY: Hash API key before logging to prevent exposure

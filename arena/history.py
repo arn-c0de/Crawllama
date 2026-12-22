@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from arena.store import DEFAULT_ARENA_ROOT, _secure_mkdir
+from arena.store import _FILE_MODE, DEFAULT_ARENA_ROOT, _secure_mkdir
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -39,7 +39,7 @@ class HistoryStore:
         if path.exists():
             raise FileExistsError(f"snapshot already exists (immutable): {path}")
         payload = {"target": target, "date": date, **snapshot}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, indent=2))
         return path

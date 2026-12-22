@@ -1,5 +1,6 @@
 """Test Runner - Executes pytest tests and provides results."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Lock
 from typing import Any
+
+PROJECT_ROOT = Path(__file__).parent.parent.parent
+
+# Output caps for the diagnostics attached to a result
+MAX_STDERR_CHARS = 2000
+MAX_STDOUT_CHARS = 5000
+MAX_STDERR_LINES = 15
+MAX_ERROR_LINES = 30
 
 _SUMMARY_LINE = re.compile(r'^=+ (.*\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?).*) in [\d.]+s', re.MULTILINE)
 _SUMMARY_PART = re.compile(r'(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)\b')
@@ -83,15 +92,13 @@ class TestRunner:
         Returns:
             Path to venv Python or None
         """
-        project_root = Path(__file__).parent.parent.parent
-
         # Check for venv directory. Prefer the uv-managed .venv; fall back to a
         # legacy venv/ for environments created before the uv migration.
         venv_paths = [
-            project_root / ".venv" / "Scripts" / "python.exe",  # Windows (uv)
-            project_root / ".venv" / "bin" / "python",  # Unix (uv)
-            project_root / "venv" / "Scripts" / "python.exe",  # Windows (legacy)
-            project_root / "venv" / "bin" / "python",  # Unix (legacy)
+            PROJECT_ROOT / ".venv" / "Scripts" / "python.exe",  # Windows (uv)
+            PROJECT_ROOT / ".venv" / "bin" / "python",  # Unix (uv)
+            PROJECT_ROOT / "venv" / "Scripts" / "python.exe",  # Windows (legacy)
+            PROJECT_ROOT / "venv" / "bin" / "python",  # Unix (legacy)
         ]
 
         for venv_path in venv_paths:
@@ -237,7 +244,7 @@ class TestRunner:
             capture_output=True,
             text=True,
             timeout=self.timeout,
-            cwd=Path(__file__).parent.parent.parent  # Project root
+            cwd=PROJECT_ROOT
         )
         print(f"[TestRunner] Test completed with return code: {result.returncode}")
         return result
@@ -270,13 +277,16 @@ class TestRunner:
                           duration: float, json_file: str,
                           cmd: list[str]) -> dict[str, Any]:
         """Parse a completed pytest run, preferring the JSON report."""
-        if not self.use_json_report:
-            # Text-only mode - just parse text output
-            print("[TestRunner] Parsing text output (JSON report disabled)")
+        def parse_text() -> dict[str, Any]:
             return self._parse_text_output(
                 test_file, result.stdout, result.stderr,
                 duration, result.returncode
             )
+
+        if not self.use_json_report:
+            # Text-only mode - just parse text output
+            print("[TestRunner] Parsing text output (JSON report disabled)")
+            return parse_text()
 
         if os.path.exists(json_file) and os.path.getsize(json_file) > 0:
             try:
@@ -291,18 +301,12 @@ class TestRunner:
             except json.JSONDecodeError as e:
                 print(f"[TestRunner] JSON parsing failed: {e}")
                 # JSON parsing failed, use text fallback
-                test_result = self._parse_text_output(
-                    test_file, result.stdout, result.stderr,
-                    duration, result.returncode
-                )
+                test_result = parse_text()
                 test_result['error'] = f"JSON parsing failed: {e}"
                 return test_result
 
         # JSON file missing or empty - parse text and attach diagnostics
-        test_result = self._parse_text_output(
-            test_file, result.stdout, result.stderr,
-            duration, result.returncode
-        )
+        test_result = parse_text()
         test_result['error'] = self._build_missing_report_diagnostics(
             json_file, cmd, result
         )
@@ -323,9 +327,9 @@ class TestRunner:
         error_details.append(f"Return code: {result.returncode}")
 
         if result.stderr:
-            error_details.append(f"\nSTDERR:\n{result.stderr[:2000]}")
+            error_details.append(f"\nSTDERR:\n{result.stderr[:MAX_STDERR_CHARS]}")
         if result.stdout:
-            error_details.append(f"\nSTDOUT:\n{result.stdout[:5000]}")
+            error_details.append(f"\nSTDOUT:\n{result.stdout[:MAX_STDOUT_CHARS]}")
 
         return '\n'.join(error_details)
 
@@ -348,14 +352,11 @@ class TestRunner:
     def _cleanup_after_run(self, filepath: str, json_file: str):
         """Unregister the running test and remove the temp JSON report."""
         with self.lock:
-            if filepath in self.running_tests:
-                del self.running_tests[filepath]
+            self.running_tests.pop(filepath, None)
 
         if os.path.exists(json_file):
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(json_file)
-            except (OSError, PermissionError):
-                pass
 
     def _parse_json_report(self, test_file: dict[str, Any],
                           json_data: dict[str, Any],
@@ -431,12 +432,12 @@ class TestRunner:
 
         # Add error summary
         if error_lines:
-            result['error'] = '\n'.join(error_lines[:30])  # Limit to 30 lines
+            result['error'] = '\n'.join(error_lines[:MAX_ERROR_LINES])
 
         return result
 
     @staticmethod
-    def _count_text_outcomes(stdout: str) -> tuple:
+    def _count_text_outcomes(stdout: str) -> tuple[int, int, int, int]:
         """Count passed/failed/skipped/error outcomes in pytest text output."""
         # pytest's final line ("== 3 passed, 1 failed, 2 errors in 1.2s ==")
         # is authoritative; counting " FAILED" etc. also hit those words in
@@ -445,21 +446,15 @@ class TestRunner:
         if summary is not None:
             return (summary.get('passed', 0), summary.get('failed', 0),
                     summary.get('skipped', 0), summary.get('error', 0))
-        passed = stdout.count(' PASSED')
-        failed = stdout.count(' FAILED')
-        skipped = stdout.count(' SKIPPED')
-        errors = stdout.count(' ERROR')
+        def count(word: str) -> int:
+            found = stdout.count(f' {word}')
+            # Also check for percentage indicators (e.g., "PASSED [ 5%]")
+            # This helps when output is truncated
+            if found == 0 and word in stdout:
+                found = len(re.findall(rf'{word}\s+\[\s*\d+%\]', stdout))
+            return found
 
-        # Also check for percentage indicators (e.g., "PASSED [ 5%]")
-        # This helps when output is truncated
-        if passed == 0 and 'PASSED' in stdout:
-            passed = len(re.findall(r'PASSED\s+\[\s*\d+%\]', stdout))
-        if failed == 0 and 'FAILED' in stdout:
-            failed = len(re.findall(r'FAILED\s+\[\s*\d+%\]', stdout))
-        if skipped == 0 and 'SKIPPED' in stdout:
-            skipped = len(re.findall(r'SKIPPED\s+\[\s*\d+%\]', stdout))
-
-        return passed, failed, skipped, errors
+        return count('PASSED'), count('FAILED'), count('SKIPPED'), stdout.count(' ERROR')
 
     @staticmethod
     def _extract_text_details(stdout: str) -> list[dict[str, Any]]:
@@ -514,7 +509,7 @@ class TestRunner:
         # Look for other errors in stderr
         elif stderr.strip():
             error_lines.append("STDERR:")
-            error_lines.extend(stderr.strip().split('\n')[:15])  # First 15 lines
+            error_lines.extend(stderr.strip().split('\n')[:MAX_STDERR_LINES])
 
         # Look for assertion errors or exceptions in stdout
         if 'AssertionError' in stdout or 'Error' in stdout or 'FAILED' in stdout:
@@ -525,7 +520,7 @@ class TestRunner:
                     error_lines.append(line.strip())
                 elif failed_section and ('AssertionError' in line or 'Error:' in line or line.strip().startswith('>')):
                     error_lines.append(line.strip())
-                    if len(error_lines) > 30:
+                    if len(error_lines) > MAX_ERROR_LINES:
                         break
 
         return error_lines

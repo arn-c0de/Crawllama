@@ -1,6 +1,6 @@
 """Tool driver — exercises deterministic tool-layer components.
 
-Two network-free operations, selected by ``input["op"]``:
+Operations, selected by ``input["op"]``; the first two are network-free:
 
 * ``parse_operators`` — runs the real :class:`core.osint.query_parser.OSINTQueryParser`
   over a query and reports which advanced operators (``site:``/``inurl:``/
@@ -8,8 +8,10 @@ Two network-free operations, selected by ``input["op"]``:
 * ``cache`` — drives the real :class:`core.cache.CacheManager` through a
   miss → set → hit cycle in an isolated cache dir, emitting ``cache.lookup``
   events with the real ``hit``/``miss`` outcome.
+* ``invoke_tool`` — calls a registered production tool by name (live/replay
+  scenarios only).
 
-Both are deterministic and require no network or LLM.
+The first two are deterministic and require no network or LLM.
 """
 
 from __future__ import annotations

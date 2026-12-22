@@ -40,7 +40,7 @@ except ImportError:
     REDIS_AVAILABLE = False
 
 from utils.logger import Logger
-from utils.redis_utils import redact_url_credentials
+from utils.redis_utils import DEFAULT_REDIS_URL, redact_url_credentials
 
 logger = Logger.get(__name__)
 
@@ -132,10 +132,7 @@ class RedisRateLimiter:
             logger.info("Using injected Redis client")
         else:
             # Get Redis URL from env or parameter
-            redis_url = redis_url or os.getenv(
-                "REDIS_URL",
-                "redis://localhost:6379/0"
-            )
+            redis_url = redis_url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
             
             # Create connection pool for efficiency
             self.connection_pool = ConnectionPool.from_url(

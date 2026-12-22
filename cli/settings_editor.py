@@ -14,6 +14,7 @@ from cli.providers import (
     DEFAULT_PROVIDER,
     PROVIDER_NAMES,
     PROVIDERS,
+    configured_provider,
     needs_api_key,
     print_provider_overview,
 )
@@ -219,7 +220,7 @@ def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: floa
 
 def _edit_llm_provider(config: dict) -> None:
     """Prompt for the LLM provider."""
-    current_provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
+    current_provider = configured_provider(config)
     console.print("\n[dim]Available Providers:[/dim]")
     print_provider_overview()
 
@@ -252,7 +253,7 @@ def _print_settings_model_suggestions(provider: str, config: dict) -> None:
 def _edit_llm_model(config: dict) -> None:
     """Prompt for the LLM model (with provider-specific suggestions)."""
     current_model = config.get("llm", {}).get("model", DEFAULT_OLLAMA_MODEL)
-    provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
+    provider = configured_provider(config)
     _print_settings_model_suggestions(provider, config)
 
     new_model = Prompt.ask("[cyan]LLM Model[/cyan]", default=current_model)

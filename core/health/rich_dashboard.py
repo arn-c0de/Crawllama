@@ -38,6 +38,43 @@ MEMORY_STORE_WARN_ENTRIES = 100
 MEMORY_STORE_CRIT_ENTRIES = 500
 MEMORY_STORE_WARN_SIZE_KB = 100
 MEMORY_STORE_CRIT_SIZE_KB = 500
+# Performance panel: durations below these are shown green, otherwise yellow
+PERF_AVG_OK_MS = 1000
+PERF_P95_OK_MS = 2000
+
+BAR_WIDTH = 20
+MAX_PANEL_ROWS = 5  # performance operations / alerts listed per panel
+COMPONENT_CHECK_INTERVAL_SECONDS = 30
+
+# (icon, color) per health status / alert level
+_HEALTH_ICONS = {
+    HealthStatus.HEALTHY: ("✓", "green"),
+    HealthStatus.DEGRADED: ("⚠", "yellow"),
+    HealthStatus.UNHEALTHY: ("✗", "red"),
+}
+_UNKNOWN_HEALTH_ICON = ("?", "dim")
+_ALERT_ICONS = {
+    AlertLevel.CRITICAL: ("🔴", "red bold"),
+    AlertLevel.ERROR: ("🟠", "red"),
+    AlertLevel.WARNING: ("🟡", "yellow"),
+}
+_DEFAULT_ALERT_ICON = ("🔵", "blue")
+# Display order of alerts: most severe first
+_ALERT_SORT_ORDER = {
+    AlertLevel.CRITICAL: 0,
+    AlertLevel.ERROR: 1,
+    AlertLevel.WARNING: 2,
+    AlertLevel.INFO: 3,
+}
+# (label, SystemMetrics attribute) rows of the memory store panel
+_MEMORY_STORE_ROWS = (
+    ("📧 Emails", "memory_store_emails"),
+    ("📱 Phones", "memory_store_phones"),
+    ("🌐 IPs", "memory_store_ips"),
+    ("👤 Usernames", "memory_store_usernames"),
+    ("🔗 Domains", "memory_store_domains"),
+    ("📝 Notes", "memory_store_notes"),
+)
 
 
 def threshold_color(value: float, warn: float, crit: float) -> str:
@@ -47,6 +84,11 @@ def threshold_color(value: float, warn: float, crit: float) -> str:
     if value < crit:
         return "yellow"
     return "red"
+
+
+def _plain_table(show_header: bool = False) -> Table:
+    """Borderless table used inside the dashboard panels."""
+    return Table(show_header=show_header, box=None, padding=(0, 1))
 
 
 class RichHealthDashboard:
@@ -73,7 +115,7 @@ class RichHealthDashboard:
         self.is_running = False
         self._update_thread: threading.Thread | None = None
         self._last_component_check = 0
-        self._component_check_interval = 30  # Check components every 30s
+        self._component_check_interval = COMPONENT_CHECK_INTERVAL_SECONDS
 
         # Context tracking
         self.session_file = project_root / "data" / "session.json"
@@ -196,10 +238,10 @@ class RichHealthDashboard:
             return Panel("Collecting metrics...", title="📊 System Metrics",
                         border_style="blue")
 
-        table = Table(show_header=False, box=None, padding=(0, 1))
+        table = _plain_table()
         table.add_column("Metric", style="cyan")
         table.add_column("Value", justify="right")
-        table.add_column("Bar", width=20)
+        table.add_column("Bar", width=BAR_WIDTH)
 
         self._add_core_metric_rows(table, metrics)
 
@@ -259,7 +301,7 @@ class RichHealthDashboard:
             return Panel("Checking components...", title="🔍 Component Health",
                         border_style="green")
 
-        table = Table(show_header=False, box=None, padding=(0, 1))
+        table = _plain_table()
         table.add_column("Component", style="cyan")
         table.add_column("Status", justify="center", width=10)
         table.add_column("Response", justify="right")
@@ -283,15 +325,15 @@ class RichHealthDashboard:
             return Panel("No performance data", title="📈 Performance",
                         border_style="yellow")
 
-        table = Table(show_header=True, box=None, padding=(0, 1))
+        table = _plain_table(show_header=True)
         table.add_column("Operation", style="cyan")
         table.add_column("Avg", justify="right")
         table.add_column("P95", justify="right")
         table.add_column("Count", justify="right")
 
-        for op_name, op_stats in list(stats.items())[:5]:  # Show top 5
-            avg_color = "green" if op_stats.avg_duration_ms < 1000 else "yellow"
-            p95_color = "green" if op_stats.p95_duration_ms < 2000 else "yellow"
+        for op_name, op_stats in list(stats.items())[:MAX_PANEL_ROWS]:
+            avg_color = "green" if op_stats.avg_duration_ms < PERF_AVG_OK_MS else "yellow"
+            p95_color = "green" if op_stats.p95_duration_ms < PERF_P95_OK_MS else "yellow"
 
             table.add_row(
                 op_name[:15],
@@ -310,20 +352,13 @@ class RichHealthDashboard:
             return Panel("[green]No active alerts ✓[/green]",
                         title="🚨 Alerts", border_style="red")
 
-        # Sort by level (critical first)
-        level_order = {
-            AlertLevel.CRITICAL: 0,
-            AlertLevel.ERROR: 1,
-            AlertLevel.WARNING: 2,
-            AlertLevel.INFO: 3
-        }
-        alerts.sort(key=lambda a: level_order[a.level])
+        alerts.sort(key=lambda a: _ALERT_SORT_ORDER[a.level])
 
-        table = Table(show_header=False, box=None, padding=(0, 1))
+        table = _plain_table()
         table.add_column("Level", width=8)
         table.add_column("Message")
 
-        for alert in alerts[:5]:  # Show top 5 alerts
+        for alert in alerts[:MAX_PANEL_ROWS]:
             level_icon, level_color = self._get_alert_icon(alert.level)
 
             table.add_row(
@@ -360,33 +395,18 @@ class RichHealthDashboard:
 
     def _create_bar(self, value: float, max_value: float, color: str) -> str:
         """Create a text-based progress bar."""
-        bar_width = 20
         ratio = value / max_value if max_value > 0 else 0.0
-        filled = max(0, min(bar_width, int(ratio * bar_width)))  # clamp: no overflow / ZeroDivision
-        bar = "█" * filled + "░" * (bar_width - filled)
+        filled = max(0, min(BAR_WIDTH, int(ratio * BAR_WIDTH)))  # clamp: no overflow / ZeroDivision
+        bar = "█" * filled + "░" * (BAR_WIDTH - filled)
         return f"[{color}]{bar}[/{color}]"
 
-    def _get_health_icon(self, status: HealthStatus) -> tuple:
+    def _get_health_icon(self, status: HealthStatus) -> tuple[str, str]:
         """Get icon and color for health status."""
-        if status == HealthStatus.HEALTHY:
-            return "✓", "green"
-        elif status == HealthStatus.DEGRADED:
-            return "⚠", "yellow"
-        elif status == HealthStatus.UNHEALTHY:
-            return "✗", "red"
-        else:
-            return "?", "dim"
+        return _HEALTH_ICONS.get(status, _UNKNOWN_HEALTH_ICON)
 
-    def _get_alert_icon(self, level: AlertLevel) -> tuple:
+    def _get_alert_icon(self, level: AlertLevel) -> tuple[str, str]:
         """Get icon and color for alert level."""
-        if level == AlertLevel.CRITICAL:
-            return "🔴", "red bold"
-        elif level == AlertLevel.ERROR:
-            return "🟠", "red"
-        elif level == AlertLevel.WARNING:
-            return "🟡", "yellow"
-        else:
-            return "🔵", "blue"
+        return _ALERT_ICONS.get(level, _DEFAULT_ALERT_ICON)
 
     def _load_context_data(self):
         """Load context usage data from the session file."""
@@ -414,7 +434,7 @@ class RichHealthDashboard:
         data = self._context_data
         max_tokens = data['max_tokens']
 
-        table = Table(show_header=False, box=None, padding=(0, 1))
+        table = _plain_table()
         table.add_column("Metric", style="cyan")
         table.add_column("Value", justify="right")
         table.add_column("Bar", width=15)
@@ -445,17 +465,12 @@ class RichHealthDashboard:
             return Panel("Metrics not available", title="💾 Memory Store",
                         border_style="blue")
 
-        table = Table(show_header=False, box=None, padding=(0, 1))
+        table = _plain_table()
         table.add_column("Type", style="cyan")
         table.add_column("Count", justify="right", style="yellow")
 
-        # Category counts
-        table.add_row("📧 Emails", f"{metrics.memory_store_emails:,}")
-        table.add_row("📱 Phones", f"{metrics.memory_store_phones:,}")
-        table.add_row("🌐 IPs", f"{metrics.memory_store_ips:,}")
-        table.add_row("👤 Usernames", f"{metrics.memory_store_usernames:,}")
-        table.add_row("🔗 Domains", f"{metrics.memory_store_domains:,}")
-        table.add_row("📝 Notes", f"{metrics.memory_store_notes:,}")
+        for label, attr in _MEMORY_STORE_ROWS:
+            table.add_row(label, f"{getattr(metrics, attr):,}")
 
         table.add_row("", "")
 

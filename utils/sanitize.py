@@ -15,6 +15,24 @@ DANGEROUS_PATTERNS = [
     r"\bon\w+\s*=",  # Event handlers like onclick=
 ]
 
+# Query patterns rejected by validate_query (logs and returns False)
+_VALIDATE_QUERY_PATTERNS = (
+    r"<script",
+    r"javascript:",
+    r"eval\(",
+    r"exec\(",
+)
+
+# Query patterns rejected by sanitize_query (stricter: raises ValueError)
+_SANITIZE_QUERY_PATTERNS = (
+    r"<script",
+    r"javascript:",
+    r"\bon\w+\s*=",
+    r"eval\(",
+    r"exec\(",
+    r"__import__",
+)
+
 
 def sanitize_llm_output(text: str) -> str:
     """
@@ -56,15 +74,7 @@ def validate_query(query: str, max_length: int = 500) -> bool:
         logger.warning(f"Query too long: {len(query)} > {max_length}")
         return False
 
-    # Check for suspicious patterns
-    suspicious = [
-        r"<script",
-        r"javascript:",
-        r"eval\(",
-        r"exec\("
-    ]
-
-    for pattern in suspicious:
+    for pattern in _VALIDATE_QUERY_PATTERNS:
         if re.search(pattern, query, re.IGNORECASE):
             logger.warning(f"Suspicious pattern in query: {pattern}")
             return False
@@ -91,23 +101,13 @@ def sanitize_query(query: str) -> str:
     # Strip whitespace
     sanitized = query.strip()
 
-    # Check for suspicious patterns
-    suspicious = [
-        r"<script",
-        r"javascript:",
-        r"\bon\w+\s*=",
-        r"eval\(",
-        r"exec\(",
-        r"__import__"
-    ]
-
     # Only a tag opening before the last closing bracket can form markup.
     # Bound the scan once instead of searching for ">" from each opening.
     last_close = sanitized.rfind(">")
     if last_close >= 0 and re.search(r"</?[a-z][\w:-]*\b", sanitized[:last_close], re.IGNORECASE):
         raise ValueError("Query contains forbidden markup")
 
-    for pattern in suspicious:
+    for pattern in _SANITIZE_QUERY_PATTERNS:
         if re.search(pattern, sanitized, re.IGNORECASE):
             logger.warning(f"Suspicious pattern in query: {pattern}")
             raise ValueError(f"Query contains forbidden pattern: {pattern}")
@@ -200,21 +200,15 @@ def sanitize_for_logging(value: str, value_type: str = 'generic') -> str:
     if len(value) <= 3:
         return "***"
 
-    if value_type == 'domain':
-        # For domains, show first 3 chars
-        return f"{value[:3]}***"
-    elif value_type == 'email':
+    if value_type == 'email':
         # For emails, show first char of username and domain
         if '@' in value:
             username, domain = value.split('@', 1)
             return f"{username[:1]}***@{domain[:1]}***"  # "@x.de": no IndexError
         return f"{value[0]}***"
-    elif value_type == 'user_id':
-        # For user IDs, show first 3 chars
-        return f"{value[:3]}***"
-    else:
-        # Generic: show first 3 chars
-        return f"{value[:3]}***"
+
+    # Domains, user IDs and generic values: show first 3 chars
+    return f"{value[:3]}***"
 
 
 _URL_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")

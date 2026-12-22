@@ -6,13 +6,36 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
-# Add parent directory to path for theme import
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from theme import DarkTheme
+try:
+    from ..theme import DarkTheme
+except ImportError:  # executed directly as a script: no parent package
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from theme import DarkTheme
+
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
+
+
+def format_duration(seconds: float) -> str:
+    """Compact duration: seconds below a minute, minutes below an hour, else hours."""
+    if seconds < SECONDS_PER_MINUTE:
+        return f"{seconds:.1f}s"
+    if seconds < SECONDS_PER_HOUR:
+        return f"{seconds / SECONDS_PER_MINUTE:.1f}m"
+    return f"{seconds / SECONDS_PER_HOUR:.1f}h"
 
 
 class StatusCardWidget(ttk.Frame):
     """Widget displaying test status statistics in card format."""
+
+    # (key, title, value color) in display order
+    CARDS = (
+        ('passed', '✅ Passed', DarkTheme.INDICATOR_PASSED),
+        ('failed', '❌ Failed', DarkTheme.INDICATOR_FAILED),
+        ('skipped', '⏭️ Skipped', DarkTheme.INDICATOR_SKIPPED),
+        ('duration', '⏱️ Duration', DarkTheme.INDICATOR_INFO),
+    )
+    INITIAL_VALUES = {'passed': '0/0', 'failed': '0', 'skipped': '0', 'duration': '0.0s'}
 
     def __init__(self, parent):
         """
@@ -32,22 +55,10 @@ class StatusCardWidget(ttk.Frame):
         cards_frame = ttk.Frame(self)
         cards_frame.pack(fill=tk.X, padx=5, pady=5)
 
-        # Create cards
-        self.cards['passed'] = self._create_card(
-            cards_frame, '✅ Passed', '0/0', '#10b981', 0
-        )
-
-        self.cards['failed'] = self._create_card(
-            cards_frame, '❌ Failed', '0', '#ef4444', 1
-        )
-
-        self.cards['skipped'] = self._create_card(
-            cards_frame, '⏭️ Skipped', '0', '#6b7280', 2
-        )
-
-        self.cards['duration'] = self._create_card(
-            cards_frame, '⏱️ Duration', '0.0s', '#3b82f6', 3
-        )
+        for column, (key, title, color) in enumerate(self.CARDS):
+            self.cards[key] = self._create_card(
+                cards_frame, title, self.INITIAL_VALUES[key], color, column
+            )
 
     def _create_card(self, parent, title: str, initial_value: str,
                     color: str, column: int) -> dict[str, Any]:
@@ -64,15 +75,7 @@ class StatusCardWidget(ttk.Frame):
         Returns:
             Dictionary with card widgets
         """
-        # Card frame with dark theme
-        card_frame = tk.Frame(
-            parent,
-            bg=DarkTheme.BG_MEDIUM,
-            relief=tk.FLAT,
-            borderwidth=1,
-            highlightbackground=DarkTheme.BORDER,
-            highlightthickness=1
-        )
+        card_frame = DarkTheme.create_card_frame(parent)
         card_frame.grid(row=0, column=column, padx=5, pady=5, sticky='ew')
 
         # Title
@@ -128,27 +131,17 @@ class StatusCardWidget(ttk.Frame):
         self.cards['skipped']['value'].config(text=str(skipped))
 
         # Update duration card
-        if duration < 60:
-            duration_str = f"{duration:.1f}s"
-        elif duration < 3600:
-            duration_str = f"{duration/60:.1f}m"
-        else:
-            duration_str = f"{duration/3600:.1f}h"
-
-        self.cards['duration']['value'].config(text=duration_str)
+        self.cards['duration']['value'].config(text=format_duration(duration))
 
         # Update colors based on status
-        if failed > 0:
-            self.cards['passed']['value'].config(fg='#ef4444')
-        else:
-            self.cards['passed']['value'].config(fg='#10b981')
+        self.cards['passed']['value'].config(
+            fg=DarkTheme.INDICATOR_FAILED if failed > 0 else DarkTheme.INDICATOR_PASSED
+        )
 
     def reset(self):
         """Reset all cards to initial state."""
-        self.cards['passed']['value'].config(text='0/0')
-        self.cards['failed']['value'].config(text='0')
-        self.cards['skipped']['value'].config(text='0')
-        self.cards['duration']['value'].config(text='0.0s')
+        for key, initial_value in self.INITIAL_VALUES.items():
+            self.cards[key]['value'].config(text=initial_value)
 
 
 class DetailedStatusWidget(ttk.Frame):
@@ -201,8 +194,7 @@ class DetailedStatusWidget(ttk.Frame):
             summary: Summary dictionary
             category_summary: Optional category breakdown
         """
-        self.text.config(state=tk.NORMAL)
-        self.text.delete('1.0', tk.END)
+        self._begin_rewrite()
 
         # Overall summary
         total = summary.get('total_tests', 0)
@@ -241,10 +233,14 @@ class DetailedStatusWidget(ttk.Frame):
 
         self.text.config(state=tk.DISABLED)
 
-    def clear(self):
-        """Clear the text widget."""
+    def _begin_rewrite(self):
+        """Unlock the text widget and drop its content."""
         self.text.config(state=tk.NORMAL)
         self.text.delete('1.0', tk.END)
+
+    def clear(self):
+        """Clear the text widget."""
+        self._begin_rewrite()
         self.text.config(state=tk.DISABLED)
 
 

@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+# Category folders below the test directory, in discovery order
+CATEGORY_DIRS = ('unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'other')
+
 
 class TestCollector:
     """Discovers and collects all test files in the project."""
@@ -41,8 +44,7 @@ class TestCollector:
         test_files = []
         
         # Main test directory first, then the category folders
-        subdirs = ['unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'other']
-        search_dirs = [self.test_dir] + [self.test_dir / subdir for subdir in subdirs]
+        search_dirs = [self.test_dir] + [self.test_dir / subdir for subdir in CATEGORY_DIRS]
         for directory in search_dirs:
             if not directory.exists():
                 continue
@@ -58,7 +60,7 @@ class TestCollector:
 
         return sorted(test_files, key=lambda x: x['category'])
 
-    def _parse_test_file(self, filepath: str) -> dict[str, Any]:
+    def _parse_test_file(self, filepath: str) -> dict[str, Any] | None:
         """
         Parse a test file and extract test functions.
 
@@ -66,7 +68,7 @@ class TestCollector:
             filepath: Path to test file
 
         Returns:
-            Dictionary with test file information
+            Dictionary with test file information, or None if unparsable
         """
         try:
             with open(filepath, encoding='utf-8') as f:
@@ -117,7 +119,7 @@ class TestCollector:
         if filepath:
             path_parts = Path(filepath).parts
             # Check if any parent directory matches a category
-            for category in ['unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'other']:
+            for category in CATEGORY_DIRS:
                 if category in path_parts:
                     return category
         

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from arena.store import ArenaStore, _rmtree, _write_secure
+from arena.store import ArenaStore, _jsonl, _rmtree, _write_secure
 
 
 def delete_run(store: ArenaStore, run_id: str) -> bool:
@@ -56,22 +56,18 @@ def rebuild_index(store: ArenaStore) -> int:
 
     tmp = store.index_path.with_suffix(".jsonl.tmp")
     store.root.mkdir(parents=True, exist_ok=True)
-    _write_secure(tmp, "".join(s.model_dump_json() + "\n" for s in summaries))
+    _write_secure(tmp, _jsonl(summaries))
     os.replace(tmp, store.index_path)
     return len(summaries)
 
 
 def purge_all(store: ArenaStore) -> int:
     """Delete every run and clear the index. Returns number of runs removed."""
-    run_ids = store.list_runs()
-    for run_id in run_ids:
-        run_dir = store.runs_dir / run_id
-        if run_dir.exists():
-            _rmtree(run_dir)
-    # also drop any incomplete/partial dirs
+    removed = len(store.list_runs())
+    # every directory goes, including incomplete/partial ones
     if store.runs_dir.exists():
         for p in list(store.runs_dir.iterdir()):
             if p.is_dir():
                 _rmtree(p)
-    Path(store.index_path).unlink(missing_ok=True)
-    return len(run_ids)
+    store.index_path.unlink(missing_ok=True)
+    return removed

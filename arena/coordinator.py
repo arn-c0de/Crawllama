@@ -20,7 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from arena.compare import ComparisonReport, compare_runs
+from arena.compare import ComparisonReport, compare_stored_runs
 from arena.store import ArenaStore
 
 
@@ -95,18 +95,10 @@ def compare_shas(
     allow_mismatch: set[str] | None = None,
 ) -> ComparisonReport:
     """Produce runs for two SHAs in worktrees and return a code comparison."""
-    before_id = run_suite_at_sha(
-        before_sha, suite=suite, profile=profile, arena_root=arena_root, seed=seed, repo_root=repo_root
+    before_id, after_id = (
+        run_suite_at_sha(sha, suite=suite, profile=profile, arena_root=arena_root, seed=seed, repo_root=repo_root)
+        for sha in (before_sha, after_sha)
     )
-    after_id = run_suite_at_sha(
-        after_sha, suite=suite, profile=profile, arena_root=arena_root, seed=seed, repo_root=repo_root
-    )
-    store = ArenaStore(arena_root)
-    return compare_runs(
-        store.read_manifest(before_id),
-        store.read_results(before_id),
-        store.read_manifest(after_id),
-        store.read_results(after_id),
-        varying="code",
-        allow_mismatch=allow_mismatch or set(),
+    return compare_stored_runs(
+        ArenaStore(arena_root), before_id, after_id, varying="code", allow_mismatch=allow_mismatch
     )

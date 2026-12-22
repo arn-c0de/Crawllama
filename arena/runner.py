@@ -171,7 +171,7 @@ def _enrich_from_events(metrics: MetricBundle, events: list[Event]) -> None:
         if metrics.token_source is None:
             metrics.token_source = usage.token_source
     if not metrics.tool_calls:
-        metrics.tool_calls = sum(1 for e in events if e.name == "tool.started")
+        metrics.tool_calls = len(tool_trace(events))
 
 
 def _to_metrics(result: DriverResult, latency_ms: float) -> MetricBundle:
@@ -215,10 +215,7 @@ def _summarise(manifest: RunManifest, profile: Profile, results: list[RunResult]
 
 
 def _flatten_events(results: list[RunResult]) -> list[Event]:
-    out: list[Event] = []
-    for r in results:
-        out.extend(r.events)
-    return out
+    return [e for r in results for e in r.events]
 
 
 def _safe(name: str) -> str:

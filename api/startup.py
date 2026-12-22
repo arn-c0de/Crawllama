@@ -35,6 +35,20 @@ logger = logging.getLogger("crawllama")
 rbac_manager = get_rbac_manager()
 
 
+# Shorter bootstrap keys are reported as a security configuration issue
+_MIN_API_KEY_LENGTH = 32
+_BANNER_RULE = "=" * 60
+
+
+def _log_banner(log, title: str, lines: list[str]) -> None:
+    """Log *title* and *lines* between two rules with the given logger method."""
+    log(_BANNER_RULE)
+    log(title)
+    for line in lines:
+        log(line)
+    log(_BANNER_RULE)
+
+
 def validate_security_configuration():
     """Validate security configuration on startup.
 
@@ -48,13 +62,12 @@ def validate_security_configuration():
     if dev_mode:
         warnings.append("⚠️  DEV_MODE is enabled - Security checks are relaxed")
 
-    if not os.getenv("CRAWLLAMA_API_KEY"):
+    api_key = os.getenv("CRAWLLAMA_API_KEY")
+    if not api_key:
         if not dev_mode:
             warnings.append("⚠️  No CRAWLLAMA_API_KEY set - Using temporary key (insecure for production)")
-    else:
-        api_key = os.getenv("CRAWLLAMA_API_KEY")
-        if len(api_key) < 32:
-            issues.append("❌ CRAWLLAMA_API_KEY is too short (min 32 characters recommended)")
+    elif len(api_key) < _MIN_API_KEY_LENGTH:
+        issues.append(f"❌ CRAWLLAMA_API_KEY is too short (min {_MIN_API_KEY_LENGTH} characters recommended)")
 
     if not os.getenv("ALLOWED_HOSTS"):
         warnings.append("⚠️  No ALLOWED_HOSTS set - Using defaults (configure for production)")
@@ -69,18 +82,10 @@ def validate_security_configuration():
         warnings.append("ℹ️  No REDIS_URL set - Using in-memory fallbacks (not distributed)")
 
     if issues:
-        logger.error("=" * 60)
-        logger.error("🚨 SECURITY CONFIGURATION ISSUES 🚨")
-        for issue in issues:
-            logger.error(issue)
-        logger.error("=" * 60)
+        _log_banner(logger.error, "🚨 SECURITY CONFIGURATION ISSUES 🚨", issues)
 
     if warnings:
-        logger.warning("=" * 60)
-        logger.warning("🔒 SECURITY CONFIGURATION WARNINGS")
-        for warning in warnings:
-            logger.warning(warning)
-        logger.warning("=" * 60)
+        _log_banner(logger.warning, "🔒 SECURITY CONFIGURATION WARNINGS", warnings)
 
     if not issues and not warnings:
         logger.info("✅ Security configuration validation passed")

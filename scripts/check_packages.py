@@ -42,23 +42,16 @@ def extract_packages(pyproject: Path) -> tuple[list[str], list[str]]:
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     project = data.get("project", {})
 
-    core: list[str] = []
-    for dep in project.get("dependencies", []):
-        entry = normalize(dep)
-        if entry:
-            core.append(entry)
+    core = [entry for dep in project.get("dependencies", []) if (entry := normalize(dep))]
+
+    # Every extra, then the uv security override pins (transitive packages
+    # force-pinned for CVE fixes).
+    extra_deps = [dep for deps in project.get("optional-dependencies", {}).values() for dep in deps]
+    extra_deps += data.get("tool", {}).get("uv", {}).get("override-dependencies", [])
 
     optional: list[str] = []
     seen = set(core)
-    for deps in project.get("optional-dependencies", {}).values():
-        for dep in deps:
-            entry = normalize(dep)
-            if entry and entry not in seen:
-                seen.add(entry)
-                optional.append(entry)
-
-    # uv security override pins (transitive packages force-pinned for CVE fixes).
-    for dep in data.get("tool", {}).get("uv", {}).get("override-dependencies", []):
+    for dep in extra_deps:
         entry = normalize(dep)
         if entry and entry not in seen:
             seen.add(entry)

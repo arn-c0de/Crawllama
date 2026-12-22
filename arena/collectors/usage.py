@@ -44,9 +44,7 @@ def collect_usage(events: list[Event]) -> UsageTotals:
             totals.tokens_in += int(ti)
         if to is not None:
             totals.tokens_out += int(to)
-            saw_any = True
-        if ti is not None:
-            saw_any = True
+        saw_any = saw_any or ti is not None or to is not None
         src = attrs.get("arena.token_source")
         if src:
             sources.add(str(src))

@@ -30,8 +30,7 @@ async def clear_cache():
         if runtime.agent and runtime.agent.cache:
             count = runtime.agent.cache.clear()
             return {"status": "success", "message": f"Cache cleared ({count} entries)"}
-        else:
-            return {"status": "info", "message": "No cache to clear"}
+        return {"status": "info", "message": "No cache to clear"}
 
 
 @router.get("/cache/stats", dependencies=[Depends(check_rate_limit)])
@@ -44,55 +43,51 @@ async def cache_stats():
                 "status": "success",
                 "data": stats
             }
-        else:
-            return {
-                "status": "info",
-                "message": "No cache available",
-                "data": {}
-            }
+        return {
+            "status": "info",
+            "message": "No cache available",
+            "data": {}
+        }
 
 
 @router.post("/session/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
 async def clear_session(principal_id: str = Depends(get_principal_id)):
     """Clear conversation session."""
     with http_errors("Failed to clear session"):
-        if runtime.agent:
-            result = await _run_agent_session_op("clear_session", principal_id)
-            return {
-                "status": "success",
-                "message": "Session cleared",
-                "data": result
-            }
-        else:
+        if not runtime.agent:
             return {"status": "info", "message": "No session to clear"}
+        result = await _run_agent_session_op("clear_session", principal_id)
+        return {
+            "status": "success",
+            "message": "Session cleared",
+            "data": result
+        }
 
 
 @router.post("/session/save", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
 async def save_session(principal_id: str = Depends(get_principal_id)):
     """Save current session."""
     with http_errors("Failed to save session"):
-        if runtime.agent:
-            if not await _run_agent_session_op("save_session", principal_id):
-                raise HTTPException(status_code=500, detail="Failed to save session")
-            return {
-                "status": "success",
-                "message": "Session saved"
-            }
-        else:
+        if not runtime.agent:
             return {"status": "info", "message": "No session to save"}
+        if not await _run_agent_session_op("save_session", principal_id):
+            raise HTTPException(status_code=500, detail="Failed to save session")
+        return {
+            "status": "success",
+            "message": "Session saved"
+        }
 
 
 @router.post("/session/load", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
 async def load_session(principal_id: str = Depends(get_principal_id)):
     """Load saved session."""
     with http_errors("Failed to load session"):
-        if runtime.agent:
-            if not await _run_agent_session_op("load_session", principal_id):
-                raise HTTPException(status_code=409, detail="No readable saved session available")
-            return {
-                "status": "success",
-                "message": "Session loaded"
-            }
-        else:
+        if not runtime.agent:
             return {"status": "info", "message": "No agent to load session into"}
+        if not await _run_agent_session_op("load_session", principal_id):
+            raise HTTPException(status_code=409, detail="No readable saved session available")
+        return {
+            "status": "success",
+            "message": "Session loaded"
+        }
 

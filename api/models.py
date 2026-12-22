@@ -11,6 +11,10 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, fi
 from api.constants import MAX_QUERY_LENGTH
 from utils.validators import sanitize_query
 
+MAX_COMPANY_NAME_LENGTH = 200
+_COMPLEXITY_LEVELS = frozenset({"low", "mid", "high"})
+_ROLE_NAMES = frozenset({"admin", "user", "read_only"})
+
 
 def _sanitize_query_input(value: str) -> str:
     """Reject empty queries and strip injection attempts (shared by all query models)."""
@@ -65,7 +69,7 @@ class AdaptiveQueryRequest(BaseModel):
     @classmethod
     def validate_complexity(cls, v):
         """Validate complexity level."""
-        if v is not None and v.lower() not in ["low", "mid", "high"]:
+        if v is not None and v.lower() not in _COMPLEXITY_LEVELS:
             raise ValueError("force_complexity must be 'low', 'mid', or 'high'")
         return v.lower() if v else None
 
@@ -105,7 +109,7 @@ class RoleAssignmentRequest(BaseModel):
     @classmethod
     def validate_role(cls, v):
         """Validate role value."""
-        if v.lower() not in ["admin", "user", "read_only"]:
+        if v.lower() not in _ROLE_NAMES:
             raise ValueError("Role must be one of: admin, user, read_only")
         return v.lower()
 
@@ -155,7 +159,7 @@ class OSINTRequest(BaseModel):
 
 class CompanyOSINTRequest(BaseModel):
     """Company OSINT request model."""
-    company_name: str = Field(..., description="Company name to investigate", min_length=1, max_length=200)
+    company_name: str = Field(..., description="Company name to investigate", min_length=1, max_length=MAX_COMPANY_NAME_LENGTH)
     country: str | None = Field(None, description="Optional country hint (e.g., DE, US)")
     region: str | None = Field(None, description="Optional search region hint (e.g., de-de, us-en)")
     language: str | None = Field(None, description="Optional language hint (e.g., de, en)")
@@ -167,8 +171,8 @@ class CompanyOSINTRequest(BaseModel):
         if not v or not v.strip():
             raise ValueError("Company name cannot be empty")
         sanitized = sanitize_query(v)
-        if len(sanitized) > 200:
-            raise ValueError("Company name too long (max 200 characters)")
+        if len(sanitized) > MAX_COMPANY_NAME_LENGTH:
+            raise ValueError(f"Company name too long (max {MAX_COMPANY_NAME_LENGTH} characters)")
         return sanitized
 
     @field_validator('country')

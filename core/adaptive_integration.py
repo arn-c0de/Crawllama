@@ -163,18 +163,8 @@ class AdaptiveQueryProcessor:
             if not should_escalate:
                 break
 
-            # The discarded answer must not stay in the conversation: the next
-            # attempt would read it back as "last question/answer" context.
             if previous_history is not None:
-                history[:] = previous_history
-                # SearchAgent.query() already saved session.json with the
-                # discarded answer; a multi-hop retry does not save it again.
-                save_session = getattr(self.agent, "save_session", None)
-                if callable(save_session):
-                    try:
-                        save_session()
-                    except Exception as e:  # noqa: BLE001 - best effort, as in the agent
-                        logger.error(f"Failed to save session after escalation: {e}")
+                self._discard_last_answer(history, previous_history)
 
             telemetry.emit(
                 "adaptive.escalated",
@@ -191,6 +181,22 @@ class AdaptiveQueryProcessor:
             attempt += 1
 
         return result, strategy, attempt, escalation_history
+
+    def _discard_last_answer(self, history: list, previous_history: list) -> None:
+        """Restore the conversation to its state before a discarded attempt.
+
+        The discarded answer must not stay in the conversation: the next
+        attempt would read it back as "last question/answer" context.
+        """
+        history[:] = previous_history
+        # SearchAgent.query() already saved session.json with the
+        # discarded answer; a multi-hop retry does not save it again.
+        save_session = getattr(self.agent, "save_session", None)
+        if callable(save_session):
+            try:
+                save_session()
+            except Exception as e:  # noqa: BLE001 - best effort, as in the agent
+                logger.error(f"Failed to save session after escalation: {e}")
 
     @staticmethod
     def _build_response(
@@ -241,42 +247,8 @@ class AdaptiveQueryProcessor:
         """
         try:
             if strategy["use_multihop"]:
-                # Use MultiHopReasoningAgent
-                if not self.multihop_agent:
-                    raise RuntimeError("MultiHopReasoningAgent not available")
-
-                result = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
-
-                # An empty multi-hop result must not reach the user as an empty
-                # answer: fall back to the single-pass SearchAgent with tools.
-                if not str(result.get("answer") or "").strip() and self.agent:
-                    logger.warning("MultiHop returned no answer - falling back to SearchAgent")
-                    answer = self.agent.query(query, use_tools=True)
-                    return {"answer": answer, "confidence": self._estimate_confidence(answer),
-                            "fallback": "multihop_empty"}
-
-                return {
-                    "answer": result.get("answer", ""),
-                    "confidence": result.get("confidence"),
-                    "steps": result.get("steps"),
-                    "search_queries": result.get("search_queries"),
-                    "reasoning_path": result.get("reasoning_path")
-                }
-
-            else:
-                # Use SearchAgent
-                if not self.agent:
-                    raise RuntimeError("SearchAgent not available")
-
-                answer = self.agent.query(query, use_tools=strategy["use_tools"])
-
-                # SearchAgent doesn't return confidence, estimate based on answer quality
-                confidence = self._estimate_confidence(answer)
-
-                return {
-                    "answer": answer,
-                    "confidence": confidence
-                }
+                return self._run_multihop(query, strategy)
+            return self._run_search_agent(query, strategy["use_tools"])
 
         except Exception as e:
             logger.error(f"Strategy execution failed: {e}", exc_info=True)
@@ -288,6 +260,35 @@ class AdaptiveQueryProcessor:
                 "confidence": 0.0,
                 "error": str(e)
             }
+
+    def _run_multihop(self, query: str, strategy: dict[str, Any]) -> dict[str, Any]:
+        """Run the MultiHopReasoningAgent (SearchAgent fallback on an empty answer)."""
+        if not self.multihop_agent:
+            raise RuntimeError("MultiHopReasoningAgent not available")
+
+        result = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
+
+        # An empty multi-hop result must not reach the user as an empty
+        # answer: fall back to the single-pass SearchAgent with tools.
+        if not str(result.get("answer") or "").strip() and self.agent:
+            logger.warning("MultiHop returned no answer - falling back to SearchAgent")
+            return {**self._run_search_agent(query, use_tools=True), "fallback": "multihop_empty"}
+
+        return {
+            "answer": result.get("answer", ""),
+            "confidence": result.get("confidence"),
+            "steps": result.get("steps"),
+            "search_queries": result.get("search_queries"),
+            "reasoning_path": result.get("reasoning_path")
+        }
+
+    def _run_search_agent(self, query: str, use_tools: bool) -> dict[str, Any]:
+        """Run the SearchAgent; its confidence is estimated from the answer."""
+        if not self.agent:
+            raise RuntimeError("SearchAgent not available")
+
+        answer = self.agent.query(query, use_tools=use_tools)
+        return {"answer": answer, "confidence": self._estimate_confidence(answer)}
 
     def _estimate_confidence(self, answer: str) -> float:
         """

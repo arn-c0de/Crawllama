@@ -13,11 +13,11 @@ from cli.errors import CrawllamaException
 from cli.providers import (
     DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL,
-    DEFAULT_PROVIDER,
     PROVIDER_NAMES,
     PROVIDERS,
     SUGGESTED_OLLAMA_MODELS,
     api_key_env_var,
+    configured_provider,
     needs_api_key,
     ollama_base_url,
     print_provider_overview,
@@ -58,6 +58,18 @@ _CLOUD_LIMITS = {
 
 _CHECK_OK = {"status": True, "error_msg": ""}
 
+# Timeouts (seconds) for requests to the local Ollama server
+_OLLAMA_LIST_TIMEOUT = 3
+_OLLAMA_STATUS_TIMEOUT = 5
+_OLLAMA_UNLOAD_TIMEOUT = 30
+# Attempts of the startup connection check and the pause between them
+_OLLAMA_CHECK_ATTEMPTS = 2
+_OLLAMA_CHECK_RETRY_DELAY = 1
+
+# Longest error excerpt shown in the model hints
+_ERROR_PREVIEW_CHARS = 120
+_PANEL_RULE = "=" * 70
+
 
 def _check_passed() -> dict:
     """Result of a passed startup check."""
@@ -75,7 +87,7 @@ def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
 
     try:
         import requests
-        response = requests.get(f"{base_url}/api/tags", timeout=3)
+        response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_LIST_TIMEOUT)
         response.raise_for_status()
         payload = response.json() if response.content else {}
         names = (str(model.get("name", "")).strip() for model in payload.get("models", []))
@@ -101,7 +113,7 @@ def stop_ollama_model(config: dict) -> None:
     import requests
 
     llm_config = config.get("llm", {})
-    if llm_config.get("provider", DEFAULT_PROVIDER) != "ollama":
+    if configured_provider(config) != "ollama":
         console.print(
             f"[yellow]--stop only applies to Ollama; the provider is "
             f"'{llm_config.get('provider')}'. Nothing to unload.[/yellow]"
@@ -114,7 +126,7 @@ def stop_ollama_model(config: dict) -> None:
         raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
 
     try:
-        response = requests.get(f"{base_url}/api/ps", timeout=5)
+        response = requests.get(f"{base_url}/api/ps", timeout=_OLLAMA_STATUS_TIMEOUT)
         response.raise_for_status()
         running = response.json().get("models", []) if response.content else []
     except Exception as e:
@@ -137,7 +149,7 @@ def stop_ollama_model(config: dict) -> None:
         requests.post(
             f"{base_url}/api/generate",
             json={"model": model, "keep_alive": 0},
-            timeout=30,
+            timeout=_OLLAMA_UNLOAD_TIMEOUT,
         ).raise_for_status()
     except Exception as e:
         raise CrawllamaException(
@@ -172,7 +184,7 @@ def adjust_config_for_provider(config: dict) -> dict:
     Returns:
         Modified config with adjusted limits
     """
-    provider = config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
+    provider = configured_provider(config)
     current_max_tokens = config.get("llm", {}).get("max_tokens")
 
     if provider == "ollama":
@@ -226,17 +238,17 @@ def _check_ollama_connection(llm_config: dict) -> dict:
 
     last_error = None
     # Try twice with a short delay between attempts
-    for attempt in range(2):
+    for attempt in range(_OLLAMA_CHECK_ATTEMPTS):
         try:
-            response = requests.get(f"{base_url}/api/tags", timeout=5)
+            response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_STATUS_TIMEOUT)
             response.raise_for_status()
             console.print("[green][OK] Ollama connection successful[/green]")
             return _check_passed()
         except Exception as e:
             last_error = e
-            if attempt == 0:
-                # Wait a bit before second attempt
-                time.sleep(1)
+            if attempt < _OLLAMA_CHECK_ATTEMPTS - 1:
+                # Wait a bit before the next attempt
+                time.sleep(_OLLAMA_CHECK_RETRY_DELAY)
 
     msg = "Ollama is not running or not accessible"
     console.print(f"[yellow][!] {msg}[/yellow]")
@@ -339,7 +351,7 @@ def startup_check(config: dict) -> dict:
 
     # Check LLM connection based on provider
     llm_config = config.get("llm", {})
-    provider = llm_config.get("provider", DEFAULT_PROVIDER)
+    provider = configured_provider(config)
     if provider == "ollama":
         results["ollama"] = _check_ollama_connection(llm_config)
     else:
@@ -414,7 +426,7 @@ def _suggest_default_model(provider: str, config: dict) -> str:
     else:
         console.print("[dim]Ollama Models (local): none detected[/dim]")
         if fetch_error:
-            console.print(f"[dim]Could not fetch local models: {fetch_error[:120]}[/dim]")
+            console.print(f"[dim]Could not fetch local models: {fetch_error[:_ERROR_PREVIEW_CHARS]}[/dim]")
         default_model = DEFAULT_OLLAMA_MODEL
 
     console.print(f"[dim]Ollama Models (suggested): {', '.join(SUGGESTED_OLLAMA_MODELS)}[/dim]")
@@ -525,7 +537,7 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
     logging.getLogger("tenacity").setLevel(logging.ERROR)
     app_logger.setLevel(logging.ERROR)
 
-    console.print("\n" + "="*70)
+    console.print("\n" + _PANEL_RULE)
     console.print(Panel.fit(
         "[bold yellow]⚠️  LLM Provider Not Available[/bold yellow]\n\n"
         f"[yellow]Ollama is not reachable at[/yellow] [bold]{config.get('llm', {}).get('base_url', DEFAULT_OLLAMA_BASE_URL)}[/bold]\n\n"
@@ -538,7 +550,7 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
         title="Warning",
         border_style="yellow"
     ))
-    console.print("="*70 + "\n")
+    console.print(_PANEL_RULE + "\n")
 
     choice = Prompt.ask(
         "[cyan]What do you want to do?[/cyan]",
@@ -590,7 +602,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
     local_models, fetch_error = fetch_local_ollama_models(config)
 
     if local_models and selected_model not in local_models:
-        console.print("\n" + "=" * 70)
+        console.print("\n" + _PANEL_RULE)
         console.print(Panel.fit(
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"
             f"[yellow]Configured model:[/yellow] [bold]{selected_model or '(none)'}[/bold]\n"
@@ -600,7 +612,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
             title="Model Selection",
             border_style="yellow",
         ))
-        console.print("=" * 70)
+        console.print(_PANEL_RULE)
 
         if sys.stdin.isatty():
             _prompt_for_installed_model(config, config_path, local_models)
@@ -617,7 +629,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
             "[bold yellow]⚠️  No Ollama models installed[/bold yellow]\n\n"
             "[yellow]Pull one before querying, e.g.:[/yellow]\n"
             f"  [cyan]ollama pull {selected_model or DEFAULT_OLLAMA_MODEL}[/cyan]"
-            + (f"\n\n[dim]Note: {fetch_error[:120]}[/dim]" if fetch_error else ""),
+            + (f"\n\n[dim]Note: {fetch_error[:_ERROR_PREVIEW_CHARS]}[/dim]" if fetch_error else ""),
             title="Model Selection",
             border_style="yellow",
         ))

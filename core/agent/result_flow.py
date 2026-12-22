@@ -22,7 +22,19 @@ logger = logging.getLogger("crawllama")
 
 # Keywords indicating the user wants to search WITHIN loaded page(s)
 SINGLE_PAGE_SEARCH_KEYWORDS = ["suche nach", "finde", "kontakt", "informationen über"]
-MULTI_PAGE_SEARCH_KEYWORDS = ["suche nach", "finde", "kontakt", "informationen über", "nach"]
+MULTI_PAGE_SEARCH_KEYWORDS = [*SINGLE_PAGE_SEARCH_KEYWORDS, "nach"]
+
+# Characters read from a referenced result page
+_PAGE_READ_MAX_CHARS = 6000
+# Token budgets of a page prepared for single- / multi-result analysis, and of
+# each page's excerpt in the combined multi-result context
+_SINGLE_PAGE_MAX_TOKENS = 700
+_MULTI_PAGE_MAX_TOKENS = 650
+_MULTI_PAGE_EXCERPT_TOKENS = 550
+_SEARCH_TERM_MAX_TOKENS = 48
+# URL placeholder where the real address must not be stored or shown
+_REDACTED_URL = "REDACTED"
+_PAGE_LOAD_FAILURE_REASONS = "blocked by robots.txt, URL on blacklist, or network error."
 
 # Connection analysis keywords; either kind only triggers when at least two
 # URLs or result numbers are present.
@@ -169,9 +181,12 @@ class ResultFlow:
         if error:
             return error
 
-        final_prompt = self._build_single_result_prompt(query, title, url, page_content)
+        return self._generate(self._build_single_result_prompt(query, title, url, page_content))
+
+    def _generate(self, prompt: str) -> str:
+        """Generate the final answer for *prompt* (streamed if enabled)."""
         return self.agent.llm.generate(
-            prompt=final_prompt,
+            prompt=prompt,
             stream=self.agent._stream_enabled()
         )
 
@@ -190,14 +205,11 @@ class ResultFlow:
         try:
             # URL omitted from the cache to avoid storing sensitive data
             page_content = self._fetch_and_cache_page(
-                result_num, url, title, max_tokens=700, cached_url="REDACTED"
+                result_num, url, title, max_tokens=_SINGLE_PAGE_MAX_TOKENS, cached_url=_REDACTED_URL
             )
             if page_content is None:
                 logger.error("Failed to read page: returned None (robots.txt, blacklist, or network error)")
-                return None, (
-                    "Error: Page could not be loaded. Possible reasons: blocked by robots.txt, "
-                    "URL on blacklist, or network error."
-                )
+                return None, f"Error: Page could not be loaded. Possible reasons: {_PAGE_LOAD_FAILURE_REASONS}"
             logger.info(f"Cached page #{result_num} content ({len(page_content)} chars)")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted from cache to avoid storing sensitive data
             return page_content, None
 
@@ -225,7 +237,7 @@ class ResultFlow:
 
         content = read_page(
             url,
-            max_length=6000,
+            max_length=_PAGE_READ_MAX_CHARS,
             include_links=False,
             smart_contact_search=False,
             include_contact_info=False,
@@ -246,26 +258,23 @@ class ResultFlow:
         context = f"Website: {url}\n\nContent:\n{page_content}"
         wants_search = any(keyword in query.lower() for keyword in SINGLE_PAGE_SEARCH_KEYWORDS)
 
-        if not wants_search:
-            # Just summarize the page
-            return self.agent.context_manager.build_prompt(
-                system_prompt="You are a helpful assistant.\nSummarize the content of this website.",
-                user_query=f"Summarize the website: {title}",
-                context=context,
-                max_context_tokens=self.agent.context_limit_medium
-            )
+        if wants_search:
+            search_for = self._extract_single_page_search_term(query)
+            logger.info(f"Searching for '{search_for}' in page content")
 
-        search_for = self._extract_single_page_search_term(query)
-        logger.info(f"Searching for '{search_for}' in page content")
-
-        system_prompt = f"""You are a helpful assistant.
+            system_prompt = f"""You are a helpful assistant.
 The user wants to find specific information on a website: {search_for}
 
 Analyze the page content and extract the relevant information."""
+            user_query = f"Find {search_for} on this website: {title}"
+        else:
+            # Just summarize the page
+            system_prompt = "You are a helpful assistant.\nSummarize the content of this website."
+            user_query = f"Summarize the website: {title}"
 
         return self.agent.context_manager.build_prompt(
             system_prompt=system_prompt,
-            user_query=f"Find {search_for} on this website: {title}",
+            user_query=user_query,
             context=context,
             max_context_tokens=self.agent.context_limit_medium
         )
@@ -307,12 +316,7 @@ Analyze the page content and extract the relevant information."""
             max_context_tokens=self.agent.context_limit_xlarge  # More tokens for multiple sources
         )
 
-        response = self.agent.llm.generate(
-            prompt=final_prompt,
-            stream=self.agent._stream_enabled()
-        )
-
-        return response + self._format_processed_sources(pages)
+        return self._generate(final_prompt) + self._format_processed_sources(pages)
 
     def _load_result_pages(self, result_nums: list[int]) -> list[dict[str, Any]]:
         """Load all referenced result pages, keeping per-page error placeholders."""
@@ -338,42 +342,27 @@ Analyze the page content and extract the relevant information."""
         url = result.get("url", "")
         title = result.get("title", "")
 
+        def page(shown_url: str, content: str, ok: bool) -> dict[str, Any]:
+            return {"num": num, "url": shown_url, "title": title, "content": content, "ok": ok}
+
         try:
             logger.info(f"[{num}] Loading")  # lgtm[py/clear-text-logging-sensitive-data] - Title omitted to avoid logging content
             normalized_content = self._fetch_and_cache_page(
-                num, url, title, max_tokens=650, cached_url=sanitize_url_for_logging(url)
+                num, url, title, max_tokens=_MULTI_PAGE_MAX_TOKENS, cached_url=sanitize_url_for_logging(url)
             )
 
             if normalized_content is None:
                 error_msg = "Page could not be loaded (robots.txt, blacklist or network error)"
                 logger.error(f"[{num}] ✗ Failed to load page: {error_msg}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging content
-                return {
-                    "num": num,
-                    "url": "REDACTED",
-                    "title": title,
-                    "content": f"[{error_msg}]",
-                    "ok": False,
-                }
+                return page(_REDACTED_URL, f"[{error_msg}]", ok=False)
 
             logger.info(f"[{num}] ✓ Loaded {len(normalized_content)} characters (cached for follow-ups)")  # lgtm[py/clear-text-logging-sensitive-data] - Content length is not sensitive
-            return {
-                "num": num,
-                "url": "REDACTED",
-                "title": title,
-                "content": normalized_content,
-                "ok": True,
-            }
+            return page(_REDACTED_URL, normalized_content, ok=True)
 
         except Exception as e:
             sanitized_error = sanitize_exception_message(str(e))
             logger.error(f"[{num}] ✗ Failed to load page: {sanitized_error}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging content
-            return {
-                "num": num,
-                "url": sanitize_url_for_logging(url),
-                "title": title,
-                "content": "[Error loading page]",
-                "ok": False,
-            }
+            return page(sanitize_url_for_logging(url), "[Error loading page]", ok=False)
 
     def _build_multi_result_task(self, query: str, page_count: int) -> tuple[str, str]:
         """
@@ -422,7 +411,7 @@ Return ONLY the search term."""
             prompt=extraction_prompt,
             system_prompt=SEARCH_TERM_EXTRACTOR_ROLE,
             purpose="decision",
-            max_tokens=48,
+            max_tokens=_SEARCH_TERM_MAX_TOKENS,
         ).strip()
 
     def _build_multi_page_context(self, pages: list[dict[str, Any]]) -> str:
@@ -432,7 +421,7 @@ Return ONLY the search term."""
             context_parts.append(f"═══ SOURCE [{page['num']}] ═══")
             context_parts.append(f"Title: {page['title']}")
             context_parts.append(f"URL: {page['url']}")
-            page_excerpt = self.agent.context_manager.truncate(page["content"], max_tokens=550)
+            page_excerpt = self.agent.context_manager.truncate(page["content"], max_tokens=_MULTI_PAGE_EXCERPT_TOKENS)
             context_parts.append(f"\nContent:\n{page_excerpt}\n")
 
         return "\n".join(context_parts)
@@ -495,11 +484,7 @@ Return ONLY the search term."""
         # Do not include URLs in logs
         logger.info("Starting connection analysis")  # lgtm[py/clear-text-logging-sensitive-data] - URLs omitted from logs
 
-        final_prompt = self._build_connection_analysis_prompt(pages)
-        return self.agent.llm.generate(
-            prompt=final_prompt,
-            stream=self.agent._stream_enabled()
-        )
+        return self._generate(self._build_connection_analysis_prompt(pages))
 
     def _resolve_connection_targets(self, query: str) -> tuple[list[dict[str, Any]], str | None]:
         """
@@ -572,12 +557,9 @@ Return ONLY the search term."""
                 content = read_page(item["url"])
                 if content is None:
                     # read_page returns None for robots.txt/blacklist/network failures
-                    return [], (
-                        f"Error: Page {i} could not be loaded. Possible reasons: blocked by "
-                        "robots.txt, URL on blacklist, or network error."
-                    )
+                    return [], f"Error: Page {i} could not be loaded. Possible reasons: {_PAGE_LOAD_FAILURE_REASONS}"
                 pages.append({
-                    "url": "REDACTED",
+                    "url": _REDACTED_URL,
                     "title": item["title"],
                     "content": content,
                     "number": item.get("number")

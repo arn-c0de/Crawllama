@@ -27,6 +27,44 @@ except ImportError:
     PHONENUMBERS_AVAILABLE = False
     logger.warning("phonenumbers library not installed - using basic functionality")
 
+# Dialing prefix -> country for the basic (library-free) analysis, tried in order
+_BASIC_COUNTRY_PREFIXES = (
+    ('+49', 'Germany'),
+    ('+1', 'USA/Canada'),
+    ('+44', 'UK'),
+    ('+33', 'France'),
+)
+
+# Regions tried, in priority order, for a 0-prefixed (European national) number
+_NATIONAL_FORMAT_REGIONS = (
+    'DE',  # Germany: 030, 040, 089, mobile 015x, 016x, 017x
+    'GB',  # UK: 020 (London), 011x, mobile 07xxx
+    'PL',  # Poland: 022 (Warsaw), mobile starting with 5,6,7,8
+    'FR',  # France: 01-05 (landline), 06-07 (mobile)
+    'IT',  # Italy: 02 (Milan), 06 (Rome), mobile 3xx
+    'ES',  # Spain: 91 (Madrid), 93 (Barcelona), mobile 6x, 7x
+    'AT',  # Austria: 01 (Vienna), mobile 06xx
+    'CH',  # Switzerland: 0xx area codes, mobile 07x
+    'NL',  # Netherlands: 020 (Amsterdam), mobile 06
+    'BE',  # Belgium: 02 (Brussels), mobile 04xx
+)
+
+# phonenumbers.PhoneNumberType values -> our type names
+_NUMBER_TYPE_NAMES = {
+    0: 'fixed_line',
+    1: 'mobile',
+    2: 'fixed_line_or_mobile',
+    3: 'toll_free',
+    4: 'premium_rate',
+    5: 'shared_cost',
+    6: 'voip',
+    7: 'personal_number',
+    8: 'pager',
+    9: 'uan',
+    10: 'voicemail',
+    -1: 'unknown'
+}
+
 
 class PhoneIntelligence:
     """Phone number OSINT capabilities."""
@@ -188,14 +226,11 @@ class PhoneIntelligence:
             results['formatted'] = normalized
 
             # Try to detect country from prefix
-            if normalized.startswith('+49'):
-                results['country'] = 'Germany'
-            elif normalized.startswith('+1'):
-                results['country'] = 'USA/Canada'
-            elif normalized.startswith('+44'):
-                results['country'] = 'UK'
-            elif normalized.startswith('+33'):
-                results['country'] = 'France'
+            country = next(
+                (name for prefix, name in _BASIC_COUNTRY_PREFIXES if normalized.startswith(prefix)), None
+            )
+            if country:
+                results['country'] = country
             elif region:
                 results['country'] = f"Region: {region}"
 
@@ -221,21 +256,7 @@ class PhoneIntelligence:
         """
         # Numbers starting with 0 (European national format)
         if normalized.startswith('0') and not normalized.startswith('00'):
-            # Try common European regions in priority order
-            regions_to_try = [
-                'DE',  # Germany: 030, 040, 089, mobile 015x, 016x, 017x
-                'GB',  # UK: 020 (London), 011x, mobile 07xxx
-                'PL',  # Poland: 022 (Warsaw), mobile starting with 5,6,7,8
-                'FR',  # France: 01-05 (landline), 06-07 (mobile)
-                'IT',  # Italy: 02 (Milan), 06 (Rome), mobile 3xx
-                'ES',  # Spain: 91 (Madrid), 93 (Barcelona), mobile 6x, 7x
-                'AT',  # Austria: 01 (Vienna), mobile 06xx
-                'CH',  # Switzerland: 0xx area codes, mobile 07x
-                'NL',  # Netherlands: 020 (Amsterdam), mobile 06
-                'BE',  # Belgium: 02 (Brussels), mobile 04xx
-            ]
-
-            for region in regions_to_try:
+            for region in _NATIONAL_FORMAT_REGIONS:
                 try:
                     parsed = phonenumbers.parse(normalized, region)
                     if phonenumbers.is_valid_number(parsed):
@@ -292,21 +313,7 @@ class PhoneIntelligence:
         Returns:
             Type string
         """
-        types = {
-            0: 'fixed_line',
-            1: 'mobile',
-            2: 'fixed_line_or_mobile',
-            3: 'toll_free',
-            4: 'premium_rate',
-            5: 'shared_cost',
-            6: 'voip',
-            7: 'personal_number',
-            8: 'pager',
-            9: 'uan',
-            10: 'voicemail',
-            -1: 'unknown'
-        }
-        return types.get(num_type, 'unknown')
+        return _NUMBER_TYPE_NAMES.get(num_type, 'unknown')
 
     def generate_variations(self, phone: str, region: str | None = None) -> list[str]:
         """

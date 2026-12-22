@@ -22,6 +22,36 @@ _SUGGESTABLE_OPERATORS = frozenset({'site', 'inurl', 'intext', 'intitle', 'filet
 _ENTITY_TYPES = frozenset({'person', 'company', 'email', 'phone', 'domain', 'topic'})
 _MAX_SUGGESTED_SOURCES = 5
 
+# Entity type -> guidance block of the expand_context() prompt
+_CONTEXT_PROMPTS = {
+    "person": """This person should be investigated. What additional information would be helpful?
+- Professional information (title, company, industry)
+- Social media (LinkedIn, Twitter, GitHub)
+- Publications or contributions
+- Geographic information (city, country)
+""",
+    "company": """This company should be investigated. What information is relevant?
+- Official website
+- Social media
+- Press releases
+- Employee profiles
+- Registry data
+""",
+    "email": """This email address should be investigated. What is interesting?
+- Associated social media profiles
+- Associated domains/websites
+- Publications with this email
+- Professional profiles
+""",
+    "phone": """This phone number should be investigated. Which sources are useful?
+- Phone directories
+- Business listings
+- Social media profiles
+- Online reviews/ratings
+""",
+}
+_DEFAULT_CONTEXT_PROMPT = "What should be investigated about this topic?"
+
 
 class QueryEnhancer:
     """Use AI to enhance and expand OSINT queries."""
@@ -182,37 +212,7 @@ Now for: "{query}"
         """
         logger.info("Expanding search context")
 
-        if entity_type == "person":
-            context_prompt = """This person should be investigated. What additional information would be helpful?
-- Professional information (title, company, industry)
-- Social media (LinkedIn, Twitter, GitHub)
-- Publications or contributions
-- Geographic information (city, country)
-"""
-        elif entity_type == "company":
-            context_prompt = """This company should be investigated. What information is relevant?
-- Official website
-- Social media
-- Press releases
-- Employee profiles
-- Registry data
-"""
-        elif entity_type == "email":
-            context_prompt = """This email address should be investigated. What is interesting?
-- Associated social media profiles
-- Associated domains/websites
-- Publications with this email
-- Professional profiles
-"""
-        elif entity_type == "phone":
-            context_prompt = """This phone number should be investigated. Which sources are useful?
-- Phone directories
-- Business listings
-- Social media profiles
-- Online reviews/ratings
-"""
-        else:
-            context_prompt = "What should be investigated about this topic?"
+        context_prompt = _CONTEXT_PROMPTS.get(entity_type, _DEFAULT_CONTEXT_PROMPT)
 
         prompt = f"""Query: "{query}"
 

@@ -83,6 +83,16 @@ FOLLOWUP_PRONOUN_PATTERNS = [
 # Keywords that mark a query as a fresh search rather than a follow-up
 SEARCH_COMMAND_KEYWORDS = ["suche", "finde", "zeige", "search"]
 
+# Capitalized words NAME_PATTERN matches that are not person names (default of
+# the "context.name_blacklist" setting)
+DEFAULT_NAME_BLACKLIST = (
+    "User", "Assistant", "System", "Der", "Die", "Das", "Ein", "Eine", "Keine", "Alle"
+)
+# Follow-up detection: conversations scanned for names, and the word count up
+# to which a query counts as a short follow-up
+_NAME_HISTORY_ENTRIES = 3
+_SHORT_QUERY_MAX_WORDS = 5
+
 
 # An explicit request to read the assistant's memory, anchored at the start.
 # Gaps between words are bounded ([^?!.]{0,60}) to keep matching linear-ish.
@@ -422,10 +432,8 @@ class SearchAgent:
 
     def _dispatch_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Route the query to the direct or tool-assisted pipeline."""
-        # If '<' prefix was used, force direct answer with context
-        if force_context_mode:
-            return self._query_direct(user_query)
-        if use_tools and self.enable_web:
+        # A '<' prefix forces a direct answer with context
+        if use_tools and self.enable_web and not force_context_mode:
             return self._query_with_tools(user_query)
         return self._query_direct(user_query)
 
@@ -629,7 +637,7 @@ class SearchAgent:
 
         # Short questions are often follow-ups
         words = query.split()
-        if len(words) <= 5 and not any(kw in query_lower for kw in SEARCH_COMMAND_KEYWORDS):
+        if len(words) <= _SHORT_QUERY_MAX_WORDS and not any(kw in query_lower for kw in SEARCH_COMMAND_KEYWORDS):
             # lgtm [py/clear-text-logging-sensitive-data] - Logging query analysis, not sensitive data
             logger.info("Detected follow-up question (short query)")
             return True
@@ -653,19 +661,15 @@ class SearchAgent:
         Returns:
             List of potential names
         """
-        names = set()
-
         # Configurable blacklist
-        blacklist = self.config.get("context", {}).get("name_blacklist", [
-            "User", "Assistant", "System", "Der", "Die", "Das", "Ein", "Eine", "Keine", "Alle"
-        ])
+        blacklist = self.config.get("context", {}).get("name_blacklist", DEFAULT_NAME_BLACKLIST)
 
-        for entry in self.session.conversation_history[-3:]:  # Last 3 conversations
-            text = entry.get('query', '') + ' ' + entry.get('response', '')
-            found_names = NAME_PATTERN.findall(text)
-            for name in found_names:
-                if name not in blacklist:
-                    names.add(name)
+        names = {
+            name
+            for entry in self.session.conversation_history[-_NAME_HISTORY_ENTRIES:]
+            for name in NAME_PATTERN.findall(entry.get('query', '') + ' ' + entry.get('response', ''))
+            if name not in blacklist
+        }
 
         logger.debug("Extracted names from history (redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - Names are not logged to protect privacy
         return list(names)

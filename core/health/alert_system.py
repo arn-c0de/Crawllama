@@ -21,6 +21,9 @@ class AlertLevel(Enum):
     CRITICAL = "critical"
 
 
+# Alerts kept in the history (oldest are dropped)
+MAX_ALERT_HISTORY = 100
+
 _SEVERITY = {AlertLevel.INFO: 0, AlertLevel.WARNING: 1, AlertLevel.ERROR: 2, AlertLevel.CRITICAL: 3}
 
 
@@ -71,6 +74,13 @@ class AlertRule:
         
         return datetime.now() - self.last_alert_time >= self.cooldown
 
+    def _fire(self, condition: object, build_message: Callable[[], str]) -> str | None:
+        """Return the alert message and start the cooldown if *condition* holds."""
+        if condition and self.can_alert():
+            self.last_alert_time = datetime.now()
+            return build_message()
+        return None
+
 
 class MetricThresholdRule(AlertRule):
     """Alert when a system metric crosses a threshold (shared by CPU/memory/disk)."""
@@ -95,10 +105,7 @@ class MetricThresholdRule(AlertRule):
 
         value = self.metric_value(metrics)
         crossed = value >= self.threshold if self.above else value <= self.threshold
-        if crossed and self.can_alert():
-            self.last_alert_time = datetime.now()
-            return self.format_message(value)
-        return None
+        return self._fire(crossed, lambda: self.format_message(value))
 
 
 class CPUAlertRule(MetricThresholdRule):
@@ -155,25 +162,15 @@ class ComponentHealthAlertRule(AlertRule):
 
     def check(self, data: dict) -> str | None:
         """Check component health."""
-        if 'component_health' not in data:
-            return None
-        
-        health = data['component_health']
+        health = data.get('component_health')
         if not health:
             return None
-        
+
         from .component_checker import HealthStatus
-        
-        unhealthy = []
-        for name, status in health.items():
-            if status.status == HealthStatus.UNHEALTHY:
-                unhealthy.append(name)
-        
-        if unhealthy and self.can_alert():
-            self.last_alert_time = datetime.now()
-            return f"Unhealthy components: {', '.join(unhealthy)}"
-        
-        return None
+
+        unhealthy = [name for name, status in health.items()
+                     if status.status == HealthStatus.UNHEALTHY]
+        return self._fire(unhealthy, lambda: f"Unhealthy components: {', '.join(unhealthy)}")
 
 
 class PerformanceAlertRule(AlertRule):
@@ -186,23 +183,17 @@ class PerformanceAlertRule(AlertRule):
 
     def check(self, data: dict) -> str | None:
         """Check performance metrics."""
-        if 'performance_stats' not in data:
-            return None
-        
-        stats = data['performance_stats']
+        stats = data.get('performance_stats')
         if not stats:
             return None
-        
-        slow_operations = []
-        for op_name, op_stats in stats.items():
-            if op_stats.p95_duration_ms >= self.threshold_ms:
-                slow_operations.append(f"{op_name} (P95: {op_stats.p95_duration_ms:.0f}ms)")
-        
-        if slow_operations and self.can_alert():
-            self.last_alert_time = datetime.now()
-            return f"Slow operations detected: {', '.join(slow_operations)}"
-        
-        return None
+
+        slow_operations = [
+            f"{op_name} (P95: {op_stats.p95_duration_ms:.0f}ms)"
+            for op_name, op_stats in stats.items()
+            if op_stats.p95_duration_ms >= self.threshold_ms
+        ]
+        return self._fire(slow_operations,
+                          lambda: f"Slow operations detected: {', '.join(slow_operations)}")
 
 
 class AlertSystem:
@@ -296,9 +287,8 @@ class AlertSystem:
             
             self.alerts.append(alert)
             
-            # Keep only recent alerts (last 100)
-            if len(self.alerts) > 100:
-                self.alerts = self.alerts[-100:]
+            if len(self.alerts) > MAX_ALERT_HISTORY:
+                self.alerts = self.alerts[-MAX_ALERT_HISTORY:]
         
         # Notify callbacks
         for callback in self.callbacks:
@@ -329,6 +319,10 @@ class AlertSystem:
         
         return alerts
 
+    def _find_alert(self, alert_id: str) -> Alert | None:
+        """First alert with *alert_id*; the caller holds the lock."""
+        return next((alert for alert in self.alerts if alert.id == alert_id), None)
+
     def acknowledge_alert(self, alert_id: str):
         """Mark alert as acknowledged.
         
@@ -336,10 +330,9 @@ class AlertSystem:
             alert_id: ID of alert to acknowledge
         """
         with self._lock:
-            for alert in self.alerts:
-                if alert.id == alert_id:
-                    alert.acknowledged = True
-                    break
+            alert = self._find_alert(alert_id)
+            if alert is not None:
+                alert.acknowledged = True
 
     def resolve_alert(self, alert_id: str):
         """Mark alert as resolved.
@@ -348,11 +341,10 @@ class AlertSystem:
             alert_id: ID of alert to resolve
         """
         with self._lock:
-            for alert in self.alerts:
-                if alert.id == alert_id:
-                    alert.resolved = True
-                    alert.acknowledged = True
-                    break
+            alert = self._find_alert(alert_id)
+            if alert is not None:
+                alert.resolved = True
+                alert.acknowledged = True
 
     def clear_alerts(self, acknowledged_only: bool = True):
         """Clear alerts.
