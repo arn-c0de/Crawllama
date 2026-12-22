@@ -194,9 +194,13 @@ def create_monitored_llm_client(config_path: str):
     Returns:
         Monitored LLM client
     """
-    from core.llm_client import LLMClient
-    
-    original_client = LLMClient(config_path)
+    import json
+    from pathlib import Path
+
+    from core.cloud_llm_client import create_llm_client_from_config
+
+    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    original_client = create_llm_client_from_config(config.get("llm", {}))
     
     # Wrap generate method
     original_generate = original_client.generate
@@ -234,19 +238,19 @@ def create_monitored_rag(persist_dir: str):
     Returns:
         Monitored RAG instance
     """
-    from tools.rag import RAG
-    
-    rag = RAG(persist_dir=persist_dir)
-    
-    # Wrap query method
-    original_query = rag.query
-    
+    from tools.rag import RAGManager
+
+    rag = RAGManager(persist_dir=persist_dir)
+
+    # Wrap search method
+    original_search = rag.search
+
     @monitored("rag_query")
-    def monitored_query(*args, **kwargs):
-        return original_query(*args, **kwargs)
-    
-    rag.query = monitored_query
-    
+    def monitored_search(*args, **kwargs):
+        return original_search(*args, **kwargs)
+
+    rag.search = monitored_search
+
     return rag
 
 

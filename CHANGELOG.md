@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.
 ### Fixed
+- `core.health.create_monitored_rag` and `create_monitored_llm_client` imported classes that do not exist (`tools.rag.RAG`, `core.llm_client.LLMClient`) and raised `ImportError`. They now build a `RAGManager` (wrapping `search`) and the configured LLM client from `config.json`.
+- Health dashboard: the current-test label turned near-black on the dark background after a reset; it now returns to the normal text color.
+- `scripts/extract_all_functions.py` writes the current date instead of a fixed one and also scans `api/`, `cli/` and `arena/`.
 - `--clear-cache` crashed with a `TypeError` before clearing anything; it now clears the configured cache directory.
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.
 

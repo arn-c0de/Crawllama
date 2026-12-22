@@ -307,7 +307,7 @@ class DetailedProgressPanel(ttk.Frame):
         self._reset_counters()
 
         self.progressbar['value'] = 0
-        self.current_label.config(text="Waiting to start...", fg='#111827')
+        self.current_label.config(text="Waiting to start...", fg=DarkTheme.TEXT_PRIMARY)
         self._update_stats()
 
     def _update_stats(self):

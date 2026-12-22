@@ -5,6 +5,7 @@ Generates a complete overview of all functions, methods, and classes.
 
 import ast
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 
 
@@ -91,7 +92,7 @@ def scan_project(root_dir: Path) -> dict[str, tuple[list[dict], list[dict]]]:
     results = {}
     
     # Directories to scan
-    dirs_to_scan = ['core', 'tools', 'utils', 'tests', 'plugins', 'core/health', 'core/osint']
+    dirs_to_scan = ['core', 'tools', 'utils', 'api', 'cli', 'arena', 'tests', 'plugins']
     
     # Also scan root level Python files
     for py_file in root_dir.glob('*.py'):
@@ -130,7 +131,7 @@ def generate_report(results: dict[str, tuple[list[dict], list[dict]]], output_fi
     
     with open(output_file, 'w', encoding='utf-8') as out_file:
         out_file.write("=== CRAWLLAMA PROJECT - ALL FUNCTIONS & CLASSES ===\n")
-        out_file.write("Generated on: 2025-10-24\n")
+        out_file.write(f"Generated on: {date.today().isoformat()}\n")
         out_file.write("Complete analysis of all functions and classes\n\n")
         
         # Count statistics
