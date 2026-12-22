@@ -9,10 +9,21 @@ import logging
 import os
 import re
 
+from core.osint._common import classify_severity, section_header
 from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
+
+# ((max leaks,), severity); anything above is 'critical'
+_VULNERABILITY_SEVERITY_LADDER = (
+    ((0,), 'none'),
+    ((1,), 'low'),
+    ((3,), 'medium'),
+    ((5,), 'high'),
+)
+
+_VULNERABILITY_REPORT_WIDTH = 70
 
 
 class EmailVulnerabilityIntel(BreachManagerMixin):
@@ -245,20 +256,9 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         Returns:
             Severity: 'none', 'low', 'medium', 'high', 'critical'
         """
-        leak_count = results['leak_count']
-
         if results.get('inconclusive'):
             return 'unknown'
-        if leak_count == 0:
-            return 'none'
-        elif leak_count == 1:
-            return 'low'
-        elif leak_count <= 3:
-            return 'medium'
-        elif leak_count <= 5:
-            return 'high'
-        else:
-            return 'critical'
+        return classify_severity((results['leak_count'],), _VULNERABILITY_SEVERITY_LADDER)
 
     def _generate_security_recommendations(self, results: dict) -> list[str]:
         """
@@ -323,60 +323,69 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         """
         results = self.check_vulnerability(email)
 
-        report = f"\n{'='*70}\n"
-        report += "EMAIL VULNERABILITY INTELLIGENCE REPORT\n"
-        report += f"{'='*70}\n"
-        report += f"Email: {email}\n"
-        report += f"{'='*70}\n\n"
+        width = _VULNERABILITY_REPORT_WIDTH
+        rule = '=' * width
+
+        lines = [
+            "",
+            rule,
+            "EMAIL VULNERABILITY INTELLIGENCE REPORT",
+            *section_header(f"Email: {email}", width),
+            "",
+        ]
 
         # Status
         if results['vulnerable']:
-            report += "🚨 STATUS: VULNERABLE\n\n"
-            report += f"   Leak Count: {results['leak_count']}\n"
-            report += f"   Severity: {results['severity'].upper()}\n"
-            report += f"   Found In: {', '.join(results['found_in']) if results['found_in'] else 'N/A'}\n\n"
+            lines += [
+                "🚨 STATUS: VULNERABLE",
+                "",
+                f"   Leak Count: {results['leak_count']}",
+                f"   Severity: {results['severity'].upper()}",
+                f"   Found In: {', '.join(results['found_in']) if results['found_in'] else 'N/A'}",
+                "",
+            ]
         elif results.get('inconclusive'):
-            report += "❔ STATUS: UNKNOWN\n\n"
-            report += "   No breach source could be queried\n\n"
+            lines += ["❔ STATUS: UNKNOWN", "", "   No breach source could be queried", ""]
         else:
-            report += "✅ STATUS: CLEAN\n\n"
-            report += "   No vulnerabilities detected in public databases\n\n"
+            lines += ["✅ STATUS: CLEAN", "", "   No vulnerabilities detected in public databases", ""]
 
         # Breach Sources
         if results['breach_sources']:
-            report += f"{'='*70}\n"
-            report += "BREACH SOURCES:\n"
-            report += f"{'='*70}\n"
+            lines += section_header("BREACH SOURCES:", width)
             for breach in results['breach_sources']:
-                report += f"\n📍 Source: {breach.get('source', 'Unknown')}\n"
-                report += f"   Date: {breach.get('date', 'Unknown')}\n"
-                report += f"   Type: {breach.get('type', 'Unknown')}\n"
+                lines += [
+                    "",
+                    f"📍 Source: {breach.get('source', 'Unknown')}",
+                    f"   Date: {breach.get('date', 'Unknown')}",
+                    f"   Type: {breach.get('type', 'Unknown')}",
+                ]
                 if 'description' in breach:
-                    report += f"   Details: {breach['description']}\n"
+                    lines.append(f"   Details: {breach['description']}")
 
         # Recommendations
-        report += f"\n{'='*70}\n"
-        report += "SECURITY RECOMMENDATIONS:\n"
-        report += f"{'='*70}\n"
-        for rec in results['recommendations']:
-            report += f"{rec}\n"
+        lines += ["", *section_header("SECURITY RECOMMENDATIONS:", width)]
+        lines.extend(results['recommendations'])
 
         # Hash Information
-        report += f"\n{'='*70}\n"
-        report += "EMAIL HASHES (for anonymous lookups):\n"
-        report += f"{'='*70}\n"
-        report += f"MD5:    {results['hashes']['md5']}\n"
-        report += f"SHA1:   {results['hashes']['sha1']}\n"
-        report += f"SHA256: {results['hashes']['sha256']}\n"
+        lines += [
+            "",
+            *section_header("EMAIL HASHES (for anonymous lookups):", width),
+            f"MD5:    {results['hashes']['md5']}",
+            f"SHA1:   {results['hashes']['sha1']}",
+            f"SHA256: {results['hashes']['sha256']}",
+        ]
 
         # Footer
-        report += f"\n{'='*70}\n"
-        report += "Note: This check uses publicly available breach data.\n"
-        report += "For complete protection:\n"
-        report += "  • Use unique passwords for every account\n"
-        report += "  • Enable 2FA wherever possible\n"
-        report += "  • Use a reputable password manager\n"
-        report += "  • Monitor accounts regularly\n"
-        report += f"{'='*70}\n"
+        lines += [
+            "",
+            rule,
+            "Note: This check uses publicly available breach data.",
+            "For complete protection:",
+            "  • Use unique passwords for every account",
+            "  • Enable 2FA wherever possible",
+            "  • Use a reputable password manager",
+            "  • Monitor accounts regularly",
+            rule,
+        ]
 
-        return report
+        return "\n".join(lines) + "\n"

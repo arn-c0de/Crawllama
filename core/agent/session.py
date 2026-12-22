@@ -10,6 +10,13 @@ from utils.private_files import private_file_writer
 
 logger = logging.getLogger("crawllama")
 
+# Restored sessions keep at most this many search results
+_MAX_RESTORED_RESULTS = 50
+
+
+def _empty_last_content() -> dict[str, Any]:
+    return {"type": None, "subject": None, "summary": None}
+
 
 @dataclass
 class SessionManager:
@@ -19,11 +26,7 @@ class SessionManager:
     last_search_results: list[dict[str, Any]] = field(default_factory=list)
     last_search_query: str = ""
     loaded_pages_cache: dict[int, dict[str, Any]] = field(default_factory=dict)
-    last_content: dict[str, Any] = field(default_factory=lambda: {
-        "type": None,
-        "subject": None,
-        "summary": None,
-    })
+    last_content: dict[str, Any] = field(default_factory=_empty_last_content)
 
     # Maximum loaded pages kept in cache (prevents unbounded context growth)
     MAX_CACHED_PAGES: int = 3
@@ -68,11 +71,7 @@ class SessionManager:
         self.last_search_results = []
         self.last_search_query = ""
         self.loaded_pages_cache = {}
-        self.last_content = {
-            "type": None,
-            "subject": None,
-            "summary": None,
-        }
+        self.last_content = _empty_last_content()
         return stats
 
     def save(self) -> bool:
@@ -104,8 +103,7 @@ class SessionManager:
             return False
 
         try:
-            with open(self.session_file, encoding="utf-8") as f:
-                session_data = json.load(f)
+            session_data = json.loads(self.session_file.read_text(encoding="utf-8"))
 
             if not isinstance(session_data, dict):
                 logger.warning("Session file is not a JSON object; ignoring")
@@ -115,9 +113,6 @@ class SessionManager:
             # with on disk and is later fed back into prompts). Enforce expected
             # types and cap list/dict sizes to prevent state poisoning and
             # context bloat.
-            def _as_list(value, cap):
-                return value[:cap] if isinstance(value, list) else []
-
             # Keep the NEWEST entries (record_history keeps the tail too) and
             # only well-formed ones: context building indexes entry['query'].
             history = session_data.get("conversation_history")
@@ -129,7 +124,8 @@ class SessionManager:
             ]
             self.conversation_history = history[-self.max_history:] if self.max_history > 0 else []
             # Match pages to their original result before compacting invalid rows.
-            results = _as_list(session_data.get("last_search_results"), 50)
+            results = session_data.get("last_search_results")
+            results = results[:_MAX_RESTORED_RESULTS] if isinstance(results, list) else []
             pages = session_data.get("loaded_pages_cache")
             self.last_search_results = []
             self.loaded_pages_cache = {}
@@ -151,8 +147,7 @@ class SessionManager:
             self.last_search_query = last_query if isinstance(last_query, str) else ""
 
             last_content = session_data.get("last_content")
-            default_content = {"type": None, "subject": None, "summary": None}
-            self.last_content = last_content if isinstance(last_content, dict) else default_content
+            self.last_content = last_content if isinstance(last_content, dict) else _empty_last_content()
 
             logger.info(
                 "Restored: %s conversation entries, %s search results",

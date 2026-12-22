@@ -8,6 +8,8 @@ import json
 import logging
 import sys
 import threading
+import warnings
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,15 @@ from core.plugins.verification import verified_plugin_source
 from utils.singleton import lazy_singleton
 
 logger = logging.getLogger("crawllama")
+
+# Built-in tools: import location plus either a "func" or a "class" to load.
+DEFAULT_TOOL_CONFIGS: dict[str, dict[str, Any]] = {
+    "web_search": {"module": "tools.web_search", "func": "web_search", "heavy": False},
+    "wiki_lookup": {"module": "tools.wiki_lookup", "func": "wiki_lookup", "heavy": False},
+    # Heavy due to ChromaDB
+    "rag": {"module": "tools.rag", "class": "RAGManager", "heavy": True},
+    "read_page": {"module": "tools.page_reader", "func": "read_page", "heavy": False},
+}
 
 
 class UnifiedLoader:
@@ -31,48 +42,27 @@ class UnifiedLoader:
         """
         self.plugin_dir = Path(plugin_dir)
         self.config_path = Path(config_path)
-        
+
         # Separate caches for different resource types
         self._module_cache: dict[str, Any] = {}
         self._tool_cache: dict[str, Any] = {}
         self._plugin_cache: dict[str, Any] = {}
-        self._resource_cache: dict[str, Any] = {}
-        
-        # Resource management
-        self._resource_access_order: list[str] = []
+        # Resources are kept in LRU order (least recently used first)
+        self._resource_cache: OrderedDict[str, Any] = OrderedDict()
         self._max_cached_resources: int = 10
-        
+
         # Thread safety
         self._lock = threading.RLock()  # re-entrant: modules may use the loader while importing
-        
-        # Tool configurations
+
+        # Tool configurations (per instance, so entries can be changed safely)
         self._tool_configs: dict[str, dict[str, Any]] = {
-            "web_search": {
-                "module": "tools.web_search",
-                "func": "web_search",
-                "heavy": False
-            },
-            "wiki_lookup": {
-                "module": "tools.wiki_lookup",
-                "func": "wiki_lookup",
-                "heavy": False
-            },
-            "rag": {
-                "module": "tools.rag",
-                "class": "RAGManager",
-                "heavy": True  # Heavy due to ChromaDB
-            },
-            "read_page": {
-                "module": "tools.page_reader",
-                "func": "read_page",
-                "heavy": False
-            }
+            name: dict(tool_config) for name, tool_config in DEFAULT_TOOL_CONFIGS.items()
         }
-        
+
         logger.info(f"Unified loader initialized (plugin_dir={plugin_dir})")
 
     # ========== Module Loading ==========
-    
+
     def load_module(self, module_path: str, reload: bool = False) -> Any:
         """
         Lazily load a Python module.
@@ -153,7 +143,7 @@ class UnifiedLoader:
         return getattr(module, func_name)
 
     # ========== Tool Loading ==========
-    
+
     def get_tool(self, tool_name: str, **kwargs) -> Any:
         """
         Get tool by name, loading it lazily if not already loaded.
@@ -180,16 +170,13 @@ class UnifiedLoader:
         try:
             if "class" in config:
                 # Load class and instantiate
-                tool_class = self.load_class(config["module"], config["class"])
-                tool_instance = tool_class(**kwargs)
-                self._tool_cache[tool_name] = tool_instance
-                return tool_instance
-
+                tool = self.load_class(config["module"], config["class"])(**kwargs)
             elif "func" in config:
-                # Load function
-                tool_func = self.load_function(config["module"], config["func"])
-                self._tool_cache[tool_name] = tool_func
-                return tool_func
+                tool = self.load_function(config["module"], config["func"])
+            else:
+                raise ValueError(f"Tool config for '{tool_name}' needs a 'class' or 'func' entry")
+            self._tool_cache[tool_name] = tool
+            return tool
 
         except Exception as e:
             logger.error(f"Failed to load tool '{tool_name}': {e}")
@@ -225,7 +212,7 @@ class UnifiedLoader:
                 logger.warning(f"Failed to preload '{tool_name}': {e}")
 
     # ========== Plugin Loading ==========
-    
+
     def discover_plugins(self) -> list[str]:
         """
         Discover available plugins in plugin directory.
@@ -316,7 +303,7 @@ class UnifiedLoader:
         return find_plugin_class(plugin_module, base_class)
 
     # ========== Resource Management ==========
-    
+
     def get_resource(
         self,
         resource_name: str,
@@ -335,9 +322,7 @@ class UnifiedLoader:
         with self._lock:
             # Check cache
             if resource_name in self._resource_cache:
-                # Move to end (most recently used)
-                self._resource_access_order.remove(resource_name)
-                self._resource_access_order.append(resource_name)
+                self._resource_cache.move_to_end(resource_name)  # most recently used
                 return self._resource_cache[resource_name]
 
             # Load resource
@@ -347,42 +332,39 @@ class UnifiedLoader:
             # Evict oldest BEFORE adding, so the cache never holds more than
             # max_cached_resources entries (resources can be large).
             if len(self._resource_cache) >= self._max_cached_resources:
-                oldest = self._resource_access_order.pop(0)
-                del self._resource_cache[oldest]
+                oldest, _ = self._resource_cache.popitem(last=False)
                 logger.info(f"Evicted resource from cache: {oldest}")
 
             self._resource_cache[resource_name] = resource
-            self._resource_access_order.append(resource_name)
 
             return resource
 
     # ========== Cache Management ==========
-    
+
     def clear_cache(self, cache_type: str | None = None):
         """
         Clear loader cache.
 
         Args:
-            cache_type: Cache type to clear ('modules', 'tools', 'plugins', 
+            cache_type: Cache type to clear ('modules', 'tools', 'plugins',
                        'resources', or None for all)
         """
         with self._lock:
             if cache_type == "modules" or cache_type is None:
                 self._module_cache.clear()
                 logger.info("Cleared module cache")
-            
+
             if cache_type == "tools" or cache_type is None:
                 self._tool_cache.clear()
                 logger.info("Cleared tool cache")
-            
+
             if cache_type == "plugins" or cache_type is None:
                 for plugin_name in list(self._plugin_cache):
                     self.unload_plugin(plugin_name)
                 logger.info("Cleared plugin cache")
-            
+
             if cache_type == "resources" or cache_type is None:
                 self._resource_cache.clear()
-                self._resource_access_order.clear()
                 logger.info("Cleared resource cache")
 
     def get_cache_stats(self) -> dict[str, int]:
@@ -406,31 +388,29 @@ def get_unified_loader() -> UnifiedLoader:
 
 # ========== Backwards Compatibility Wrappers ==========
 
+def _deprecated_loader(old_name: str) -> UnifiedLoader:
+    """Warn that *old_name* is deprecated and return the unified loader."""
+    warnings.warn(
+        f"{old_name}() is deprecated, use get_unified_loader() instead",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return get_unified_loader()
+
+
 def get_tool_loader() -> UnifiedLoader:
     """
     Get tool loader (backwards compatibility).
-    
+
     DEPRECATED: Use get_unified_loader() instead.
     """
-    import warnings
-    warnings.warn(
-        "get_tool_loader() is deprecated, use get_unified_loader() instead",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    return get_unified_loader()
+    return _deprecated_loader("get_tool_loader")
 
 
 def get_plugin_loader() -> UnifiedLoader:
     """
     Get plugin loader (backwards compatibility).
-    
+
     DEPRECATED: Use get_unified_loader() instead.
     """
-    import warnings
-    warnings.warn(
-        "get_plugin_loader() is deprecated, use get_unified_loader() instead",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    return get_unified_loader()
+    return _deprecated_loader("get_plugin_loader")

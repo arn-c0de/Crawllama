@@ -14,7 +14,7 @@ from api.models import (
     QueryRequest,
     QueryResponse,
 )
-from core.agent.constants import QUICK_RESULT_REFERENCE_PATTERN
+from core.agent.constants import is_result_reference
 
 logger = logging.getLogger("crawllama")
 
@@ -76,9 +76,8 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
 
         # BUGFIX: Check if query is a result reference or uses < prefix
         # These should ALWAYS use SearchAgent, never MultiHopReasoningAgent
-        query_lower = request.query.lower().strip()
         is_context_mode = request.query.strip().startswith('<')
-        is_result_ref = bool(QUICK_RESULT_REFERENCE_PATTERN.search(query_lower))
+        is_result_ref = is_result_reference(request.query)
 
         # Force SearchAgent for result references and context-only mode
         use_multihop = request.use_multihop and not is_context_mode and not is_result_ref

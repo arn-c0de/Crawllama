@@ -48,8 +48,21 @@ def _local_phone(separators: str) -> str:
 CONTEXT_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _SLASH_PHONE, _local_phone(r'\s/.-')]
 QUERY_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _local_phone(r'\s.-')]
 
+# Plain-value memory categories shown after the emails: (store key, header)
+_PLAIN_MEMORY_CATEGORIES = (
+    ('phones', '📱 Phone numbers'),
+    ('ips', '🌐 IP addresses'),
+    ('usernames', '👤 Usernames'),
+    ('domains', '🔗 Domains'),
+)
+
 NOTE_URL_PATTERN = re.compile(r'https?://[^\s<>"\']+')
 LOOSE_PHONE_PATTERN = re.compile(r'\+?\d[\d\s.-]{6,}')
+
+
+def _store_metadata(source: str) -> dict[str, str]:
+    """Metadata of an auto-stored item: where it came from and when."""
+    return {'source': source, 'timestamp': datetime.now().isoformat()}
 
 
 def _try_store(store_method, value: str, **kwargs) -> bool:
@@ -138,8 +151,7 @@ class MemoryIntelFlow:
             stored_count += self._store_urls_as_notes(memory, text, source)
 
         for email in EMAIL_PATTERN.findall(text):
-            metadata = {'source': source, 'timestamp': datetime.now().isoformat()}
-            if _try_store(memory.remember_email, email, metadata=metadata):
+            if _try_store(memory.remember_email, email, metadata=_store_metadata(source)):
                 # Email is already sanitized in memory.remember_email() logging
                 stored_count += 1
 
@@ -151,8 +163,7 @@ class MemoryIntelFlow:
         """Store all URLs found in the text as notes. Returns the count."""
         stored_count = 0
         for url in NOTE_URL_PATTERN.findall(text):
-            metadata = {'source': source, 'timestamp': datetime.now().isoformat()}
-            if _try_store(memory.add_note, f"URL: {url}", metadata=metadata):
+            if _try_store(memory.add_note, f"URL: {url}", metadata=_store_metadata(source)):
                 logger.info("Auto-stored URL as note")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted to avoid logging content
                 stored_count += 1
         return stored_count
@@ -179,8 +190,7 @@ class MemoryIntelFlow:
         """Store phone numbers matching any of the patterns. Returns the count."""
         stored_count = 0
         for phone in cls._extract_phones(text, phone_patterns):
-            metadata = {'source': source, 'timestamp': datetime.now().isoformat()}
-            if _try_store(memory.remember_phone, phone, metadata=metadata):
+            if _try_store(memory.remember_phone, phone, metadata=_store_metadata(source)):
                 # Phone is already sanitized in memory.remember_phone() logging
                 stored_count += 1
         return stored_count
@@ -201,10 +211,8 @@ class MemoryIntelFlow:
 
             context_parts = ["💾 Stored Information (Memory Store):"]
             context_parts.extend(self._format_memory_emails(memory, summary))
-            context_parts.extend(self._format_memory_category(memory, summary, 'phones', '📱 Phone numbers'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'ips', '🌐 IP addresses'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'usernames', '👤 Usernames'))
-            context_parts.extend(self._format_memory_category(memory, summary, 'domains', '🔗 Domains'))
+            for key, header in _PLAIN_MEMORY_CATEGORIES:
+                context_parts.extend(self._format_memory_category(memory, summary, key, header))
             context_parts.extend(self._format_memory_notes(memory, summary))
 
             return "\n".join(context_parts)

@@ -7,11 +7,26 @@ from typing import Any
 
 from core.hallu.constants import (
     CITATION_PATTERNS,
+    CONTEXT_ALIGNMENT_PENALTY_WEIGHT,
     CONTRADICTORY_PATTERN_PAIRS,
+    DEFAULT_SEVERITY_WEIGHT,
     FACTUAL_CLAIM_PATTERNS,
+    LENGTH_SCORE_NORMALIZER,
+    MAX_FACTUAL_CLAIMS,
+    MAX_REPORTED_UNVERIFIED_CLAIMS,
+    MIN_FACTUAL_CLAIM_LENGTH,
+    REPETITION_PENALTY,
+    REPETITION_SCORE_THRESHOLD,
+    RISK_HIGH_SCORE,
+    RISK_HIGH_SEVERITY_COUNT,
+    RISK_MEDIUM_SCORE,
+    RISK_MEDIUM_SEVERITY_COUNT,
     SEVERITY_WEIGHTS,
     SPECIFIC_INFO_PATTERNS,
+    VAGUE_LANGUAGE_NORMALIZER,
     VAGUE_LANGUAGE_PATTERNS,
+    VAGUE_LANGUAGE_PENALTY,
+    VAGUE_LANGUAGE_THRESHOLD,
 )
 from core.hallu.context_analyzer import ContextAnalyzer
 from core.hallu.fact_checker import FactChecker
@@ -22,50 +37,50 @@ logger = logging.getLogger("crawllama")
 
 class HallucinationDetector:
     """Main hallucination detection system."""
-    
+
     def __init__(self, config: dict[str, Any] | None = None):
         """
         Initialize hallucination detector.
-        
+
         Args:
             config: Configuration dictionary
         """
         self.config = config or {}
-        
+
         # Core settings
         self.enabled = self.config.get("enabled", True)
         self.detection_level = self.config.get("detection_level", "medium")  # low, medium, high
         self.fact_checking_enabled = self.config.get("fact_checking_enabled", True)
         self.context_analysis_enabled = self.config.get("context_analysis_enabled", True)
-        
+
         # Quality thresholds
         self.hallucination_threshold = self.config.get("hallucination_threshold", 0.7)
         self.context_alignment_threshold = self.config.get("context_alignment_threshold", 0.4)
         self.fact_confidence_threshold = self.config.get("fact_confidence_threshold", 0.6)
-        
+
         # Performance settings
         self.max_processing_time = self.config.get("max_processing_time", 10.0)  # seconds
         self.cache_enabled = self.config.get("cache_enabled", True)
         self.batch_size = self.config.get("batch_size", 5)
-        
+
         # Initialize components
         self.fact_checker = FactChecker(self.config.get("fact_checker", {}))
         self.context_analyzer = ContextAnalyzer(self.config.get("context_analyzer", {}))
-        
+
         # Statistics
         self.reset_statistics()
-        
+
         logger.info(f"Hallucination detector initialized (level: {self.detection_level})")
-    
+
     def detect(self, response: str, context: str = "", metadata: dict[str, Any] | None = None) -> HallucinationResult:
         """
         Detect hallucinations in LLM response.
-        
+
         Args:
             response: LLM-generated response to analyze
             context: Original context/prompt
             metadata: Additional metadata (model, temperature, etc.)
-            
+
         Returns:
             HallucinationResult with analysis details
         """
@@ -165,7 +180,7 @@ class HallucinationDetector:
                 "type": "unverified_facts",
                 "severity": "high",
                 "count": len(unverified_claims),
-                "claims": [c["claim"] for c in unverified_claims[:3]]  # Top 3
+                "claims": [c["claim"] for c in unverified_claims[:MAX_REPORTED_UNVERIFIED_CLAIMS]]
             })
 
         return fact_check_results
@@ -200,26 +215,17 @@ class HallucinationDetector:
 
     def _create_disabled_result(self) -> HallucinationResult:
         """Create result for disabled detector."""
-        return HallucinationResult(
-            is_hallucination=False,
-            confidence_score=0.0,
-            risk_level="disabled",
-            violations=[],
-            context_alignment=1.0,
-            fact_check_results=[],
-            quality_metrics={},
-            processing_time=0.0
-        )
-    
+        return HallucinationResult.disabled()
+
     def _analyze_basic_quality(self, response: str) -> dict[str, float]:
         """Analyze basic response quality metrics."""
         metrics = {}
-        
+
         # Length analysis
         length = len(response.strip())
         metrics["response_length"] = length
-        metrics["length_score"] = min(1.0, length / 500)  # Normalize to 500 chars
-        
+        metrics["length_score"] = min(1.0, length / LENGTH_SCORE_NORMALIZER)
+
         # Repetition detection
         words = response.lower().split()
         if words:
@@ -228,27 +234,27 @@ class HallucinationDetector:
             metrics["repetition_score"] = repetition_score
         else:
             metrics["repetition_score"] = 0.0
-            
+
         # Coherence indicators
         sentences = re.split(r'[.!?]+', response)
         metrics["sentence_count"] = len([s for s in sentences if s.strip()])
-        
+
         # Vague language detection
         vague_count = sum(len(re.findall(pattern, response.lower())) for pattern in VAGUE_LANGUAGE_PATTERNS)
-        metrics["vague_language_score"] = min(1.0, vague_count / 10)  # Normalize
-        
+        metrics["vague_language_score"] = min(1.0, vague_count / VAGUE_LANGUAGE_NORMALIZER)
+
         return metrics
-    
+
     def _extract_factual_claims(self, response: str) -> list[str]:
         """Extract potential factual claims for verification."""
         # Split into sentences
         sentences = re.split(r'[.!?]+', response)
-        
+
         factual_claims = []
-        
+
         for sentence in sentences:
             sentence = sentence.strip()
-            if len(sentence) < 20:  # Skip very short sentences
+            if len(sentence) < MIN_FACTUAL_CLAIM_LENGTH:  # Skip very short sentences
                 continue
 
             # Look for factual patterns (dates, numbers, specific names)
@@ -258,8 +264,8 @@ class HallucinationDetector:
             if has_factual_content:
                 factual_claims.append(sentence)
 
-        return factual_claims[:5]  # Limit to top 5 claims
-    
+        return factual_claims[:MAX_FACTUAL_CLAIMS]
+
     def _detect_hallucination_patterns(self, response: str, context: str) -> list[dict[str, Any]]:
         """Detect common hallucination patterns."""
         violations = []
@@ -328,42 +334,41 @@ class HallucinationDetector:
 
         # Weight violations by severity
         for violation in violations:
-            weight = SEVERITY_WEIGHTS.get(violation.get("severity", "medium"), 0.3)
+            weight = SEVERITY_WEIGHTS.get(violation.get("severity", "medium"), DEFAULT_SEVERITY_WEIGHT)
             score += weight
-            
+
         # Factor in quality metrics
         if "context_alignment" in quality_metrics:
             # Low context alignment increases hallucination score
-            alignment_penalty = (1.0 - quality_metrics["context_alignment"]) * 0.4
+            alignment_penalty = (1.0 - quality_metrics["context_alignment"]) * CONTEXT_ALIGNMENT_PENALTY_WEIGHT
             score += alignment_penalty
-            
+
         if "repetition_score" in quality_metrics:
             # High repetition might indicate hallucination
-            if quality_metrics["repetition_score"] < 0.5:
-                score += 0.2
-                
+            if quality_metrics["repetition_score"] < REPETITION_SCORE_THRESHOLD:
+                score += REPETITION_PENALTY
+
         if "vague_language_score" in quality_metrics:
             # Too much vague language might hide hallucinations
-            if quality_metrics["vague_language_score"] > 0.7:
-                score += 0.15
-        
+            if quality_metrics["vague_language_score"] > VAGUE_LANGUAGE_THRESHOLD:
+                score += VAGUE_LANGUAGE_PENALTY
+
         return min(1.0, score)
-    
+
     def _determine_risk_level(self, confidence_score: float, violations: list[dict]) -> str:
         """Determine risk level based on confidence and violations."""
         high_severity_count = sum(1 for v in violations if v.get("severity") == "high")
-        
-        if confidence_score >= 0.8 or high_severity_count >= 2:
+
+        if confidence_score >= RISK_HIGH_SCORE or high_severity_count >= RISK_HIGH_SEVERITY_COUNT:
             return "high"
-        elif confidence_score >= 0.5 or high_severity_count >= 1:
+        if confidence_score >= RISK_MEDIUM_SCORE or high_severity_count >= RISK_MEDIUM_SEVERITY_COUNT:
             return "medium"
-        else:
-            return "low"
-    
+        return "low"
+
     def get_statistics(self) -> dict[str, Any]:
         """Get detection statistics."""
         return dict(self.stats)
-    
+
     def reset_statistics(self):
         """Reset statistics."""
         self.stats = {
@@ -372,11 +377,11 @@ class HallucinationDetector:
             "avg_processing_time": 0.0,
             "fact_checks_performed": 0,
         }
-        
+
     def update_config(self, config: dict[str, Any]):
         """Update detector configuration."""
         self.config.update(config)
-        
+
         # Update core settings
         self.enabled = self.config.get("enabled", self.enabled)
         self.detection_level = self.config.get("detection_level", self.detection_level)
@@ -390,7 +395,7 @@ class HallucinationDetector:
         self.max_processing_time = self.config.get("max_processing_time", self.max_processing_time)
         self.cache_enabled = self.config.get("cache_enabled", self.cache_enabled)
         self.batch_size = self.config.get("batch_size", self.batch_size)
-        
+
         logger.info("Hallucination detector configuration updated")
 
 
@@ -421,10 +426,10 @@ DEFAULT_CONFIG = {
 def create_detector(config: dict[str, Any] | None = None) -> HallucinationDetector:
     """
     Create hallucination detector with configuration.
-    
+
     Args:
         config: Configuration dictionary (uses defaults if None)
-        
+
     Returns:
         Configured HallucinationDetector instance
     """
@@ -459,12 +464,12 @@ def get_detector(config: dict[str, Any] | None = None) -> HallucinationDetector:
 def detect_hallucination(response: str, context: str = "", config: dict[str, Any] | None = None) -> HallucinationResult:
     """
     Convenience function for hallucination detection.
-    
+
     Args:
         response: LLM response to analyze
         context: Original context/prompt
         config: Optional configuration
-        
+
     Returns:
         HallucinationResult
     """

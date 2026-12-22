@@ -1,4 +1,5 @@
 """Report exporter for saving generated OSINT/research reports to file."""
+import contextlib
 import os
 import re
 from datetime import datetime
@@ -9,6 +10,7 @@ from utils.secure_config import SecureConfig
 
 EXPORT_DIR = Path("data/exports")
 REPORT_KEY_PATH = Path(".encryption_key")
+SUPPORTED_FORMATS = ("md", "txt")
 
 
 def _generate_filepath(fmt: str) -> Path:
@@ -22,10 +24,8 @@ def _generate_filepath(fmt: str) -> Path:
 
 def _chmod_quietly(path: Path, mode: int) -> None:
     """Best-effort permission tightening; ignore platforms that don't support it."""
-    try:
+    with contextlib.suppress(OSError):
         path.chmod(mode)
-    except OSError:
-        pass
 
 
 def _strip_rich_markup(text: str) -> str:
@@ -103,7 +103,7 @@ def export_report(
     if not content:
         return {"success": False, "error": "Last response is empty — nothing to export."}
 
-    if fmt not in ("md", "txt"):
+    if fmt not in SUPPORTED_FORMATS:
         return {"success": False, "error": f"Unknown format '{fmt}'. Use 'md' or 'txt'."}
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

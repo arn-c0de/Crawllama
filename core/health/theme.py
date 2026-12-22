@@ -50,6 +50,12 @@ class DarkTheme:
     TREEVIEW_FG = '#cccccc'
     TREEVIEW_SELECT = '#094771'
 
+    # Bright status colors for large indicators (cards, progress captions)
+    INDICATOR_PASSED = '#10b981'
+    INDICATOR_FAILED = '#ef4444'
+    INDICATOR_SKIPPED = '#6b7280'
+    INDICATOR_INFO = '#3b82f6'
+
     @classmethod
     def apply_to_root(cls, root: tk.Tk):
         """

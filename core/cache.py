@@ -1,5 +1,6 @@
 """Cache manager for web content and search results."""
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -16,6 +17,7 @@ logger = logging.getLogger("crawllama")
 
 # Maximum entries in the in-memory LRU cache
 _MEM_LRU_MAX = 128
+_BYTES_PER_MB = 1024 * 1024
 
 
 class CacheManager:
@@ -37,7 +39,7 @@ class CacheManager:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ttl = timedelta(hours=ttl_hours)
-        self.max_size_bytes = max_size_mb * 1024 * 1024  # Convert MB to bytes
+        self.max_size_bytes = max_size_mb * _BYTES_PER_MB
         # In-memory LRU: key_hash -> (timestamp, content)
         self._mem_cache: OrderedDict[str, tuple[datetime, Any]] = OrderedDict()
         logger.info(f"Cache initialized: {self.cache_dir} (TTL: {ttl_hours}h, Max size: {max_size_mb}MB)")
@@ -64,6 +66,14 @@ class CacheManager:
         """
         return hashlib.sha256(identifier.encode("utf-8")).hexdigest()
 
+    def _entry_path(self, key_hash: str) -> Path:
+        """Disk file of the entry with this key hash."""
+        return self.cache_dir / f"{key_hash}.json"
+
+    @staticmethod
+    def _emit_lookup(outcome: str, tier: str, key_hash: str) -> None:
+        telemetry.emit("cache.lookup", **{"outcome": outcome, "tier": tier, "arena.key_digest": key_hash[:12]})
+
     def get(self, key: str) -> dict[str, Any] | None:
         """
         Retrieve value from cache if not expired.
@@ -81,10 +91,10 @@ class CacheManager:
         if found:
             return content
 
-        cache_file = self.cache_dir / f"{key_hash}.json"
+        cache_file = self._entry_path(key_hash)
         if not cache_file.exists():
             logger.debug("Cache miss")
-            telemetry.emit("cache.lookup", **{"outcome": "miss", "tier": "disk", "arena.key_digest": key_hash[:12]})
+            self._emit_lookup("miss", "disk", key_hash)
             return None
 
         try:
@@ -106,7 +116,7 @@ class CacheManager:
         self._mem_cache.move_to_end(key_hash)
         self._touch(key_hash)
         logger.debug("Cache hit (memory)")
-        telemetry.emit("cache.lookup", **{"outcome": "hit", "tier": "memory", "arena.key_digest": key_hash[:12]})
+        self._emit_lookup("hit", "memory", key_hash)
         return True, content
 
     def _decode_entry(self, raw: str, cache_file: Path, key_hash: str) -> Any:
@@ -118,19 +128,19 @@ class CacheManager:
         except (json.JSONDecodeError, KeyError, ValueError, TypeError) as e:
             logger.error(f"Cache read error: {e}")
             cache_file.unlink(missing_ok=True)  # Delete corrupted cache
-            telemetry.emit("cache.lookup", **{"outcome": "corrupt", "tier": "disk", "arena.key_digest": key_hash[:12]})
+            self._emit_lookup("corrupt", "disk", key_hash)
             return None
 
         if datetime.now() - cached_time > self.ttl:
             logger.debug("Cache expired")
             cache_file.unlink(missing_ok=True)  # Delete expired cache
-            telemetry.emit("cache.lookup", **{"outcome": "expired", "tier": "disk", "arena.key_digest": key_hash[:12]})
+            self._emit_lookup("expired", "disk", key_hash)
             return None
 
         self._mem_cache_put(key_hash, cached_time, content)
         self._touch(key_hash)
         logger.debug("Cache hit (disk)")
-        telemetry.emit("cache.lookup", **{"outcome": "hit", "tier": "disk", "arena.key_digest": key_hash[:12]})
+        self._emit_lookup("hit", "disk", key_hash)
         return content
 
     def _touch(self, key_hash: str) -> None:
@@ -140,10 +150,8 @@ class CacheManager:
         refreshed it and the "LRU" evicted the most-used entries first (FIFO).
         The TTL is unaffected: it is read from the stored timestamp.
         """
-        try:
-            os.utime(self.cache_dir / f"{key_hash}.json")
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            os.utime(self._entry_path(key_hash))
 
     @staticmethod
     def _serialize_entry(key: str, content: Any, now: datetime) -> str:
@@ -171,7 +179,7 @@ class CacheManager:
             content: Content to cache (must be JSON-serializable)
         """
         key_hash = self._get_key(key)
-        cache_file = self.cache_dir / f"{key_hash}.json"
+        cache_file = self._entry_path(key_hash)
         now = datetime.now()
 
         try:
@@ -232,7 +240,7 @@ class CacheManager:
         if deleted_count > 0:
             logger.info(
                 f"Cache limit enforcement: deleted {deleted_count} old entries "
-                f"(freed {freed_bytes / (1024 * 1024):.2f} MB)"
+                f"(freed {freed_bytes / _BYTES_PER_MB:.2f} MB)"
             )
 
     def clear(self) -> int:
@@ -261,8 +269,7 @@ class CacheManager:
         count = 0
         for cache_file in self.cache_dir.glob("*.json"):
             try:
-                with open(cache_file, encoding="utf-8") as f:
-                    data = json.load(f)
+                data = json.loads(cache_file.read_text(encoding="utf-8"))
 
                 cached_time = datetime.fromisoformat(data["timestamp"])
                 if datetime.now() - cached_time > self.ttl:
@@ -297,7 +304,7 @@ class CacheManager:
         return {
             "total_files": len(sizes),
             "total_size_bytes": total_size,
-            "total_size_mb": round(total_size / (1024 * 1024), 2),
+            "total_size_mb": round(total_size / _BYTES_PER_MB, 2),
             "memory_entries": len(self._mem_cache),
             "memory_max": _MEM_LRU_MAX,
             "cache_dir": str(self.cache_dir)
@@ -314,7 +321,7 @@ class CacheManager:
         if found:
             return content
 
-        cache_file = self.cache_dir / f"{key_hash}.json"
+        cache_file = self._entry_path(key_hash)
         if not cache_file.exists():
             logger.debug("Cache miss")
             return None
@@ -333,7 +340,7 @@ class CacheManager:
         half-written entry (which it would delete as corrupt).
         """
         key_hash = self._get_key(key)
-        cache_file = self.cache_dir / f"{key_hash}.json"
+        cache_file = self._entry_path(key_hash)
         now = datetime.now()
         try:
             payload = self._serialize_entry(key, content, now)

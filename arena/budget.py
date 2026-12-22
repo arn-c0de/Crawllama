@@ -30,6 +30,10 @@ class Budget:
     max_cost_usd: float | None = None
 
 
+# usage counter on the tracker -> its cap on the budget, in the order limits are checked
+_CAPS = {"llm_calls": "max_llm_calls", "tokens": "max_tokens", "cost_usd": "max_cost_usd"}
+
+
 class BudgetTracker:
     def __init__(self, budget: Budget | None = None) -> None:
         self.budget = budget or Budget()
@@ -38,29 +42,21 @@ class BudgetTracker:
         self.cost_usd = 0.0
 
     def would_exceed(self, *, calls: int = 0, tokens: int = 0, cost: float = 0.0) -> str | None:
-        b = self.budget
-        if b.max_llm_calls is not None and self.llm_calls + calls > b.max_llm_calls:
-            return "llm_calls"
-        if b.max_tokens is not None and self.tokens + tokens > b.max_tokens:
-            return "tokens"
-        if b.max_cost_usd is not None and self.cost_usd + cost > b.max_cost_usd:
-            return "cost_usd"
+        charges = {"llm_calls": calls, "tokens": tokens, "cost_usd": cost}
+        for limit, cap_name in _CAPS.items():
+            cap = getattr(self.budget, cap_name)
+            if cap is not None and getattr(self, limit) + charges[limit] > cap:
+                return limit
         return None
 
     def charge(self, *, calls: int = 0, tokens: int = 0, cost: float = 0.0) -> None:
         """Record usage; raise :class:`BudgetExhausted` if a cap would be crossed."""
         limit = self.would_exceed(calls=calls, tokens=tokens, cost=cost)
         if limit is not None:
-            used = {"llm_calls": self.llm_calls, "tokens": self.tokens, "cost_usd": self.cost_usd}[limit]
-            cap = {
-                "llm_calls": self.budget.max_llm_calls,
-                "tokens": self.budget.max_tokens,
-                "cost_usd": self.budget.max_cost_usd,
-            }[limit]
-            raise BudgetExhausted(limit, float(used), float(cap))
+            raise BudgetExhausted(limit, float(getattr(self, limit)), float(getattr(self.budget, _CAPS[limit])))
         self.llm_calls += calls
         self.tokens += tokens
         self.cost_usd += cost
 
     def snapshot(self) -> dict[str, float]:
-        return {"llm_calls": self.llm_calls, "tokens": self.tokens, "cost_usd": self.cost_usd}
+        return {limit: getattr(self, limit) for limit in _CAPS}

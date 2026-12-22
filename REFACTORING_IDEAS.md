@@ -1,8 +1,10 @@
 # CrawlLama – Refactoring-Ideen
 
-> **Status:** Historical (Partially Implemented) | **Version:** v1.4.11 (reviewed on v1.4.12) | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Historical (Partially Implemented) | **Version:** v1.4.11 (reviewed on v1.4.12) | **Last Updated:** 2026-12-22 | **Last Reviewed:** 2026-12-22
 
 > **Review-Hinweis (2026-12-04):** Ursprüngliche Analyse vom 2026-07-23 (~52k Zeilen Python). Mehrere Top-Prioritäten wurden bis v1.4.12 bereits umgesetzt (u. a. Aufteilung von `app.py` in das `api/`-Package, `http_errors`-Helper, Retry-Scope-Fix, Entfernung des verwaisten `core/session_manager.py`, persistiertes API-Key-Secret, `utils/datetime_utils.py`, `core/prompt_budget.py`, `utils/redis_utils.py`, echte `semantic_weight`-Gewichtung in `hybrid_search`, Tor-geschützter `reverse_dns`-Helper). Die vollständige Analyse bleibt als historische Referenz erhalten.
+
+> **Review-Hinweis (2026-12-22):** Zweiter Umsetzungsdurchlauf. Zusätzlich erledigt: `OSINTComponents`-Dataclass statt 8-Tupel, `classify_severity`/`section_header` und Line-List-Reports (Email), tabellengesteuertes `SearchQuery.__repr__`, gemeinsame Brave/Serper-Pipeline, `ResponseTooLargeError`, `_handle_fetch_failure`, `_fetch_result`-Factory, `mb_to_bytes`, gemeinsame Truncation/URL-Regex/Deprecated-Wrapper in `text_cleaner`, wirksame Retry-Parameter im `OllamaClient`, `HallucinationResult.disabled()`, benannte Hallucination-Scoring-Konstanten, `OrderedDict`-LRU im `unified_loader`, `threshold_color`, `PROVIDERS`-Registry, gemeinsames `is_result_reference`. Bewusst offen (Verhaltensänderung oder L-Aufwand): `StorageBackend`-Strategie (C2), `IntelModule`-Basis, weitere `SearchAgent`-Zerlegung, `LLMClient`-Abstraktion, `validators.py`-Split (Tests patchen Interna), `netloc`→`hostname`-Vereinheitlichung (ändert Rate-Limit-Keys), UTC-Umstellung der verbleibenden naiven Timestamps (ändert gespeicherte/ausgegebene Formate), Zusammenlegung der beiden Rate-Limiter.
 
 > Ergebnis einer codebasisweiten Analyse (≈52k Zeilen Python) durch 6 parallele
 > Subagents, aufgeteilt nach Bereichen: Entry-Points, Agent-Core, OSINT, Tools,

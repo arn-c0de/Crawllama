@@ -12,6 +12,25 @@ from utils.validators import sanitize_for_logging
 logger = logging.getLogger("crawllama")
 
 
+def _valid_line(result: dict) -> str:
+    return f"**Valid:** {'✓' if result.get('valid') else '✗'} {result.get('valid', False)}"
+
+
+def _location_line(geo: dict) -> str:
+    return f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
+
+
+def _present(result: dict, *keys: str) -> dict:
+    """The given entries of ``result`` that have a non-empty value."""
+    return {key: result[key] for key in keys if result.get(key)}
+
+
+def _format_or_fallback(formatter, result: dict, fallback) -> list:
+    """Lines from ``formatter(result)``; ``fallback(result)`` if it fails or is empty."""
+    success, formatted = safe_execute(formatter, result, default="", log_error=True)
+    return [formatted] if success and formatted else fallback(result)
+
+
 class EntityOSINTMixin:
     def _process_domain_intelligence(self, domain: str, domain_intel) -> list:
         logger.info(f"Processing domain intelligence: {domain}")
@@ -28,56 +47,68 @@ class EntityOSINTMixin:
 
         response_parts = ["\n═══ Domain Intelligence ═══\n"]
 
-        success, formatted = safe_execute(
+        response_parts.extend(_format_or_fallback(
             domain_intel.format_results,
             domain_result,
-            default="",
-            log_error=True
-        )
-
-        if success and formatted:
-            response_parts.append(formatted)
-        else:
-            response_parts.append(f"**Domain:** {domain_result.get('domain', domain)}")
-            response_parts.append(f"**Valid:** {'✓' if domain_result.get('valid') else '✗'} {domain_result.get('valid', False)}")
-
-            if domain_result.get('valid'):
-                if domain_result.get('ips'):
-                    response_parts.append(f"**IPs:** {', '.join(domain_result['ips'][:3])}")
-                if domain_result.get('geolocation', {}).get('country'):
-                    geo = domain_result['geolocation']
-                    response_parts.append(
-                        f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
-                    )
-                response_parts.append(f"**Confidence:** {domain_result.get('confidence', 0):.2f}")
+            lambda result: self._domain_fallback_lines(result, domain),
+        ))
 
         if domain_result.get('valid'):
-            try:
-                memory_store = get_memory_store()
-                clean_domain = domain_result.get('domain', domain)
-                if '://' in clean_domain:
-                    clean_domain = clean_domain.split('://')[1]
-                if '/' in clean_domain:
-                    clean_domain = clean_domain.split('/')[0]
-
-                metadata = {
-                    'source': 'osint_scan',
-                    'ips': domain_result.get('ips', []),
-                    'confidence': domain_result.get('confidence', 0)
-                }
-
-                if domain_result.get('geolocation'):
-                    metadata['geolocation'] = domain_result['geolocation']
-
-                memory_store.remember_domain(clean_domain, metadata=metadata)
-                logger.info("Saved domain to memory")
-            except Exception as mem_error:
-                logger.error(f"Could not save domain to memory: {mem_error}")
+            self._remember_domain(domain_result, domain)
 
         self.agent.session.last_search_query = f'domain:{domain}'
         logger.info(f"Processed domain intelligence for {sanitize_for_logging(domain, 'domain')}")
 
         return response_parts
+
+    @staticmethod
+    def _remember_domain(domain_result: dict, domain: str) -> None:
+        """Save an analyzed domain to the memory store (best effort)."""
+        try:
+            memory_store = get_memory_store()
+            clean_domain = domain_result.get('domain', domain)
+            if '://' in clean_domain:
+                clean_domain = clean_domain.split('://')[1]
+            clean_domain = clean_domain.split('/')[0]
+
+            metadata = {
+                'source': 'osint_scan',
+                'ips': domain_result.get('ips', []),
+                'confidence': domain_result.get('confidence', 0),
+                **_present(domain_result, 'geolocation'),
+            }
+
+            memory_store.remember_domain(clean_domain, metadata=metadata)
+            logger.info("Saved domain to memory")
+        except Exception as mem_error:
+            logger.error(f"Could not save domain to memory: {mem_error}")
+
+    @staticmethod
+    def _domain_fallback_lines(domain_result: dict, domain: str) -> list:
+        """Minimal domain report for when the module's own formatter fails."""
+        lines = [f"**Domain:** {domain_result.get('domain', domain)}", _valid_line(domain_result)]
+        if domain_result.get('valid'):
+            if domain_result.get('ips'):
+                lines.append(f"**IPs:** {', '.join(domain_result['ips'][:3])}")
+            geo = domain_result.get('geolocation', {})
+            if geo.get('country'):
+                lines.append(_location_line(geo))
+            lines.append(f"**Confidence:** {domain_result.get('confidence', 0):.2f}")
+        return lines
+
+    @staticmethod
+    def _ip_fallback_lines(ip_result: dict, ip: str) -> list:
+        """Minimal IP report for when the module's own formatter fails."""
+        lines = [f"**IP:** {ip_result.get('ip', ip)}", _valid_line(ip_result)]
+        if ip_result.get('valid'):
+            lines.append(f"**Type:** {ip_result.get('type', 'Unknown')}")
+            geo = ip_result.get('geolocation', {})
+            if geo.get('country'):
+                lines.append(_location_line(geo))
+            if geo.get('isp'):
+                lines.append(f"**ISP:** {geo['isp']}")
+            lines.append(f"**Confidence:** {ip_result.get('confidence_score', 0):.2f}")
+        return lines
 
     def _process_ip_intelligence(self, ip: str, ip_intel) -> list:
         logger.info(f"Processing IP intelligence: {ip}")
@@ -90,54 +121,37 @@ class EntityOSINTMixin:
 
         response_parts = ["\n═══ IP Intelligence ═══\n"]
 
-        success, formatted = safe_execute(
+        response_parts.extend(_format_or_fallback(
             ip_intel.format_results,
             ip_result,
-            default="",
-            log_error=True
-        )
-
-        if success and formatted:
-            response_parts.append(formatted)
-        else:
-            response_parts.append(f"**IP:** {ip_result.get('ip', ip)}")
-            response_parts.append(f"**Valid:** {'✓' if ip_result.get('valid') else '✗'} {ip_result.get('valid', False)}")
-
-            if ip_result.get('valid'):
-                response_parts.append(f"**Type:** {ip_result.get('type', 'Unknown')}")
-                if ip_result.get('geolocation', {}).get('country'):
-                    geo = ip_result['geolocation']
-                    response_parts.append(
-                        f"**Location:** {geo.get('city', 'Unknown')}, {geo.get('country', 'Unknown')}"
-                    )
-                if ip_result.get('geolocation', {}).get('isp'):
-                    response_parts.append(f"**ISP:** {ip_result['geolocation']['isp']}")
-                response_parts.append(f"**Confidence:** {ip_result.get('confidence_score', 0):.2f}")
+            lambda result: self._ip_fallback_lines(result, ip),
+        ))
 
         if ip_result.get('valid'):
-            try:
-                memory_store = get_memory_store()
-
-                metadata = {
-                    'source': 'osint_scan',
-                    'type': ip_result.get('type', 'Unknown'),
-                    'confidence': ip_result.get('confidence_score', 0)
-                }
-
-                if ip_result.get('geolocation'):
-                    metadata['geolocation'] = ip_result['geolocation']
-                if ip_result.get('network_info'):
-                    metadata['network_info'] = ip_result['network_info']
-
-                memory_store.remember_ip(ip_result.get('ip', ip), metadata=metadata)
-                logger.info(f"Saved IP to memory: {ip}")
-            except Exception as mem_error:
-                logger.error(f"Could not save IP to memory: {mem_error}")
+            self._remember_ip(ip_result, ip)
 
         self.agent.session.last_search_query = f'ip:{ip}'
         logger.info(f"Processed IP intelligence for {ip}")
 
         return response_parts
+
+    @staticmethod
+    def _remember_ip(ip_result: dict, ip: str) -> None:
+        """Save an analyzed IP address to the memory store (best effort)."""
+        try:
+            memory_store = get_memory_store()
+
+            metadata = {
+                'source': 'osint_scan',
+                'type': ip_result.get('type', 'Unknown'),
+                'confidence': ip_result.get('confidence_score', 0),
+                **_present(ip_result, 'geolocation', 'network_info'),
+            }
+
+            memory_store.remember_ip(ip_result.get('ip', ip), metadata=metadata)
+            logger.info(f"Saved IP to memory: {ip}")
+        except Exception as mem_error:
+            logger.error(f"Could not save IP to memory: {mem_error}")
 
     def _process_username_intelligence(self, username: str, social_intel) -> list:
         logger.info(f"Processing username intelligence: {username}")
@@ -178,22 +192,27 @@ class EntityOSINTMixin:
         response_parts.append(f"**Presence:** {presence:.0f}% of checked platforms")
 
         if platforms_found:
-            try:
-                memory_store = get_memory_store()
-
-                metadata = {
-                    'source': 'osint_scan',
-                    'platforms_found': len(platforms_found),
-                    'platforms': [p.get('platform') for p in platforms_found[:5]],
-                    'confidence': presence / 100
-                }
-
-                memory_store.remember_username(username, metadata=metadata)
-                logger.info(f"Saved username to memory: {username}")
-            except Exception as mem_error:
-                logger.error(f"Could not save username to memory: {mem_error}")
+            self._remember_username(username, platforms_found, presence)
 
         self.agent.session.last_search_query = f'username:{username}'
         logger.info(f"Processed username intelligence for {username}")
 
         return response_parts
+
+    @staticmethod
+    def _remember_username(username: str, platforms_found: list, presence: float) -> None:
+        """Save a username found on at least one platform to the memory store (best effort)."""
+        try:
+            memory_store = get_memory_store()
+
+            metadata = {
+                'source': 'osint_scan',
+                'platforms_found': len(platforms_found),
+                'platforms': [p.get('platform') for p in platforms_found[:5]],
+                'confidence': presence / 100
+            }
+
+            memory_store.remember_username(username, metadata=metadata)
+            logger.info(f"Saved username to memory: {username}")
+        except Exception as mem_error:
+            logger.error(f"Could not save username to memory: {mem_error}")

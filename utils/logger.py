@@ -2,10 +2,15 @@
 import json
 import logging
 import os
+import warnings
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
+
+# Rotation: size of one log file and number of rotated files kept
+_LOG_MAX_BYTES = 10 * 1024 * 1024
+_LOG_BACKUP_COUNT = 5
 
 
 class SecureRotatingFileHandler(RotatingFileHandler):
@@ -133,8 +138,8 @@ class Logger:
         # File handler with log rotation (owner-only, see SecureRotatingFileHandler)
         file_handler = SecureRotatingFileHandler(
             config["log_file"], 
-            maxBytes=10 * 1024 * 1024, 
-            backupCount=5, 
+            maxBytes=_LOG_MAX_BYTES,
+            backupCount=_LOG_BACKUP_COUNT,
             encoding="utf-8"
         )
         
@@ -178,7 +183,6 @@ def setup_logger(
     Returns:
         Configured logger instance
     """
-    import warnings
     warnings.warn(
         "setup_logger() is deprecated. Use Logger.get() instead:\n"
         "  Old: logger = setup_logger(__name__)\n"
@@ -197,7 +201,6 @@ def get_logger(name: str = "crawllama") -> logging.Logger:
     DEPRECATED: Use Logger.get() instead.
     Get or create logger instance.
     """
-    import warnings
     warnings.warn(
         "get_logger() is deprecated. Use Logger.get() instead:\n"
         "  Old: logger = get_logger('my_module')\n"

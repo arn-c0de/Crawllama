@@ -7,12 +7,19 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from core.cloud_llm_client import create_llm_client_from_config
+from core.model_registry import DEFAULT_OLLAMA_MODEL
 from core.plugins.routing import consult_plugin_tools
 from core.prompt_budget import compute_token_budgets
 from tools.tool_registry import ToolRegistry
 from utils.text_cleaner import get_text_cleaner
 
 logger = logging.getLogger("crawllama")
+
+# Tokens kept free for prompt framing and the question text
+_PROMPT_OVERHEAD_TOKENS = 200
+# Output budgets of the short helper calls (analysis/critique, follow-up query)
+_DECISION_MAX_TOKENS = 200
+_FOLLOWUP_QUERY_MAX_TOKENS = 48
 
 
 class ReasoningState(TypedDict):
@@ -102,7 +109,7 @@ class MultiHopReasoningAgent:
         """
         self.config = config
         # Clamp to a sane range to bound cost regardless of caller input.
-        self.max_hops = max(1, min(int(max_hops), self.MAX_HOPS_CEILING))
+        self.max_hops = self._clamp_hops(max_hops)
         if self.max_hops != max_hops:
             logger.warning(
                 "max_hops=%s clamped to %d (allowed range 1-%d)",
@@ -126,9 +133,18 @@ class MultiHopReasoningAgent:
 
         logger.info("Multi-hop agent initialized (max_hops=%s, critique=%s)", max_hops, enable_critique)  # lgtm[py/log-injection] - parameterized logging; false positive
 
+    @classmethod
+    def _clamp_hops(cls, max_hops: int) -> int:
+        """Limit a hop count to 1..MAX_HOPS_CEILING."""
+        return max(1, min(int(max_hops), cls.MAX_HOPS_CEILING))
+
+    def _web_search_tool(self):
+        """The registry's web search tool, or None if web search is unavailable."""
+        return next((t for t in self.tool_registry.get_tools() if t.name == "web_search"), None)
+
     def _init_llm_client(self, llm_config: dict[str, Any]) -> None:
         """Create the LLM client and set context window, response reserve and text cleaner."""
-        model_name = llm_config.get("model", "qwen3:8b")
+        model_name = llm_config.get("model", DEFAULT_OLLAMA_MODEL)
         self.context_window, safe_llm_max_tokens, self._response_reserve = compute_token_budgets(
             llm_config, self.provider, model_name
         )
@@ -143,9 +159,7 @@ class MultiHopReasoningAgent:
 
     def _compute_context_budget(self) -> int:
         """Compute the max prompt-context tokens, reserving room for the response."""
-        # Reserve room for prompt framing and question text
-        prompt_overhead = 200
-        return max(0, self.context_window - self._response_reserve - prompt_overhead)
+        return max(0, self.context_window - self._response_reserve - _PROMPT_OVERHEAD_TOKENS)
 
     def _truncate_context(self, context_items: list, max_tokens: int | None = None) -> str:
         """
@@ -255,12 +269,10 @@ class MultiHopReasoningAgent:
         query = state["query"]
         logger.info("Starting initial search")
 
-        # Get web search tool
-        tools = self.tool_registry.get_tools()
-        web_search = next((t for t in tools if t.name == "web_search"), None)
+        web_search = self._web_search_tool()
 
         if web_search:
-            search_result = web_search.func(query)  # Fixed: removed max_results parameter
+            search_result = web_search.func(query)
             state["context"].append(f"Initial search: {search_result}")
             state["search_queries"].append(query)
         else:
@@ -310,7 +322,7 @@ COMPLETE: YES/NO
 MISSING_INFO: [what's missing]
 CONFIDENCE: [0-100]"""
 
-        analysis = self.llm.generate(analysis_prompt, purpose="decision", max_tokens=200)
+        analysis = self.llm.generate(analysis_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
         state["reasoning_path"].append(f"Analysis: {analysis[:200]}...")
 
         # Parse analysis. SECURITY/cost: if the model's COMPLETE marker is
@@ -365,14 +377,14 @@ Previous information:
 Generate a specific follow-up search query to find missing information.
 Respond only with the search query."""
 
-        followup_query = self.llm.generate(followup_prompt, purpose="decision", max_tokens=48).strip()
+        followup_query = self.llm.generate(
+            followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS
+        ).strip()
 
-        # Perform follow-up search
-        tools = self.tool_registry.get_tools()
-        web_search = next((t for t in tools if t.name == "web_search"), None)
+        web_search = self._web_search_tool()
 
         if web_search and followup_query:
-            search_result = web_search.func(followup_query)  # Fixed: removed max_results parameter
+            search_result = web_search.func(followup_query)
             state["context"].append(f"Follow-up search: {search_result}")
             state["search_queries"].append(followup_query)
 
@@ -441,7 +453,7 @@ COMPLETE: YES/NO
 QUALITY: [0-100]
 IMPROVEMENT: [what's missing]"""
 
-        critique = self.llm.generate(critique_prompt, purpose="decision", max_tokens=200)
+        critique = self.llm.generate(critique_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
 
         # Parse critique
         is_good = _parse_marker_flag(critique, "COMPLETE:", default=True)
@@ -489,9 +501,7 @@ IMPROVEMENT: [what's missing]"""
             "query": user_query,
             "context": [],
             "current_step": 0,
-            "max_steps": (
-                max(1, min(int(max_hops), self.MAX_HOPS_CEILING)) if max_hops else self.max_hops
-            ),
+            "max_steps": self._clamp_hops(max_hops) if max_hops else self.max_hops,
             "needs_more_info": True,
             "answer": None,
             "search_queries": [],

@@ -1,33 +1,34 @@
 """Robustness utilities for error handling, retries, and timeouts."""
 import functools
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger("crawllama")
 
+# Longest user query the agent accepts; sanitize_query() cuts longer input.
+MAX_QUERY_LENGTH = 5000
+
 
 class RobustnessError(Exception):
     """Base exception for robustness-related errors."""
-    pass
 
 
 class RobustnessTimeoutError(RobustnessError):
     """Raised when an operation times out (robustness module)."""
-    pass
 
 
 class RetryError(RobustnessError):
     """Raised when all retries are exhausted."""
-    pass
 
 
 def retry_on_failure(
     max_retries: int = 3,
     delay: float = 1.0,
     backoff: float = 2.0,
-    exceptions: tuple[Exception, ...] = (Exception,)
+    exceptions: tuple[type[Exception], ...] = (Exception,)
 ) -> Callable:
     """
     Decorator to retry a function on failure with exponential backoff.
@@ -191,10 +192,9 @@ def sanitize_query(query: str) -> str:
     query = query.replace('\x00', '')
 
     # Trim to reasonable length
-    max_query_length = 5000
-    if len(query) > max_query_length:
-        logger.warning(f"Query truncated from {len(query)} to {max_query_length} characters")
-        query = query[:max_query_length]
+    if len(query) > MAX_QUERY_LENGTH:
+        logger.warning(f"Query truncated from {len(query)} to {MAX_QUERY_LENGTH} characters")
+        query = query[:MAX_QUERY_LENGTH]
 
     return query.strip()
 
@@ -225,8 +225,6 @@ def with_timeout(
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
         def wrapper(*args, **kwargs) -> Any:
-            import threading
-
             result = [default]
             exception = [None]
 
@@ -236,8 +234,7 @@ def with_timeout(
                 except Exception as e:
                     exception[0] = e
 
-            thread = threading.Thread(target=target)
-            thread.daemon = True
+            thread = threading.Thread(target=target, daemon=True)
             thread.start()
             thread.join(timeout=timeout_seconds)
 
@@ -326,10 +323,7 @@ class HealthCheck:
         Returns:
             Dictionary of component statuses
         """
-        status = {}
-        for name in self.checks:
-            status[name] = self.is_healthy(name)
-        return status
+        return {name: self.is_healthy(name) for name in self.checks}
 
 
 # Global health checker instance

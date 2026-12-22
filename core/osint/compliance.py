@@ -35,6 +35,11 @@ def _hash_query(query: str) -> str:
     return hmac_sha256_hex(query or "")
 
 
+# Sliding window of the per-user rate limits
+_RATE_WINDOW_SECONDS = 3600
+# Limit of a query type without a configured one
+_DEFAULT_RATE_LIMIT = 100
+
 _api_quota_owner: ContextVar[str | None] = ContextVar("osint_api_quota_owner", default=None)
 
 
@@ -209,13 +214,13 @@ class OSINTCompliance:
         with closing(sqlite3.connect(self.rate_db)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = time.time()
-            db.execute("DELETE FROM requests WHERE requested_at <= ?", (now - 3600,))
+            db.execute("DELETE FROM requests WHERE requested_at <= ?", (now - _RATE_WINDOW_SECONDS,))
             for query_type in dict.fromkeys(query_types):
                 count, = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE user_id = ? AND query_type = ?",
                     (user_id, query_type),
                 ).fetchone()
-                if count >= self.rate_limits.get(query_type, 100):
+                if count >= self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT):
                     return query_type
             db.executemany(
                 "INSERT INTO requests VALUES (?, ?, ?)",
@@ -232,19 +237,8 @@ class OSINTCompliance:
             query: Search query
             query_type: Type of query
         """
-        log_entry = {
-            'timestamp': datetime.now().isoformat(),
-            'user_id': user_id,
-            # SECURITY/GDPR: store a hash, not the raw PII query, at rest.
-            'query_hash': _hash_query(query),
-            'query_type': query_type,
-            'status': 'approved'
-        }
-
-        # Append to log file
         log_file = self.log_dir / f"osint_queries_{datetime.now().strftime('%Y-%m')}.jsonl"
-        with open(log_file, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(log_entry, ensure_ascii=False) + '\n')
+        self._append_audit_entry(log_file, user_id, query, query_type=query_type, status='approved')
 
     def _log_violation(self, user_id: str, query: str, violation_type: str):
         """
@@ -255,20 +249,24 @@ class OSINTCompliance:
             query: Search query
             violation_type: Type of violation
         """
-        violation_entry = {
+        self._append_audit_entry(
+            self.log_dir / "violations.jsonl", user_id, query, violation_type=violation_type
+        )
+
+        logger.warning(f"Violation logged: {violation_type} from {user_id}")
+
+    @staticmethod
+    def _append_audit_entry(log_file: Path, user_id: str, query: str, **fields: str) -> None:
+        """Append one JSON line (timestamp, user, query hash, *fields*) to an audit log."""
+        entry = {
             'timestamp': datetime.now().isoformat(),
             'user_id': user_id,
             # SECURITY/GDPR: store a hash, not the raw PII query, at rest.
             'query_hash': _hash_query(query),
-            'violation_type': violation_type
+            **fields,
         }
-
-        # Append to violations log
-        violations_file = self.log_dir / "violations.jsonl"
-        with open(violations_file, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(violation_entry, ensure_ascii=False) + '\n')
-
-        logger.warning(f"Violation logged: {violation_type} from {user_id}")
+        with open(log_file, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
     def _load_terms_status(self) -> dict[str, bool]:
         """Load terms acceptance status."""
@@ -298,8 +296,7 @@ class OSINTCompliance:
         Returns:
             Dictionary with usage stats
         """
-        now = time.time()
-        one_hour_ago = now - 3600
+        one_hour_ago = time.time() - _RATE_WINDOW_SECONDS
 
         user_id = _api_quota_owner.get() or user_id
         # Count requests by type in last hour
@@ -319,7 +316,7 @@ class OSINTCompliance:
         # Count by type
         for query_type in ['email_search', 'phone_search', 'general_osint']:
             count = recent_requests.count(query_type)
-            limit = self.rate_limits.get(query_type, 100)
+            limit = self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT)
             stats['by_type'][query_type] = count
             stats['remaining_limits'][query_type] = max(0, limit - count)
 

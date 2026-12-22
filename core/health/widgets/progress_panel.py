@@ -5,12 +5,32 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
-# Add parent directory to path for theme import
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from theme import DarkTheme
+try:
+    from ..theme import DarkTheme
+except ImportError:  # executed directly as a script: no parent package
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from theme import DarkTheme
 
 # Result statuses that count as a failure (the runner reports error/timeout too)
 FAILED_STATUSES = ('failed', 'error', 'timeout')
+
+# Icon shown next to the most recently completed test
+STATUS_ICONS = {
+    'passed': '✅',
+    'failed': '❌',
+    'error': '❌',
+    'timeout': '⏱️',
+    'skipped': '⏭️',
+    'running': '🔄'
+}
+UNKNOWN_STATUS_ICON = '❓'
+
+
+def progress_text(current: int, total: int) -> str:
+    """Caption such as ``3/10 tests (30%)``; an unstarted run reads 0/0."""
+    if total > 0:
+        return f"{current}/{total} tests ({current / total * 100:.0f}%)"
+    return "0/0 tests (0%)"
 
 
 class ProgressPanel(ttk.Frame):
@@ -49,7 +69,7 @@ class ProgressPanel(ttk.Frame):
             main_frame,
             text="Ready",
             font=('Arial', 10),
-            fg='#6b7280'
+            fg=DarkTheme.INDICATOR_SKIPPED
         )
         self.status_label.pack()
 
@@ -73,7 +93,7 @@ class ProgressPanel(ttk.Frame):
         self.current = 0
         self.progressbar['maximum'] = total
         self.progressbar['value'] = 0
-        self.status_label.config(text="Running tests...", fg='#3b82f6')
+        self.status_label.config(text="Running tests...", fg=DarkTheme.INDICATOR_INFO)
         self._update_details()
 
     def update(self, current: int | None = None, status: str = ""):
@@ -107,9 +127,9 @@ class ProgressPanel(ttk.Frame):
         self.progressbar['value'] = self.total
 
         if success:
-            self.status_label.config(text="✅ All tests completed", fg='#10b981')
+            self.status_label.config(text="✅ All tests completed", fg=DarkTheme.INDICATOR_PASSED)
         else:
-            self.status_label.config(text="❌ Tests completed with failures", fg='#ef4444')
+            self.status_label.config(text="❌ Tests completed with failures", fg=DarkTheme.INDICATOR_FAILED)
 
         self._update_details()
 
@@ -118,18 +138,12 @@ class ProgressPanel(ttk.Frame):
         self.current = 0
         self.total = 0
         self.progressbar['value'] = 0
-        self.status_label.config(text="Ready", fg='#6b7280')
+        self.status_label.config(text="Ready", fg=DarkTheme.INDICATOR_SKIPPED)
         self.details_label.config(text="0/0 tests (0%)")
 
     def _update_details(self):
         """Update details label."""
-        if self.total > 0:
-            percentage = (self.current / self.total) * 100
-            self.details_label.config(
-                text=f"{self.current}/{self.total} tests ({percentage:.0f}%)"
-            )
-        else:
-            self.details_label.config(text="0/0 tests (0%)")
+        self.details_label.config(text=progress_text(self.current, self.total))
 
 
 class DetailedProgressPanel(ttk.Frame):
@@ -242,7 +256,7 @@ class DetailedProgressPanel(ttk.Frame):
         self.progressbar['maximum'] = total
         self.progressbar['value'] = 0
 
-        self.current_label.config(text="Starting tests...", fg='#3b82f6')
+        self.current_label.config(text="Starting tests...", fg=DarkTheme.INDICATOR_INFO)
         self._update_stats()
 
     def update(self, test_name: str, status: str):
@@ -265,16 +279,7 @@ class DetailedProgressPanel(ttk.Frame):
             self.skipped += 1
 
         # Update current test label
-        status_icons = {
-            'passed': '✅',
-            'failed': '❌',
-            'error': '❌',
-            'timeout': '⏱️',
-            'skipped': '⏭️',
-            'running': '🔄'
-        }
-
-        icon = status_icons.get(status, '❓')
+        icon = STATUS_ICONS.get(status, UNKNOWN_STATUS_ICON)
         self.current_label.config(text=f"{icon} {test_name}")
 
         self._update_stats()
@@ -287,12 +292,12 @@ class DetailedProgressPanel(ttk.Frame):
         if self.failed > 0:
             self.current_label.config(
                 text=f"❌ Completed with {self.failed} failure(s)",
-                fg='#ef4444'
+                fg=DarkTheme.INDICATOR_FAILED
             )
         else:
             self.current_label.config(
                 text="✅ All tests passed!",
-                fg='#10b981'
+                fg=DarkTheme.INDICATOR_PASSED
             )
 
         self._update_stats()
@@ -302,18 +307,12 @@ class DetailedProgressPanel(ttk.Frame):
         self._reset_counters()
 
         self.progressbar['value'] = 0
-        self.current_label.config(text="Waiting to start...", fg='#111827')
+        self.current_label.config(text="Waiting to start...", fg=DarkTheme.TEXT_PRIMARY)
         self._update_stats()
 
     def _update_stats(self):
         """Update statistics labels."""
-        if self.total > 0:
-            percentage = (self.current / self.total) * 100
-            self.progress_label.config(
-                text=f"{self.current}/{self.total} tests ({percentage:.0f}%)"
-            )
-        else:
-            self.progress_label.config(text="0/0 tests (0%)")
+        self.progress_label.config(text=progress_text(self.current, self.total))
 
         self.passed_label.config(text=f"✅ {self.passed}")
         self.failed_label.config(text=f"❌ {self.failed}")

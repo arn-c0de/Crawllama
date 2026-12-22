@@ -7,11 +7,13 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
-from tenacity import before_sleep_log, retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import Retrying, before_sleep_log, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from core import telemetry
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
 from core.prompt_budget import fit_prompt_to_budget
 
 from .hallu_detect import HallucinationResult, get_detector
@@ -43,7 +45,6 @@ def _unload_models_at_exit() -> None:
         client.unload()
 
 
-
 class OllamaClient:
     """Client for interacting with Ollama LLM."""
 
@@ -51,6 +52,9 @@ class OllamaClient:
     keep_alive: str | int | None = DEFAULT_KEEP_ALIVE
     unload_on_exit = False
     _model_used = False
+    max_retries = 3
+    retry_min_wait = 2
+    retry_max_wait = 10
 
     @staticmethod
     def _validate_base_url(base_url: str) -> str:
@@ -60,7 +64,6 @@ class OllamaClient:
         schemes prevents misconfiguration (e.g. file:// / gopher://) from turning
         the LLM channel into an unexpected request sink.
         """
-        from urllib.parse import urlparse
         parsed = urlparse(str(base_url))
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError(
@@ -70,13 +73,13 @@ class OllamaClient:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:11434",
-        model: str = "qwen3:8b",
+        base_url: str = DEFAULT_OLLAMA_BASE_URL,
+        model: str = DEFAULT_OLLAMA_MODEL,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         hallu_config: dict[str, Any] | None = None,
         max_retries: int = 3,
-        retry_min_wait: int = 1,
+        retry_min_wait: int = 2,
         retry_max_wait: int = 10,
         timeout: int = 120,
         max_requests_per_minute: int = 60,
@@ -94,8 +97,8 @@ class OllamaClient:
             temperature: Sampling temperature
             max_tokens: Maximum tokens to generate
             hallu_config: Hallucination detection configuration
-            max_retries: Maximum number of retry attempts (default: 3)
-            retry_min_wait: Minimum wait time between retries in seconds (default: 1)
+            max_retries: Maximum number of generate() attempts (default: 3)
+            retry_min_wait: Minimum wait time between retries in seconds (default: 2)
             retry_max_wait: Maximum wait time between retries in seconds (default: 10)
             timeout: Request timeout in seconds (default: 120)
             max_requests_per_minute: Maximum requests per minute (default: 60)
@@ -130,7 +133,7 @@ class OllamaClient:
 
         # Rate limiting setup
         self.max_requests_per_minute = max_requests_per_minute
-        self.request_timestamps = deque()
+        self.request_timestamps: deque[float] = deque()
         self.min_request_interval = 60.0 / max_requests_per_minute if max_requests_per_minute > 0 else 0
 
         # Initialize hallucination detector
@@ -176,13 +179,13 @@ class OllamaClient:
         """Enforce rate limiting by waiting if necessary."""
         if self.max_requests_per_minute <= 0:
             return  # No rate limiting
-            
+
         current_time = time.time()
-        
+
         # Remove timestamps older than 1 minute
         while self.request_timestamps and current_time - self.request_timestamps[0] > 60:
             self.request_timestamps.popleft()
-        
+
         # Check if we need to wait
         if len(self.request_timestamps) >= self.max_requests_per_minute:
             # Calculate wait time until oldest request is 1 minute old
@@ -193,7 +196,7 @@ class OllamaClient:
                 time.sleep(wait_time)
                 # Update current time after waiting
                 current_time = time.time()
-        
+
         # Also enforce minimum interval between requests
         if self.request_timestamps and self.min_request_interval > 0:
             last_request = self.request_timestamps[-1]
@@ -203,7 +206,7 @@ class OllamaClient:
                 logger.debug(f"Enforcing min interval, waiting {wait_time:.2f}s")
                 time.sleep(wait_time)
                 current_time = time.time()
-        
+
         # Record this request
         self.request_timestamps.append(current_time)
 
@@ -355,13 +358,32 @@ class OllamaClient:
         logger.debug("Ollama connection successful")
         return True
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        retry=retry_if_exception_type((requests.RequestException, ConnectionError)),
-        before_sleep=before_sleep_log(logger, logging.WARNING),
-        reraise=True
-    )
+    def _retrying(self) -> Retrying:
+        """Retry policy for generate(), built from this client's retry settings."""
+        return Retrying(
+            stop=stop_after_attempt(max(1, int(self.max_retries))),
+            wait=wait_exponential(multiplier=1, min=self.retry_min_wait, max=self.retry_max_wait),
+            retry=retry_if_exception_type((requests.RequestException, ConnectionError)),
+            before_sleep=before_sleep_log(logger, logging.WARNING),
+            reraise=True,
+        )
+
+    def _emit_usage(self, result: dict[str, Any], started_ns: int) -> None:
+        """Report provider-reported token usage of one /api/generate reply.
+
+        No-op unless an arena telemetry sink is installed.
+        """
+        telemetry.emit_llm(
+            provider="ollama",
+            request_model=self.model,
+            response_model=result.get("model"),
+            input_tokens=result.get("prompt_eval_count"),
+            output_tokens=result.get("eval_count"),
+            finish_reason=result.get("done_reason"),
+            token_source="provider",  # nosec B106 - provenance label, not a credential
+            duration_ns=time.monotonic_ns() - started_ns,
+        )
+
     def generate(
         self,
         prompt: str,
@@ -385,6 +407,16 @@ class OllamaClient:
             ConnectionError: If Ollama is not accessible after retries
             requests.RequestException: If request fails after retries
         """
+        return self._retrying()(self._generate_once, prompt, stream, system_prompt, **kwargs)
+
+    def _generate_once(
+        self,
+        prompt: str,
+        stream: bool = False,
+        system_prompt: str | None = None,
+        **kwargs: Any
+    ) -> str:
+        """One generate() attempt (no retry)."""
         # Apply rate limiting
         self._wait_for_rate_limit()
 
@@ -410,28 +442,13 @@ class OllamaClient:
                 payload["options"]["num_predict"] = min(budget * 2, _MAX_RETRY_BUDGET)
                 logger.warning("Reasoning used the whole budget (%d tokens) - retrying with %d",
                                budget, payload["options"]["num_predict"])
-                telemetry.emit_llm(
-                    provider="ollama", request_model=self.model, response_model=result.get("model"),
-                    input_tokens=result.get("prompt_eval_count"), output_tokens=result.get("eval_count"),
-                    finish_reason=result.get("done_reason"), token_source="provider",  # nosec B106
-                    duration_ns=time.monotonic_ns() - started_ns,
-                )
+                self._emit_usage(result, started_ns)
                 started_ns = time.monotonic_ns()
                 result = self._post("generate", payload).json()
                 generated_text = result.get("response", "")
             # Capture provider-reported usage before discarding the raw JSON.
-            # No-op unless an arena telemetry sink is installed; never affects
-            # the returned text.
-            telemetry.emit_llm(
-                provider="ollama",
-                request_model=self.model,
-                response_model=result.get("model"),
-                input_tokens=result.get("prompt_eval_count"),
-                output_tokens=result.get("eval_count"),
-                finish_reason=result.get("done_reason"),
-                token_source="provider",  # nosec B106 - provenance label, not a credential
-                duration_ns=time.monotonic_ns() - started_ns,
-            )
+            # Never affects the returned text.
+            self._emit_usage(result, started_ns)
 
         if purpose == "decision" and "<think>" in generated_text:
             # reasoning that leaked into the text (older Ollama) is not part of a decision
@@ -571,32 +588,21 @@ class OllamaClient:
     def _check_hallucination(self, response: str, prompt: str, system_prompt: str | None = None) -> HallucinationResult:
         """
         Check response for hallucinations.
-        
+
         Args:
             response: Generated response
             prompt: Original prompt
             system_prompt: System prompt (if any)
-            
+
         Returns:
             HallucinationResult
         """
         if not self.hallu_detector:
-            # Return dummy result if detector not initialized
-            from .hallu_detect import HallucinationResult
-            return HallucinationResult(
-                is_hallucination=False,
-                confidence_score=0.0,
-                risk_level="disabled",
-                violations=[],
-                context_alignment=1.0,
-                fact_check_results=[],
-                quality_metrics={},
-                processing_time=0.0
-            )
-            
+            return HallucinationResult.disabled()
+
         # Combine prompt and system prompt as context
         context = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
-        
+
         return self.hallu_detector.detect(response, context, {
             "model": self.model,
             "temperature": self.temperature,
@@ -611,11 +617,9 @@ class OllamaClient:
 
     def enable_hallucination_detection(self, config: dict[str, Any] | None = None):
         """Enable hallucination detection with optional configuration."""
-        if config is None:
-            config = {"enabled": True}
-        else:
-            config["enabled"] = True
-            
+        # Copy: the caller's dict must not be modified
+        config = {**(config or {}), "enabled": True}
+
         self.hallu_detector = get_detector(config)
         self.hallu_enabled = True
         logger.info("Hallucination detection enabled")

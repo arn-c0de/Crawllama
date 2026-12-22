@@ -6,9 +6,11 @@ from pathlib import Path
 from tkinter import scrolledtext, ttk
 from typing import Any
 
-# Add parent directory to path for theme import
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from theme import DarkTheme
+try:
+    from ..theme import DarkTheme
+except ImportError:  # executed directly as a script: no parent package
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from theme import DarkTheme
 
 # Optional dependency
 try:

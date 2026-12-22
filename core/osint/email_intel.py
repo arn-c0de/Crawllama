@@ -11,9 +11,15 @@ Provides:
 """
 
 import logging
-import re
+import math
 
-from core.osint._common import tor_blocks_local_lookup, weighted_confidence
+from core.osint._common import (
+    EMAIL_SYNTAX_RE,
+    classify_severity,
+    section_header,
+    tor_blocks_local_lookup,
+    weighted_confidence,
+)
 from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.tor_mode import is_tor_enabled
 from utils.validators import resolve_public_addresses, sanitize_for_logging
@@ -27,6 +33,16 @@ DISPOSABLE_DOMAINS = {
     'getnada.com', 'trashmail.com', 'fakeinbox.com',
     'maildrop.cc', 'sharklasers.com', 'guerrillamail.info'
 }
+
+# ((max breaches, max pastes), severity); anything above is 'critical'
+_BREACH_SEVERITY_LADDER = (
+    ((0, 0), 'none'),
+    ((2, 1), 'low'),
+    ((5, 3), 'medium'),
+    ((10, math.inf), 'high'),
+)
+
+_BREACH_REPORT_WIDTH = 60
 
 
 class EmailIntelligence(BreachManagerMixin):
@@ -130,8 +146,7 @@ class EmailIntelligence(BreachManagerMixin):
             >>> intel.validate_syntax('invalid.email')
             False
         """
-        pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-        is_valid = bool(re.match(pattern, email))
+        is_valid = bool(EMAIL_SYNTAX_RE.match(email))
         logger.debug("Email syntax validation for '%s': %s", email, is_valid)  # lgtm[py/log-injection] - parameterized logging; false positive
         return is_valid
 
@@ -284,12 +299,9 @@ class EmailIntelligence(BreachManagerMixin):
         username, domain = self.extract_parts(email)
         variations = [email]
 
-        # Remove dots
         if '.' in username:
+            # Remove dots / replace dot with underscore
             variations.append(f"{username.replace('.', '')}@{domain}")
-
-        # Replace dot with underscore
-        if '.' in username:
             variations.append(f"{username.replace('.', '_')}@{domain}")
 
         # Replace underscore with dot
@@ -404,21 +416,11 @@ class EmailIntelligence(BreachManagerMixin):
         Returns:
             Severity level: 'none', 'low', 'medium', 'high', 'critical'
         """
-        breach_count = results['breach_count']
-        paste_count = results['paste_count']
-
         if results.get('inconclusive'):
             return 'unknown'
-        if breach_count == 0 and paste_count == 0:
-            return 'none'
-        elif breach_count <= 2 and paste_count <= 1:
-            return 'low'
-        elif breach_count <= 5 and paste_count <= 3:
-            return 'medium'
-        elif breach_count <= 10:
-            return 'high'
-        else:
-            return 'critical'
+        return classify_severity(
+            (results['breach_count'], results['paste_count']), _BREACH_SEVERITY_LADDER
+        )
 
     def _generate_breach_recommendations(self, results: dict) -> list[str]:
         """
@@ -467,36 +469,37 @@ class EmailIntelligence(BreachManagerMixin):
         """
         results = self.check_data_breaches(email)
 
-        report = f"\n{'='*60}\n"
-        report += f"Data Breach Report for: {email}\n"
-        report += f"{'='*60}\n\n"
+        width = _BREACH_REPORT_WIDTH
+        rule = '=' * width
+
+        lines = ["", *section_header(f"Data Breach Report for: {email}", width), ""]
 
         if results['pwned']:
-            report += "⚠️  STATUS: COMPROMISED\n"
-            report += f"    Breach Count: {results['breach_count']}\n"
-            report += f"    Paste Count: {results['paste_count']}\n"
-            report += f"    Severity: {results['severity'].upper()}\n"
+            lines.append("⚠️  STATUS: COMPROMISED")
+            lines.append(f"    Breach Count: {results['breach_count']}")
+            lines.append(f"    Paste Count: {results['paste_count']}")
+            lines.append(f"    Severity: {results['severity'].upper()}")
             if results['last_breach']:
-                report += f"    Last Breach: {results['last_breach']}\n"
+                lines.append(f"    Last Breach: {results['last_breach']}")
         elif results.get('inconclusive'):
-            report += "❔ STATUS: UNKNOWN\n"
-            report += "    No breach source could be queried\n"
+            lines.append("❔ STATUS: UNKNOWN")
+            lines.append("    No breach source could be queried")
         else:
-            report += "✅ STATUS: CLEAN\n"
-            report += "    No breaches found in public databases\n"
+            lines.append("✅ STATUS: CLEAN")
+            lines.append("    No breaches found in public databases")
 
-        report += f"\n{'='*60}\n"
-        report += "RECOMMENDATIONS:\n"
-        report += f"{'='*60}\n"
-        for rec in results['recommendations']:
-            report += f"  {rec}\n"
+        lines += ["", *section_header("RECOMMENDATIONS:", width)]
+        lines.extend(f"  {rec}" for rec in results['recommendations'])
 
-        report += f"\n{'='*60}\n"
-        report += "Note: This check uses public breach databases.\n"
-        report += "Always use strong, unique passwords and enable 2FA.\n"
-        report += f"{'='*60}\n"
+        lines += [
+            "",
+            rule,
+            "Note: This check uses public breach databases.",
+            "Always use strong, unique passwords and enable 2FA.",
+            rule,
+        ]
 
-        return report
+        return "\n".join(lines) + "\n"
 
     def _calculate_confidence(self, results: dict) -> float:
         """

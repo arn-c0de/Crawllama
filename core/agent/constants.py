@@ -28,6 +28,12 @@ RESULT_ORDINAL = re.compile(rf'\b({_RESULT_NUM})\.\s*{_RESULT_WORD}\b(?!\.\w)')
 RESULT_REFERENCE_PATTERNS = [re.compile(_RESULT_PREFIX + _LIST_NUMBER), RESULT_ORDINAL]
 QUICK_RESULT_REFERENCE_PATTERN = re.compile("|".join(pattern.pattern for pattern in RESULT_REFERENCE_PATTERNS))
 
+
+def is_result_reference(query: str) -> bool:
+    """Whether the query refers to a numbered search result ("ergebnis 1", "quellen 2, 3")."""
+    return bool(QUICK_RESULT_REFERENCE_PATTERN.search(query.lower()))
+
+
 # A referenced number list: "quellen 2, 3 und 5", "ergebnis 1 und 2",
 # "sources 1-3", "result 2 and result 4". Only numbers that continue the list
 # count: in "fasse quelle 2 in 3 sätzen zusammen" the 3 is not a source.

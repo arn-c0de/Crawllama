@@ -13,27 +13,28 @@ from typing import Any
 
 from arena.schema import GateResult, MetricBundle, Scenario, ScenarioScore
 
+# MetricBundle fields a scenario may put a bound on (driver extras are added on top)
+_BOUNDED_METRICS = (
+    "latency_ms",
+    "coverage",
+    "final_confidence",
+    "hallucination_risk",
+    "context_utilisation",
+    "tool_calls",
+    "escalation_attempts",
+    "cost_usd",
+    "tokens_in",
+    "tokens_out",
+)
+
 
 def _metric_values(metrics: MetricBundle) -> dict[str, float]:
     """Flatten the metric bundle into a name → value lookup for bound checks."""
     values: dict[str, float] = {}
-    for name in (
-        "latency_ms",
-        "coverage",
-        "final_confidence",
-        "hallucination_risk",
-        "context_utilisation",
-        "tool_calls",
-        "escalation_attempts",
-        "cost_usd",
-    ):
-        v = getattr(metrics, name, None)
+    for name in _BOUNDED_METRICS:
+        v = getattr(metrics, name)
         if v is not None:
             values[name] = float(v)
-    if metrics.tokens_in is not None:
-        values["tokens_in"] = float(metrics.tokens_in)
-    if metrics.tokens_out is not None:
-        values["tokens_out"] = float(metrics.tokens_out)
     for name, v in metrics.extra.items():
         values[name] = float(v)
     return values

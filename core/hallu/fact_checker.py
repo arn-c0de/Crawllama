@@ -102,25 +102,24 @@ class FactChecker:
             
             # Wikipedia fact check
             if self.wikipedia_enabled:
-                wiki_result = self._check_wikipedia(claim)
-                result["checked"] = result["checked"] or wiki_result.get("checked", False)
-                result["sources"].extend(wiki_result["sources"])
-                if wiki_result["verified"]:
-                    result["verified"] = True
-                    result["confidence"] = max(result["confidence"], wiki_result["confidence"])
-                
+                self._merge_source_result(result, self._check_wikipedia(claim))
+
             # Web search fact check (if enabled)
             if self.web_search_enabled:
-                web_result = self._check_web_search(claim)
-                result["checked"] = result["checked"] or web_result.get("checked", False)
-                result["sources"].extend(web_result["sources"])
-                if web_result["verified"]:
-                    result["verified"] = True
-                    result["confidence"] = max(result["confidence"], web_result["confidence"])
-                    
+                self._merge_source_result(result, self._check_web_search(claim))
+
             results.append(result)
-            
+
         return results
+
+    @staticmethod
+    def _merge_source_result(result: dict[str, Any], source_result: dict[str, Any]) -> None:
+        """Fold one source's verdict into the claim's combined result (in place)."""
+        result["checked"] = result["checked"] or source_result.get("checked", False)
+        result["sources"].extend(source_result["sources"])
+        if source_result["verified"]:
+            result["verified"] = True
+            result["confidence"] = max(result["confidence"], source_result["confidence"])
     
     def _check_wikipedia(self, claim: str) -> dict[str, Any]:
         """Check claim against Wikipedia with timeout protection."""

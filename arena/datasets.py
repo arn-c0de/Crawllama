@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from arena.redact import contains_pii, redact
 from arena.schema import RunResult
+from arena.store import _write_secure
 
 
 class DatasetExportError(RuntimeError):
@@ -74,10 +75,7 @@ def _guard(eligibility: Eligibility) -> None:
 
 def _write_jsonl(rows: list[dict], out_path: Path) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row) + "\n")
+    _write_secure(out_path, "".join(json.dumps(row) + "\n" for row in rows))
     return len(rows)
 
 

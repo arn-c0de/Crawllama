@@ -20,10 +20,46 @@ from urllib.parse import quote
 import requests
 
 from core.osint._common import ip_api_geo, reverse_dns, tor_blocks_local_lookup, weighted_confidence
-from utils.privacy import redact_coordinates
 from utils.validators import ascii_hostname, ip_block_reason, sanitize_for_logging, validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
+
+_DOMAIN_SYNTAX_RE = re.compile(
+    r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$',
+    re.IGNORECASE
+)
+
+# ip-api.com free tier (non-commercial use, 45 requests/minute)
+_GEO_API_URL = (
+    "http://ip-api.com/json/{ip}"
+    "?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as"
+)
+_GEO_API_TIMEOUT = 5
+_DNS_TIMEOUT = 5.0
+_SSL_PORT = 443
+_SSL_CONNECT_TIMEOUT = 2
+
+# Mapping services: (name, URL template with {lat}, {lon} and URL-quoted {label})
+_MAP_SERVICES = (
+    ('Google Maps', "https://www.google.com/maps?q={lat},{lon}"),
+    ('OpenStreetMap', "https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=12"),
+    ('Bing Maps', "https://www.bing.com/maps?cp={lat}~{lon}&lvl=12"),
+    # works on iOS/macOS
+    ('Apple Maps', "http://maps.apple.com/?ll={lat},{lon}&q={label}"),
+)
+
+# Optional geolocation report lines: (result key, label)
+_GEO_DETAIL_LABELS = (
+    ('timezone', 'Timezone'),
+    ('isp', 'ISP'),
+    ('org', 'Organization'),
+    ('as', 'ASN'),
+)
+_GEO_KEYS = (
+    'country', 'country_code', 'region', 'city', 'latitude', 'longitude',
+    'timezone', 'isp', 'org', 'as', 'source',
+)
+_MAX_TXT_DISPLAY_CHARS = 100
 
 
 class DomainIntelligence:
@@ -197,16 +233,11 @@ class DomainIntelligence:
 
     def _validate_domain_syntax(self, domain: str) -> bool:
         """Validate domain name syntax."""
-        # Basic domain regex
-        pattern = re.compile(
-            r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$',
-            re.IGNORECASE
-        )
-        return bool(pattern.match(domain))
+        return bool(_DOMAIN_SYNTAX_RE.match(domain))
 
     @staticmethod
     @contextmanager
-    def _socket_timeout(seconds: float = 5.0):
+    def _socket_timeout(seconds: float = _DNS_TIMEOUT):
         """Temporarily set the global socket timeout, restoring it afterwards."""
         old_timeout = socket.getdefaulttimeout()
         socket.setdefaulttimeout(seconds)
@@ -222,7 +253,7 @@ class DomainIntelligence:
         if tor_blocks_local_lookup(f"local {label} record lookup"):
             return []
         try:
-            with self._socket_timeout(5.0):
+            with self._socket_timeout(_DNS_TIMEOUT):
                 result = socket.getaddrinfo(domain, None, family)
                 ips = list({r[4][0] for r in result})
                 logger.debug(f"Resolved {label} records for {domain}: {ips}")
@@ -264,8 +295,8 @@ class DomainIntelligence:
         try:
             import dns.resolver
             resolver = dns.resolver.Resolver()
-            resolver.timeout = 5.0
-            resolver.lifetime = 5.0
+            resolver.timeout = _DNS_TIMEOUT
+            resolver.lifetime = _DNS_TIMEOUT
             answers = resolver.resolve(domain, record_type)
             records = [formatter(rdata) for rdata in answers]
             logger.debug(f"Resolved {record_type} records for {domain}: {len(records)} records")
@@ -319,36 +350,10 @@ class DomainIntelligence:
         Uses ip-api.com free tier (non-commercial use).
         Rate limit: 45 requests/minute.
         """
-        geolocation = {
-            'ip': ip,
-            'country': None,
-            'country_code': None,
-            'region': None,
-            'city': None,
-            'latitude': None,
-            'longitude': None,
-            'timezone': None,
-            'isp': None,
-            'org': None,
-            'as': None,
-            'source': None
-        }
+        geolocation = {'ip': ip, **dict.fromkeys(_GEO_KEYS)}
 
-        # Try free geolocation API
         try:
-
-            from urllib.parse import urlparse
-
-            # Use ip-api.com free API
-            url = f"http://ip-api.com/json/{ip}?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as"
-
-            # Validate URL scheme before opening
-            parsed_url = urlparse(url)
-            if parsed_url.scheme not in ("http", "https"):
-                logger.warning(f"Blocked attempt to open URL with unsupported scheme: {parsed_url.scheme}")
-                raise ValueError("Unsupported URL scheme for geolocation API.")
-
-            response = requests.get(url, timeout=5)
+            response = requests.get(_GEO_API_URL.format(ip=ip), timeout=_GEO_API_TIMEOUT)
             response.raise_for_status()
             data = response.json()
 
@@ -375,37 +380,14 @@ class DomainIntelligence:
             'note': 'ASN info included in geolocation data'
         }
 
-    def _generate_map_links(self, lat: float, lon: float, label: str = "") -> list[str]:
+    def _generate_map_links(self, lat: float, lon: float, label: str = "") -> list[dict]:
         """Generate links to various mapping services."""
-        maps = []
-
-        # Google Maps
-        maps.append({
-            'service': 'Google Maps',
-            'url': f"https://www.google.com/maps?q={lat},{lon}"
-        })
-
-        # OpenStreetMap
-        maps.append({
-            'service': 'OpenStreetMap',
-            'url': f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}&zoom=12"
-        })
-
-        # Bing Maps
-        maps.append({
-            'service': 'Bing Maps',
-            'url': f"https://www.bing.com/maps?cp={lat}~{lon}&lvl=12"
-        })
-
-        # Apple Maps (works on iOS/macOS)
-        maps.append({
-            'service': 'Apple Maps',
-            'url': f"http://maps.apple.com/?ll={lat},{lon}&q={quote(label)}"
-        })
-
-        # Redact coordinates in logs for privacy
-        redacted_lat, redacted_lon = redact_coordinates(lat, lon)
-        logger.debug(f"Generated {len(maps)} map links")  # lgtm[py/clear-text-logging-sensitive-data] - Coordinate details are not logged to protect privacy
+        maps = [
+            {'service': service, 'url': template.format(lat=lat, lon=lon, label=quote(label))}
+            for service, template in _MAP_SERVICES
+        ]
+        # Coordinates are not logged to protect privacy
+        logger.debug(f"Generated {len(maps)} map links")
         return maps
 
     @staticmethod
@@ -424,12 +406,9 @@ class DomainIntelligence:
         ``ip`` is the already validated address to connect to. Without it the
         domain is resolved here and every address must be public.
         """
-        ssl_info = {
-            'domain': domain,
-            'port_443_open': False,
-            'cert_available': False,
-            'note': 'Full SSL inspection requires additional libraries (ssl, OpenSSL)'
-        }
+        ssl_info = self._get_ssl_hints_unavailable(
+            domain, 'Full SSL inspection requires additional libraries (ssl, OpenSSL)'
+        )
 
         # Tor mode: a raw TCP connect bypasses the SOCKS proxy entirely
         # (direct packets + local DNS resolution of the domain). Skip it.
@@ -452,8 +431,8 @@ class DomainIntelligence:
 
             family = socket.AF_INET6 if ':' in ip else socket.AF_INET
             sock = socket.socket(family, socket.SOCK_STREAM)
-            sock.settimeout(2)
-            result = sock.connect_ex((ip, 443))
+            sock.settimeout(_SSL_CONNECT_TIMEOUT)
+            result = sock.connect_ex((ip, _SSL_PORT))
             sock.close()
 
             if result == 0:
@@ -528,14 +507,7 @@ class DomainIntelligence:
         if geo.get('city') and geo.get('country'):
             lines.append(f"   Location: {geo['city']}, {geo['country']} ({geo.get('country_code', '')})")
         lines.append(f"   Coordinates: {geo['latitude']}, {geo['longitude']}")
-        if geo.get('timezone'):
-            lines.append(f"   Timezone: {geo['timezone']}")
-        if geo.get('isp'):
-            lines.append(f"   ISP: {geo['isp']}")
-        if geo.get('org'):
-            lines.append(f"   Organization: {geo['org']}")
-        if geo.get('as'):
-            lines.append(f"   ASN: {geo['as']}")
+        lines.extend(f"   {label}: {geo[key]}" for key, label in _GEO_DETAIL_LABELS if geo.get(key))
         lines.append("")
         return lines
 
@@ -555,7 +527,7 @@ class DomainIntelligence:
 
         # Truncate long TXT records, limit to first 3
         txt_items = [
-            txt[:100] + "..." if len(txt) > 100 else txt
+            txt[:_MAX_TXT_DISPLAY_CHARS] + "..." if len(txt) > _MAX_TXT_DISPLAY_CHARS else txt
             for txt in results['txt_records'][:3]
         ]
         lines += self._format_bullet_section("📝 TXT Records:", txt_items)

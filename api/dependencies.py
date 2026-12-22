@@ -19,7 +19,7 @@ from api.security_config import (
     RATE_LIMIT_SECRET,
     _dev_bypass_allowed,
     client_ip,
-    hash_api_key_for_logging,
+    derive_key_identity,
 )
 from core.api_key_manager import get_api_key_manager
 from core.csrf_manager import get_csrf_manager
@@ -40,6 +40,36 @@ request_counts: dict[str, list[float]] = {}
 rate_limit_lock = asyncio.Lock()
 auth_failure_counts: dict[str, list[float]] = {}
 
+# Sliding window of the in-memory limiters, and the number of tracked keys
+# above which idle ones are pruned
+_WINDOW_SECONDS = 60
+_MAX_TRACKED_KEYS = 1024
+
+
+def _prune_idle_keys(counts: dict[str, list[float]], now: float) -> None:
+    """Bound memory: drop keys without activity inside the window.
+
+    An attacker rotating API keys/IPs would otherwise grow the dict unbounded.
+    """
+    if len(counts) <= _MAX_TRACKED_KEYS:
+        return
+    idle = [k for k, stamps in counts.items() if not stamps or now - stamps[-1] >= _WINDOW_SECONDS]
+    for k in idle:
+        del counts[k]
+
+
+def _recent_stamps(counts: dict[str, list[float]], key: str, now: float) -> list[float]:
+    """The key's timestamps that are still inside the sliding window."""
+    return [t for t in counts.get(key, []) if now - t < _WINDOW_SECONDS]
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or missing API key",
+        headers={"WWW-Authenticate": "ApiKey"},
+    )
+
 
 async def _auth_failure_budget_ok(ip_address: str) -> bool:
     """Return False when this IP has exhausted its failed-auth budget for the window.
@@ -49,12 +79,8 @@ async def _auth_failure_budget_ok(ip_address: str) -> bool:
     """
     now = time.time()
     async with rate_limit_lock:
-        # Bound memory: drop IPs with no recent failures.
-        if len(auth_failure_counts) > 1024:
-            for k in [k for k, ts in auth_failure_counts.items()
-                      if not ts or now - ts[-1] >= 60]:
-                del auth_failure_counts[k]
-        recent = [t for t in auth_failure_counts.get(ip_address, []) if now - t < 60]
+        _prune_idle_keys(auth_failure_counts, now)
+        recent = _recent_stamps(auth_failure_counts, ip_address, now)
         auth_failure_counts[ip_address] = recent
         return len(recent) < AUTH_FAILURE_LIMIT
 
@@ -89,7 +115,7 @@ def principal_for_key(api_key: str) -> str:
         is_valid, owner_id = _validate_managed_key(api_key)
         if is_valid and owner_id:
             return owner_id
-    return hash_api_key_for_logging(api_key)
+    return derive_key_identity(api_key)
 
 
 async def verify_api_key(request: Request, x_api_key: str | None = Header(None)):
@@ -107,7 +133,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     """
     # Skip API key check in DEV_MODE — but only for loopback clients
     if _dev_bypass_allowed(request):
-        request.state.principal_id = hash_api_key_for_logging("dev")
+        request.state.principal_id = derive_key_identity("dev")
         return "dev"
 
     ip_address = client_ip(request)
@@ -125,17 +151,13 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     if not x_api_key:
         await _record_auth_failure(ip_address)
         logger.warning("Missing API key attempt")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+        raise _unauthorized()
 
     # 1. Constant-time comparison against the bootstrap key (prevents timing
     #    side-channel recovery of the shared secret).
     #    Compare bytes: compare_digest raises TypeError on non-ASCII str input.
     if _is_bootstrap_key(x_api_key):
-        request.state.principal_id = hash_api_key_for_logging(x_api_key)
+        request.state.principal_id = derive_key_identity(x_api_key)
         return x_api_key
 
     # 2. Validate against the rotation manager (multi-key, expiry, revocation).
@@ -144,17 +166,13 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     if is_valid:
         # Managed keys act for the principal they were issued to, so roles and
         # key ownership follow the owner instead of each individual key.
-        request.state.principal_id = owner_id or hash_api_key_for_logging(x_api_key)
+        request.state.principal_id = owner_id or derive_key_identity(x_api_key)
         return x_api_key
 
     # SECURITY: Never log API keys - only log that authentication failed
     await _record_auth_failure(ip_address)
     logger.warning("Invalid or missing API key attempt")
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or missing API key",
-        headers={"WWW-Authenticate": "ApiKey"},
-    )
+    raise _unauthorized()
 
 
 def verify_csrf_token(
@@ -186,7 +204,7 @@ def verify_csrf_token(
         )
     
     # Use hashed API key as user ID for CSRF validation
-    user_id = hash_api_key_for_logging(api_key)
+    user_id = derive_key_identity(api_key)
     
     # Validate token
     if not csrf_manager.validate_token(user_id, x_csrf_token):
@@ -267,24 +285,10 @@ async def check_rate_limit(request: Request, response: Response, api_key: str = 
 
     # Thread-safe rate limiting
     async with rate_limit_lock:
-        # Prune stale keys occasionally so the dict cannot grow unbounded
-        # (an attacker rotating API keys/IPs would otherwise leak memory).
-        if len(request_counts) > 1024:
-            stale = [
-                k for k, stamps in request_counts.items()
-                if not stamps or current_time - stamps[-1] >= 60
-            ]
-            for k in stale:
-                del request_counts[k]
-
-        if key not in request_counts:
-            request_counts[key] = []
+        _prune_idle_keys(request_counts, current_time)
 
         # Remove old requests (older than 1 minute)
-        request_counts[key] = [
-            ts for ts in request_counts[key]
-            if current_time - ts < 60
-        ]
+        request_counts[key] = _recent_stamps(request_counts, key, current_time)
 
         if len(request_counts[key]) >= RATE_LIMIT:
             # SECURITY: Hash API key before logging to prevent exposure

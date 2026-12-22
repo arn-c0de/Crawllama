@@ -31,17 +31,21 @@ audit_logger = get_audit_logger()
 
 router = APIRouter()
 
+MAX_AUDIT_LOG_RESULTS = 1000
+
+_API_KEY_NOT_FOUND = "API key not found"
+
 
 @router.post("/admin/roles/assign", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
 async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
     """Assign a role to an API key. (Admin only)
-    
+
     Allows administrators to grant or modify user roles.
     """
     with http_errors("Failed to assign role"):
         # Roles belong to the principal the key acts for (owner of managed keys)
         api_key_hash = principal_for_key(request.api_key_to_manage.get_secret_value())
-        
+
         # Convert string to Role enum
         role = Role.from_string(request.role)
         if not role:
@@ -49,26 +53,25 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid role: {request.role}"
             )
-        
+
         # Assign role
         success = rbac_manager.assign_role(
             api_key_hash=api_key_hash,
             role=role,
             user_info=f"admin:{admin_id[:8]}"
         )
-        
-        if success:
-            return {
-                "status": "success",
-                "message": f"Role '{role.value}' assigned to user",
-                "user_id": _short_id(api_key_hash),
-                "role": role.value
-            }
-        else:
+
+        if not success:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to assign role"
             )
+        return {
+            "status": "success",
+            "message": f"Role '{role.value}' assigned to user",
+            "user_id": _short_id(api_key_hash),
+            "role": role.value
+        }
 
 
 @router.get("/admin/roles/list", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
@@ -76,12 +79,10 @@ async def list_roles():
     """List all role assignments. (Admin only)"""
     with http_errors("Failed to list roles"):
         roles = rbac_manager.list_roles()
-        
+
         # Format for display (truncate API keys)
-        formatted_roles = {}
-        for api_key_hash, role in roles.items():
-            formatted_roles[_short_id(api_key_hash)] = role
-        
+        formatted_roles = {_short_id(api_key_hash): role for api_key_hash, role in roles.items()}
+
         return {
             "status": "success",
             "total_users": len(formatted_roles),
@@ -95,7 +96,7 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
     """Get your own role."""
     with http_errors("Failed to retrieve role"):
         role = rbac_manager.get_role(user_id)
-        
+
         return {
             "status": "success",
             "user_id": _short_id(user_id),
@@ -113,21 +114,20 @@ async def revoke_role(request: RoleRevocationRequest):
     """Revoke a role assignment (resets to default). (Admin only)"""
     with http_errors("Failed to revoke role"):
         api_key_hash = principal_for_key(request.api_key_to_revoke.get_secret_value())
-        
+
         success = rbac_manager.revoke_role(api_key_hash)
-        
-        if success:
-            return {
-                "status": "success",
-                "message": "Role revoked, user will use default role",
-                "user_id": _short_id(api_key_hash),
-                "default_role": DEFAULT_ROLE.value
-            }
-        else:
+
+        if not success:
             return {
                 "status": "info",
                 "message": "No role assignment found for user"
             }
+        return {
+            "status": "success",
+            "message": "Role revoked, user will use default role",
+            "user_id": _short_id(api_key_hash),
+            "default_role": DEFAULT_ROLE.value
+        }
 
 
 @router.get("/admin/roles/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
@@ -135,7 +135,7 @@ async def rbac_stats():
     """Get RBAC manager statistics. (Admin only)"""
     with http_errors("Failed to retrieve RBAC statistics"):
         stats = rbac_manager.get_stats()
-        
+
         return {
             "status": "success",
             "rbac_stats": stats
@@ -143,7 +143,7 @@ async def rbac_stats():
 
 
 # ================================
-# Audit Logging Endpoints  
+# Audit Logging Endpoints
 # ================================
 
 @router.get("/admin/audit/logs", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
@@ -154,7 +154,7 @@ def query_audit_logs(
     limit: int = 100
 ):
     """Query audit logs with filters. (Admin only)
-    
+
     Args:
         event_type: Filter by event type (authentication, authorization, api_request, etc.)
         user_id: Filter by user ID
@@ -163,8 +163,8 @@ def query_audit_logs(
     """
     with http_errors("Failed to query audit logs"):
         # Limit max results
-        limit = max(0, min(limit, 1000))
-        
+        limit = max(0, min(limit, MAX_AUDIT_LOG_RESULTS))
+
         # Search logs
         logs = audit_logger.search_logs(
             event_type=event_type,
@@ -172,7 +172,7 @@ def query_audit_logs(
             status=status,
             limit=limit
         )
-        
+
         return {
             "status": "success",
             "count": len(logs),
@@ -191,7 +191,7 @@ def audit_stats():
     """Get audit log statistics. (Admin only)"""
     with http_errors("Failed to retrieve audit statistics"):
         stats = audit_logger.get_stats()
-        
+
         return {
             "status": "success",
             "audit_stats": stats
@@ -205,20 +205,20 @@ def audit_stats():
 @router.post("/admin/api-keys/generate", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
 async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depends(get_principal_id)):
     """Generate a new API key. (Admin only)
-    
+
     Supports multiple active keys per user for graceful rotation.
     """
     with http_errors("Failed to generate API key", invalid_request="Invalid API key request"):
         # Use provided user_id or default to current user
         target_user_id = request.user_id or caller_id
-        
+
         # Generate key
         new_key, key_id = api_key_manager.generate_key(
             user_id=target_user_id,
             expiry_days=request.expiry_days,
             metadata={"created_by": "admin"}
         )
-        
+
         # Log to audit
         audit_logger.log_security_event(
             event_subtype="api_key_generated",
@@ -226,7 +226,7 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
             status="success",
             details=f"New API key generated: {key_id}"
         )
-        
+
         return {
             "status": "success",
             "message": "API key generated successfully",
@@ -243,7 +243,7 @@ async def rotate_api_key(
     current_key: str = Depends(verify_api_key), user_id: str = Depends(get_principal_id)
 ):
     """Rotate your current API key.
-    
+
     Generates a new key while keeping the old one active temporarily.
     Revoke the old key once you've updated your applications.
     """
@@ -251,7 +251,6 @@ async def rotate_api_key(
         # Generate new key
         new_key, new_key_id = api_key_manager.rotate_key(current_key)
 
-        
         # Log to audit
         audit_logger.log_security_event(
             event_subtype="api_key_rotated",
@@ -259,7 +258,7 @@ async def rotate_api_key(
             status="success",
             details=f"API key rotated successfully: {new_key_id}"
         )
-        
+
         return {
             "status": "success",
             "message": "API key rotated successfully",
@@ -274,10 +273,9 @@ async def rotate_api_key(
 async def list_api_keys(user_id: str = Depends(get_principal_id)):
     """List your API keys (shows metadata only, not the keys themselves)."""
     with http_errors("Failed to list API keys"):
-
         keys = api_key_manager.list_keys(user_id, active_only=False)
         active_keys = [k for k in keys if k["is_active"] and not k["is_expired"]]
-        
+
         return {
             "status": "success",
             "user_id": _short_id(user_id),
@@ -299,40 +297,27 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
 
         # Treat unknown keys as 404 without leaking ownership of others' keys.
         if owner_user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="API key not found"
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_API_KEY_NOT_FOUND)
 
         is_admin = rbac_manager.check_permission(caller_user_id, Role.ADMIN)
         if owner_user_id != caller_user_id and not is_admin:
             logger.warning("Denied cross-user API key revocation attempt")
             # Do not reveal that the key exists but belongs to someone else.
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="API key not found"
-            )
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_API_KEY_NOT_FOUND)
 
-        success = api_key_manager.revoke_key(key_id)
+        if not api_key_manager.revoke_key(key_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_API_KEY_NOT_FOUND)
 
-        if success:
-            user_id = caller_user_id
-            
-            # Log to audit
-            audit_logger.log_security_event(
-                event_subtype="api_key_revoked",
-                user_id=_short_id(user_id),
-                status="success",
-                details=f"API key revoked: {key_id}"
-            )
-            
-            return {
-                "status": "success",
-                "message": f"API key {key_id} revoked successfully",
-                "key_id": key_id
-            }
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="API key not found"
-            )
+        # Log to audit
+        audit_logger.log_security_event(
+            event_subtype="api_key_revoked",
+            user_id=_short_id(caller_user_id),
+            status="success",
+            details=f"API key revoked: {key_id}"
+        )
+
+        return {
+            "status": "success",
+            "message": f"API key {key_id} revoked successfully",
+            "key_id": key_id
+        }

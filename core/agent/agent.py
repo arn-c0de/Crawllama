@@ -9,8 +9,8 @@ from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
     LOCAL_DOCUMENT_KEYWORDS,
     NAME_PATTERN,
-    RESULT_REFERENCE_PATTERNS,
     URL_PATTERN,
+    is_result_reference,
 )
 from core.agent.context_builder import ContextBuilder
 from core.agent.injection_guard import (
@@ -27,8 +27,10 @@ from core.cache import CacheManager
 from core.cloud_llm_client import create_llm_client_from_config
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
+from core.model_registry import DEFAULT_OLLAMA_MODEL
 from core.prompt_budget import compute_token_budgets
 from core.robustness import (
+    MAX_QUERY_LENGTH,
     health_checker,
     log_performance,
     retry_on_failure,
@@ -80,6 +82,16 @@ FOLLOWUP_PRONOUN_PATTERNS = [
 
 # Keywords that mark a query as a fresh search rather than a follow-up
 SEARCH_COMMAND_KEYWORDS = ["suche", "finde", "zeige", "search"]
+
+# Capitalized words NAME_PATTERN matches that are not person names (default of
+# the "context.name_blacklist" setting)
+DEFAULT_NAME_BLACKLIST = (
+    "User", "Assistant", "System", "Der", "Die", "Das", "Ein", "Eine", "Keine", "Alle"
+)
+# Follow-up detection: conversations scanned for names, and the word count up
+# to which a query counts as a short follow-up
+_NAME_HISTORY_ENTRIES = 3
+_SHORT_QUERY_MAX_WORDS = 5
 
 
 # An explicit request to read the assistant's memory, anchored at the start.
@@ -216,7 +228,7 @@ class SearchAgent:
         """Initialize the LLM client and the matching context manager."""
         llm_config = self.config.get("llm", {})
         provider = llm_config.get("provider", "ollama")
-        model_name = llm_config.get("model", "qwen3:8b")
+        model_name = llm_config.get("model", DEFAULT_OLLAMA_MODEL)
 
         model_context_window, safe_llm_max_tokens, response_reserve = (
             compute_token_budgets(llm_config, provider, model_name)
@@ -353,7 +365,7 @@ class SearchAgent:
         is_valid, error_msg = validate_input(
             user_query,
             min_length=1,
-            max_length=5000,
+            max_length=MAX_QUERY_LENGTH,
             allowed_types=(str,),
             not_empty=True
         )
@@ -420,10 +432,8 @@ class SearchAgent:
 
     def _dispatch_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Route the query to the direct or tool-assisted pipeline."""
-        # If '<' prefix was used, force direct answer with context
-        if force_context_mode:
-            return self._query_direct(user_query)
-        if use_tools and self.enable_web:
+        # A '<' prefix forces a direct answer with context
+        if use_tools and self.enable_web and not force_context_mode:
             return self._query_with_tools(user_query)
         return self._query_direct(user_query)
 
@@ -577,8 +587,7 @@ class SearchAgent:
         Returns:
             True if query references a result (e.g., "ergebnis 1", "result 2", "quelle 3", "quellen 2, 3, 5")
         """
-        query_lower = query.lower()
-        return any(pattern.search(query_lower) for pattern in RESULT_REFERENCE_PATTERNS)
+        return is_result_reference(query)
 
     def _handle_result_reference(self, query: str) -> str:
         """Delegate 'result N' reference handling to the ResultFlow collaborator."""
@@ -628,7 +637,7 @@ class SearchAgent:
 
         # Short questions are often follow-ups
         words = query.split()
-        if len(words) <= 5 and not any(kw in query_lower for kw in SEARCH_COMMAND_KEYWORDS):
+        if len(words) <= _SHORT_QUERY_MAX_WORDS and not any(kw in query_lower for kw in SEARCH_COMMAND_KEYWORDS):
             # lgtm [py/clear-text-logging-sensitive-data] - Logging query analysis, not sensitive data
             logger.info("Detected follow-up question (short query)")
             return True
@@ -652,19 +661,15 @@ class SearchAgent:
         Returns:
             List of potential names
         """
-        names = set()
-
         # Configurable blacklist
-        blacklist = self.config.get("context", {}).get("name_blacklist", [
-            "User", "Assistant", "System", "Der", "Die", "Das", "Ein", "Eine", "Keine", "Alle"
-        ])
+        blacklist = self.config.get("context", {}).get("name_blacklist", DEFAULT_NAME_BLACKLIST)
 
-        for entry in self.session.conversation_history[-3:]:  # Last 3 conversations
-            text = entry.get('query', '') + ' ' + entry.get('response', '')
-            found_names = NAME_PATTERN.findall(text)
-            for name in found_names:
-                if name not in blacklist:
-                    names.add(name)
+        names = {
+            name
+            for entry in self.session.conversation_history[-_NAME_HISTORY_ENTRIES:]
+            for name in NAME_PATTERN.findall(entry.get('query', '') + ' ' + entry.get('response', ''))
+            if name not in blacklist
+        }
 
         logger.debug("Extracted names from history (redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - Names are not logged to protect privacy
         return list(names)

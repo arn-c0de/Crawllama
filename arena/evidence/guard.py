@@ -35,22 +35,20 @@ def block_network(allow_hosts: set[str] | None = None) -> Iterator[None]:
     real_connect_ex = socket.socket.connect_ex
     real_create_connection = socket.create_connection
 
-    def guarded_connect(self, address, *args, **kwargs):
-        host = _host_of(address)
-        if host not in allow:
+    def check(address: object) -> None:
+        if _host_of(address) not in allow:
             raise NetworkAccessError(f"network access to {address!r} blocked in replay/pure mode")
+
+    def guarded_connect(self, address, *args, **kwargs):
+        check(address)
         return real_connect(self, address, *args, **kwargs)
 
     def guarded_connect_ex(self, address, *args, **kwargs):
-        host = _host_of(address)
-        if host not in allow:
-            raise NetworkAccessError(f"network access to {address!r} blocked in replay/pure mode")
+        check(address)
         return real_connect_ex(self, address, *args, **kwargs)
 
     def guarded_create_connection(address, *args, **kwargs):
-        host = _host_of(address)
-        if host not in allow:
-            raise NetworkAccessError(f"network access to {address!r} blocked in replay/pure mode")
+        check(address)
         return real_create_connection(address, *args, **kwargs)
 
     socket.socket.connect = guarded_connect

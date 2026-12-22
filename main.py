@@ -8,6 +8,7 @@ A fully local AI system that intelligently answers user queries by combining:
 import argparse
 import io
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -27,20 +28,21 @@ from cli.bootstrap import (
     _load_and_adjust_config,
     _require_config_file,
     _verify_ollama_model_installed,
+    clear_configured_cache,
     startup_check,
     stop_ollama_model,
 )
 from cli.commands import (
-    _clear_cache,
     _handle_interactive_command,
     _print_interactive_banner,
     _report_unknown_command,
 )
 from cli.errors import CrawllamaException
 from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
+from cli.providers import configured_provider
 from cli.ui import console
 from core.agent import SearchAgent
-from core.agent.constants import QUICK_RESULT_REFERENCE_PATTERN, has_osint_operators
+from core.agent.constants import has_osint_operators, is_result_reference
 from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
 from utils.cli_input import read_user_input
 from utils.patterns import strip_control_chars
@@ -49,6 +51,13 @@ from utils.patterns import strip_control_chars
 if sys.platform == "win32":
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
+logger = logging.getLogger("crawllama")
+
+# Confidence above which the adaptive report shows green / yellow
+_HIGH_CONFIDENCE = 0.7
+_MEDIUM_CONFIDENCE = 0.5
+_COMPLEXITY_COLORS = {"low": "green", "mid": "yellow", "high": "red"}
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +71,7 @@ def _is_osint_query(agent: SearchAgent, query: str) -> bool:
 
 def _is_result_reference(query: str) -> bool:
     """Check whether the query references a numbered search result."""
-    return bool(QUICK_RESULT_REFERENCE_PATTERN.search(query.lower()))
+    return is_result_reference(query)
 
 
 def _direct_search_result(answer: str, complexity: str, reasoning: str) -> dict:
@@ -128,11 +137,7 @@ def _print_adaptive_report(result: dict) -> None:
     metadata = result["metadata"]
 
     # Show complexity and agent selection
-    complexity_color = {
-        "low": "green",
-        "mid": "yellow",
-        "high": "red"
-    }.get(strategy["complexity"], "white")
+    complexity_color = _COMPLEXITY_COLORS.get(strategy["complexity"], "white")
 
     console.print(f"[dim]Complexity:[/dim] [{complexity_color}]{strategy['complexity'].upper()}[/{complexity_color}]")
     console.print(f"[dim]Selected Agent:[/dim] [cyan]{strategy['agent_type']}[/cyan]")
@@ -141,7 +146,11 @@ def _print_adaptive_report(result: dict) -> None:
     # Show confidence if available
     if result.get("confidence"):
         confidence = result["confidence"]
-        conf_color = "green" if confidence > 0.7 else "yellow" if confidence > 0.5 else "red"
+        conf_color = (
+            "green" if confidence > _HIGH_CONFIDENCE
+            else "yellow" if confidence > _MEDIUM_CONFIDENCE
+            else "red"
+        )
         console.print(f"[dim]Confidence:[/dim] [{conf_color}]{confidence:.2%}[/{conf_color}]")
 
     # Show escalation history if any
@@ -181,9 +190,6 @@ def _route_query(agent: SearchAgent, adaptive_processor, query: str) -> dict:
     (they depend on its session/operators); everything else goes through the
     Adaptive System, or the plain SearchAgent when it is unavailable.
     """
-    import logging
-    logger = logging.getLogger("crawllama")
-
     if _is_osint_query(agent, query):
         logger.info("OSINT query detected - using SearchAgent directly")
         return _direct_search_result(
@@ -376,14 +382,15 @@ Examples:
     return parser
 
 
+def _new_search_agent(config: dict, args: argparse.Namespace) -> SearchAgent:
+    """Construct a SearchAgent from the config and the command-line flags."""
+    return SearchAgent(config=config, enable_web=not args.no_web, debug=args.debug)
+
+
 def _create_search_agent(config: dict, args: argparse.Namespace) -> SearchAgent:
     """Initialize the standard SearchAgent."""
     try:
-        agent = SearchAgent(
-            config=config,
-            enable_web=not args.no_web,
-            debug=args.debug
-        )
+        agent = _new_search_agent(config, args)
         console.print("[green][OK] SearchAgent initialized[/green]")
         return agent
     except Exception as e:
@@ -478,11 +485,7 @@ def _reinitialize_agents(config: dict, args: argparse.Namespace, require_adaptiv
     keeps the old agents instead of exiting.
     """
     # Reinitialize standard agent
-    agent = SearchAgent(
-        config=config,
-        enable_web=not args.no_web,
-        debug=args.debug
-    )
+    agent = _new_search_agent(config, args)
     console.print("[green][OK] SearchAgent restarted[/green]")
 
     # Reinitialize multi-hop agent
@@ -524,6 +527,23 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
             console.print("[yellow]Continuing with old agents...[/yellow]\n")
 
 
+def _run_startup_checks(config: dict, config_path: str) -> None:
+    """Run the startup checks and resolve an unreachable or model-less Ollama."""
+    startup_results = startup_check(config)
+
+    # Check for critical failures (directories)
+    if startup_results.get("directories", {}).get("status") is False:
+        raise CrawllamaException("Critical: Directory initialization failed", 1)
+
+    # Show warning if Ollama is not available and ask user what to do
+    ollama_unavailable = startup_results.get("ollama", {}).get("status") is False
+    if ollama_unavailable:
+        ollama_unavailable = not _handle_unavailable_ollama(config, config_path)
+
+    if configured_provider(config) == "ollama" and not ollama_unavailable:
+        _verify_ollama_model_installed(config, config_path)
+
+
 def main():
     """Main entry point."""
     args = _build_arg_parser().parse_args()
@@ -555,25 +575,10 @@ def main():
 
     # Handle cache clearing
     if args.clear_cache:
-        _clear_cache()
+        clear_configured_cache(config)
         return
 
-    # Startup checks
-    startup_results = startup_check(config)
-
-    # Check for critical failures (directories)
-    if startup_results.get("directories", {}).get("status") is False:
-        raise CrawllamaException("Critical: Directory initialization failed", 1)
-
-    # Show warning if Ollama is not available and ask user what to do
-    ollama_unavailable = startup_results.get("ollama", {}).get("status") is False
-    if ollama_unavailable:
-        ollama_unavailable = not _handle_unavailable_ollama(config, args.config)
-
-    provider = config.get("llm", {}).get("provider", "ollama")
-    if provider == "ollama" and not ollama_unavailable:
-        _verify_ollama_model_installed(config, args.config)
-
+    _run_startup_checks(config, args.config)
     _clean_cache_on_startup(config)
 
     # Initialize agents and the Adaptive System

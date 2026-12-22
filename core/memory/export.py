@@ -78,14 +78,7 @@ class ExportImportMixin:
                 'txt_file': str(txt_file),
                 'timestamp': timestamp,
                 'total_entries': stats['total_entries'],
-                'categories': {
-                    'emails': stats['emails'],
-                    'phones': stats['phones'],
-                    'ips': stats['ips'],
-                    'usernames': stats['usernames'],
-                    'domains': stats['domains'],
-                    'notes': stats['notes']
-                }
+                'categories': {category: stats[category] for category in CATEGORIES}
             }
 
         except Exception as e:

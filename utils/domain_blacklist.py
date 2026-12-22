@@ -1,5 +1,6 @@
 """Domain blacklist for filtering unsafe or unwanted websites."""
 import re
+import warnings
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -343,7 +344,6 @@ def is_safe_url(url: str) -> bool:
     Returns:
         True if URL is safe (not blacklisted)
     """
-    import warnings
     warnings.warn(
         "domain_blacklist.is_safe_url() is deprecated. "
         "Use is_url_not_blacklisted() for blacklist checks or "

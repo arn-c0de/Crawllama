@@ -5,6 +5,9 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 from dotenv import load_dotenv, set_key
 
+# API keys this module validates and loads
+MANAGED_API_KEYS = ("SERPER_API_KEY", "BRAVE_API_KEY", "OPENAI_API_KEY")
+
 
 class SecureConfig:
     """Manage API keys and sensitive configuration securely."""
@@ -146,14 +149,8 @@ class SecureConfig:
         Returns:
             Dictionary with key names and validation status
         """
-        keys_to_check = [
-            "SERPER_API_KEY",
-            "BRAVE_API_KEY",
-            "OPENAI_API_KEY"
-        ]
-
         results = {}
-        for key in keys_to_check:
+        for key in MANAGED_API_KEYS:
             value = self.get_api_key(key)
             encrypted_value = self.get_api_key(key, encrypted=True)
             results[key] = bool(value or encrypted_value)
@@ -228,10 +225,8 @@ def load_from_env() -> dict[str, str | None]:
         Dictionary with key names and values
     """
     config = SecureConfig()
-    keys = ["SERPER_API_KEY", "BRAVE_API_KEY", "OPENAI_API_KEY"]
-
     result = {}
-    for key in keys:
+    for key in MANAGED_API_KEYS:
         value = config.get_api_key(key)
         if not value:
             value = config.get_api_key(key, encrypted=True)

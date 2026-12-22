@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import TypeVar
 
 from filelock import FileLock
+from pydantic import BaseModel
 
 from arena.schema import Event, RunManifest, RunResult, RunSummary
 
@@ -34,6 +36,8 @@ DEFAULT_ARENA_ROOT = Path("data/arena")
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 COMPLETE_MARKER = "COMPLETE"
+
+_M = TypeVar("_M", bound=BaseModel)
 
 
 def _secure_mkdir(path: Path) -> None:
@@ -47,14 +51,22 @@ def _secure_mkdir(path: Path) -> None:
 def _write_secure(path: Path, text: str) -> None:
     """Write *text* to *path* with owner-only perms and an fsync."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-    finally:
-        # os.fdopen closes fd; nothing else to do.
-        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _jsonl(models: Iterable[BaseModel]) -> str:
+    """One compact JSON document per line."""
+    return "".join(m.model_dump_json() + "\n" for m in models)
+
+
+def _iter_jsonl(path: Path, model: type[_M]) -> Iterator[_M]:
+    """Validate every non-blank line of a JSON Lines file as *model*."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            yield model.model_validate_json(line)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -97,14 +109,8 @@ class ArenaStore:
         _secure_mkdir(partial_dir)
 
         _write_secure(partial_dir / "manifest.json", manifest.model_dump_json(indent=2))
-        _write_secure(
-            partial_dir / "results.jsonl",
-            "".join(r.model_dump_json() + "\n" for r in results),
-        )
-        _write_secure(
-            partial_dir / "events.jsonl",
-            "".join(e.model_dump_json() + "\n" for e in (events or [])),
-        )
+        _write_secure(partial_dir / "results.jsonl", _jsonl(results))
+        _write_secure(partial_dir / "events.jsonl", _jsonl(events or []))
         _write_secure(partial_dir / "summary.json", summary.model_dump_json(indent=2))
         _fsync_dir(partial_dir)
 
@@ -136,8 +142,7 @@ class ArenaStore:
         """Sorted run ids for completed runs only (ignores *.partial)."""
         if not self.runs_dir.exists():
             return []
-        out = [p.name for p in self.runs_dir.iterdir() if p.is_dir() and (p / COMPLETE_MARKER).exists()]
-        return sorted(out)
+        return sorted(p.name for p in self.runs_dir.iterdir() if p.is_dir() and (p / COMPLETE_MARKER).exists())
 
     def read_manifest(self, run_id: str) -> RunManifest:
         data = json.loads((self.runs_dir / run_id / "manifest.json").read_text(encoding="utf-8"))
@@ -148,29 +153,22 @@ class ArenaStore:
         return RunSummary.model_validate(data)
 
     def read_results(self, run_id: str) -> list[RunResult]:
-        path = self.runs_dir / run_id / "results.jsonl"
-        out: list[RunResult] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                out.append(RunResult.model_validate_json(line))
-        return out
+        return list(_iter_jsonl(self.runs_dir / run_id / "results.jsonl", RunResult))
 
     def iter_index(self) -> Iterator[RunSummary]:
         if not self.index_path.exists():
             return
-        for line in self.index_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                yield RunSummary.model_validate_json(line)
+        yield from _iter_jsonl(self.index_path, RunSummary)
 
     def find_incomplete(self) -> list[str]:
         """Partial/abandoned run directories (for ``arena doctor``)."""
         if not self.runs_dir.exists():
             return []
-        out = []
-        for p in self.runs_dir.iterdir():
-            if p.is_dir() and (p.name.endswith(".partial") or not (p / COMPLETE_MARKER).exists()):
-                out.append(p.name)
-        return sorted(out)
+        return sorted(
+            p.name
+            for p in self.runs_dir.iterdir()
+            if p.is_dir() and (p.name.endswith(".partial") or not (p / COMPLETE_MARKER).exists())
+        )
 
 
 def _rmtree(path: Path) -> None:

@@ -131,6 +131,49 @@ class RequestBodyLimitMiddleware:
         await self.app(scope, receive_with_limit, send)
 
 
+# Content Security Policy - Prevent XSS attacks
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "  # No 'unsafe-inline' for better XSS protection
+    "style-src 'self' 'unsafe-inline'; "  # Still needed for inline styles
+    "img-src 'self' data: https:; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "object-src 'none'; "  # Block plugins
+    "base-uri 'self'; "  # Prevent base tag injection
+    "form-action 'self'; "  # Restrict form submissions
+    "frame-ancestors 'none'; "  # Prevent clickjacking
+    "upgrade-insecure-requests;"  # Upgrade HTTP to HTTPS
+)
+
+# Headers set on every response
+_SECURITY_HEADERS = {
+    "Content-Security-Policy": _CONTENT_SECURITY_POLICY,
+    # Prevent MIME type sniffing
+    "X-Content-Type-Options": "nosniff",
+    # Prevent clickjacking
+    "X-Frame-Options": "DENY",
+    # XSS Protection (legacy but still useful)
+    "X-XSS-Protection": "1; mode=block",
+    # Referrer Policy - Control information leakage
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    # Permissions Policy - Disable unnecessary browser features
+    "Permissions-Policy": (
+        "geolocation=(), "
+        "microphone=(), "
+        "camera=(), "
+        "payment=(), "
+        "usb=(), "
+        "magnetometer=()"
+    ),
+}
+
+_HSTS_VALUE = "max-age=31536000; includeSubDomains; preload"
+
+# Methods that never change state and therefore need no CSRF origin check
+_CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 async def add_security_headers(request: Request, call_next):
     """Add security headers to all responses."""
     response = await call_next(request)
@@ -139,46 +182,12 @@ async def add_security_headers(request: Request, call_next):
     if request.url.path not in PUBLIC_PATHS:
         response.headers["Cache-Control"] = "no-store"
 
-    # Content Security Policy - Prevent XSS attacks
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; "
-        "script-src 'self'; "  # Removed 'unsafe-inline' for better XSS protection
-        "style-src 'self' 'unsafe-inline'; "  # Still needed for inline styles
-        "img-src 'self' data: https:; "
-        "connect-src 'self'; "
-        "font-src 'self' data:; "
-        "object-src 'none'; "  # Block plugins
-        "base-uri 'self'; "  # Prevent base tag injection
-        "form-action 'self'; "  # Restrict form submissions
-        "frame-ancestors 'none'; "  # Prevent clickjacking
-        "upgrade-insecure-requests;"  # Upgrade HTTP to HTTPS
-    )
-
-    # Prevent MIME type sniffing
-    response.headers["X-Content-Type-Options"] = "nosniff"
-
-    # Prevent clickjacking
-    response.headers["X-Frame-Options"] = "DENY"
-
-    # XSS Protection (legacy but still useful)
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-
-    # Referrer Policy - Control information leakage
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-
-    # Permissions Policy - Disable unnecessary browser features
-    response.headers["Permissions-Policy"] = (
-        "geolocation=(), "
-        "microphone=(), "
-        "camera=(), "
-        "payment=(), "
-        "usb=(), "
-        "magnetometer=()"
-    )
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers[name] = value
 
     # HSTS - Force HTTPS (only in production with HTTPS)
     if request.url.scheme == "https":
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
+        response.headers["Strict-Transport-Security"] = _HSTS_VALUE
 
     return response
 
@@ -195,7 +204,7 @@ async def csrf_origin_referer_middleware(request: Request, call_next):
     Only applies to POST, PUT, PATCH, DELETE methods.
     """
     # Skip for safe methods (GET, HEAD, OPTIONS)
-    if request.method in ["GET", "HEAD", "OPTIONS"]:
+    if request.method in _CSRF_SAFE_METHODS:
         return await call_next(request)
 
     if request.url.path in PUBLIC_PATHS:

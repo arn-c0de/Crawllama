@@ -1,0 +1,87 @@
+"""LLM provider registry shared by the startup setup and the settings editor."""
+from dataclasses import dataclass
+
+from cli.ui import console
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
+
+DEFAULT_PROVIDER = "ollama"
+SUGGESTED_OLLAMA_MODELS = (DEFAULT_OLLAMA_MODEL, "qwen3:4b", "deepseek-r1:8b", "llama3.1:8b")
+
+
+@dataclass(frozen=True)
+class Provider:
+    """Static facts about one LLM provider."""
+
+    name: str
+    description: str
+    default_model: str
+    needs_api_key: bool = True
+    # One-line model overview; empty when the models are discovered at runtime
+    model_hint: str = ""
+
+    @property
+    def api_key_env(self) -> str:
+        """Name of the environment variable that holds the provider's API key."""
+        return api_key_env_var(self.name)
+
+
+PROVIDERS: dict[str, Provider] = {
+    provider.name: provider
+    for provider in (
+        Provider(
+            "ollama",
+            "Local models (free, requires Ollama running)",
+            DEFAULT_OLLAMA_MODEL,
+            needs_api_key=False,
+        ),
+        Provider(
+            "openai",
+            "GPT models (API key required)",
+            "gpt-4o-mini",
+            model_hint="OpenAI Models: gpt-4o-mini (fast, cheap), gpt-4o, gpt-4.1, gpt-4.1-mini",
+        ),
+        Provider(
+            "anthropic",
+            "Claude models (API key required)",
+            "claude-opus-4-8",
+            model_hint=(
+                "Anthropic Models: claude-opus-4-8 (most capable), "
+                "claude-sonnet-4-6 (balanced), claude-haiku-4-5 (fast, cheap)"
+            ),
+        ),
+        Provider(
+            "groq",
+            "Open models with fast inference (free tier available)",
+            "llama-3.3-70b-versatile",
+            model_hint="Groq Models: llama-3.3-70b-versatile, llama-3.1-8b-instant, openai/gpt-oss-20b",
+        ),
+    )
+}
+PROVIDER_NAMES: list[str] = list(PROVIDERS)
+
+
+def api_key_env_var(provider: str) -> str:
+    """Environment variable name for a provider's API key (``OPENAI_API_KEY``)."""
+    return f"{provider.upper()}_API_KEY"
+
+
+def configured_provider(config: dict) -> str:
+    """The LLM provider named in the config (``llm.provider``), or the default."""
+    return config.get("llm", {}).get("provider", DEFAULT_PROVIDER)
+
+
+def needs_api_key(provider: str) -> bool:
+    """True for known cloud providers that authenticate with an API key."""
+    known = PROVIDERS.get(provider)
+    return known is not None and known.needs_api_key
+
+
+def ollama_base_url(llm_config: dict) -> str:
+    """Configured Ollama server URL without a trailing slash."""
+    return llm_config.get("base_url", DEFAULT_OLLAMA_BASE_URL).rstrip("/")
+
+
+def print_provider_overview() -> None:
+    """List the available providers with a one-line description each."""
+    for provider in PROVIDERS.values():
+        console.print(f"  [dim]• {provider.name} - {provider.description}[/dim]")

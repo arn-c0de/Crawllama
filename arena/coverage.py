@@ -12,12 +12,14 @@ the deterministic CI gate; the report marks them ``live_only``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from arena.drivers import known_drivers
 from arena.loader import load_all_scenarios
+from arena.schema import _Strict
 
 
 @dataclass(frozen=True)
@@ -82,9 +84,7 @@ CAPABILITIES: list[Capability] = [
 ]
 
 
-class CapabilityCoverage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class CapabilityCoverage(_Strict):
     id: str
     kind: str
     description: str
@@ -97,9 +97,7 @@ class CapabilityCoverage(BaseModel):
     skip_reason: str | None = None
 
 
-class CoverageReport(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class CoverageReport(_Strict):
     capabilities: list[CapabilityCoverage] = Field(default_factory=list)
     driver_coverage: dict[str, list[str]] = Field(default_factory=dict)
     drivers_without_scenarios: list[str] = Field(default_factory=list)
@@ -189,6 +187,4 @@ def to_markdown(report: CoverageReport) -> str:
 
 
 def to_json(report: CoverageReport, *, indent: int = 2) -> str:
-    import json
-
     return json.dumps(report.model_dump(), indent=indent)

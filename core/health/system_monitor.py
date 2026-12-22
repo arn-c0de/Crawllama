@@ -18,6 +18,15 @@ from datetime import datetime
 
 import psutil
 
+_BYTES_PER_MB = 1024 ** 2
+_BYTES_PER_GB = 1024 ** 3
+_MB_PER_GB = 1024
+
+NVIDIA_SMI_TIMEOUT_SECONDS = 5
+
+# Memory store categories reported per metrics snapshot.
+_MEMORY_STORE_CATEGORIES = ('emails', 'phones', 'ips', 'usernames', 'domains', 'notes')
+
 
 def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
     """MB/s between two psutil counter snapshots (0.0 if unavailable)."""
@@ -25,7 +34,7 @@ def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
         return 0.0
     # A counter reset (interface restart, wrap) must not show a negative rate
     delta = getattr(current, attr) - getattr(previous, attr)
-    return max(0.0, delta) / time_delta / (1024 ** 2)
+    return max(0.0, delta) / time_delta / _BYTES_PER_MB
 
 
 @dataclass
@@ -97,7 +106,7 @@ class SystemMonitor:
         """Start monitoring in background thread."""
         if self.is_running:
             return
-        
+
         self.is_running = True
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
@@ -110,7 +119,7 @@ class SystemMonitor:
 
     def get_latest_metrics(self) -> SystemMetrics | None:
         """Get the most recent metrics snapshot.
-        
+
         Returns:
             SystemMetrics object or None if not yet collected
         """
@@ -126,7 +135,7 @@ class SystemMonitor:
                     self.latest_metrics = metrics
             except Exception as e:
                 print(f"[SystemMonitor] Error collecting metrics: {e}")
-            
+
             time.sleep(self.update_interval)
 
     def _collect_metrics(self) -> SystemMetrics:
@@ -140,14 +149,14 @@ class SystemMonitor:
         # Memory
         mem = psutil.virtual_memory()
         memory_percent = mem.percent
-        memory_used_gb = mem.used / (1024 ** 3)
-        memory_total_gb = mem.total / (1024 ** 3)
+        memory_used_gb = mem.used / _BYTES_PER_GB
+        memory_total_gb = mem.total / _BYTES_PER_GB
 
         # Disk
         disk = psutil.disk_usage('/')
         disk_percent = disk.percent
-        disk_used_gb = disk.used / (1024 ** 3)
-        disk_total_gb = disk.total / (1024 ** 3)
+        disk_used_gb = disk.used / _BYTES_PER_GB
+        disk_total_gb = disk.total / _BYTES_PER_GB
 
         # Disk/network I/O rates. psutil returns None on hosts/containers
         # without these counters; that must not break the whole collection.
@@ -164,7 +173,7 @@ class SystemMonitor:
 
         # GPU metrics
         gpu_metrics = self._get_gpu_metrics()
-        
+
         # Memory Store metrics
         memory_store_metrics = self._get_memory_store_metrics()
 
@@ -197,7 +206,7 @@ class SystemMonitor:
             memory_store_usernames=memory_store_metrics['usernames'],
             memory_store_domains=memory_store_metrics['domains'],
             memory_store_notes=memory_store_metrics['notes'],
-            disk_free_gb=disk.free / (1024 ** 3),
+            disk_free_gb=disk.free / _BYTES_PER_GB,
         )
 
     def _check_gpu_availability(self) -> bool:
@@ -211,10 +220,10 @@ class SystemMonitor:
                 ['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'],
                 capture_output=True,
                 text=True,
-                timeout=5
+                timeout=NVIDIA_SMI_TIMEOUT_SECONDS
             )
             return result.returncode == 0
-        except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
+        except Exception:
             return False
 
     def _get_gpu_metrics(self) -> dict:
@@ -242,7 +251,7 @@ class SystemMonitor:
                 'nvidia-smi',
                 '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu',
                 '--format=csv,noheader,nounits'
-            ], capture_output=True, text=True, timeout=5)
+            ], capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT_SECONDS)
 
             if result.returncode != 0:
                 return default_metrics
@@ -262,8 +271,8 @@ class SystemMonitor:
                 if len(parts) >= 5:
                     names.append(parts[0])
                     utilization.append(float(parts[1]))
-                    memory_used.append(float(parts[2]) / 1024)  # Convert MB to GB
-                    memory_total.append(float(parts[3]) / 1024)  # Convert MB to GB
+                    memory_used.append(float(parts[2]) / _MB_PER_GB)
+                    memory_total.append(float(parts[3]) / _MB_PER_GB)
                     temperature.append(float(parts[4]))
 
             return {
@@ -276,18 +285,18 @@ class SystemMonitor:
                 'names': names
             }
 
-        except (FileNotFoundError, subprocess.TimeoutExpired, ValueError, Exception):
+        except Exception:
             return default_metrics
-    
+
     def _get_memory_store_metrics(self) -> dict:
         """Collect Memory Store metrics.
-        
+
         Returns:
             Dictionary with memory store metrics
         """
         try:
             from core.memory_store import get_memory_store
-            
+
             memory = get_memory_store()
 
             # IMPORTANT: Reload from disk because Agent and Dashboard are
@@ -305,52 +314,38 @@ class SystemMonitor:
                 self._memory_store_mtime = mtime
 
             summary = memory.get_summary()
-            
+
             return {
                 'entries': summary['total_entries'],
                 'size_kb': size_kb,
-                'emails': summary['emails'],
-                'phones': summary['phones'],
-                'ips': summary['ips'],
-                'usernames': summary['usernames'],
-                'domains': summary['domains'],
-                'notes': summary['notes']
+                **{category: summary[category] for category in _MEMORY_STORE_CATEGORIES},
             }
         except Exception:
             # If memory store not available, return zeros
-            return {
-                'entries': 0,
-                'size_kb': 0.0,
-                'emails': 0,
-                'phones': 0,
-                'ips': 0,
-                'usernames': 0,
-                'domains': 0,
-                'notes': 0
-            }
+            return {'entries': 0, 'size_kb': 0.0, **dict.fromkeys(_MEMORY_STORE_CATEGORIES, 0)}
 
     @staticmethod
     def get_cpu_count() -> tuple[int, int]:
         """Get CPU counts.
-        
+
         Returns:
             Tuple of (physical_cores, logical_cores)
         """
-        return (psutil.cpu_count(logical=False) or 0, 
+        return (psutil.cpu_count(logical=False) or 0,
                 psutil.cpu_count(logical=True) or 0)
 
     @staticmethod
     def get_system_info() -> dict[str, str]:
         """Get static system information.
-        
+
         Returns:
             Dictionary with system info
         """
         import platform
-        
+
         phys_cores, log_cores = SystemMonitor.get_cpu_count()
         mem = psutil.virtual_memory()
-        
+
         return {
             'platform': platform.system(),
             'platform_release': platform.release(),
@@ -359,6 +354,6 @@ class SystemMonitor:
             'processor': platform.processor(),
             'physical_cores': str(phys_cores),
             'logical_cores': str(log_cores),
-            'total_memory': f"{mem.total / (1024**3):.2f} GB",
+            'total_memory': f"{mem.total / _BYTES_PER_GB:.2f} GB",
             'python_version': platform.python_version()
         }

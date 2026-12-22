@@ -34,6 +34,11 @@ CRITERIA_WEIGHTS = {
     "language": 0.10,
 }
 
+#: a schema-invalid judge reply is retried once, then the grade is marked failed
+MAX_ATTEMPTS = 2
+#: upper bound of the overall score once the judge flags a hallucination
+HALLUCINATION_SCORE_CAP = 0.2
+
 
 @dataclass
 class PointwiseResult:
@@ -115,7 +120,7 @@ class Judge:
     ) -> PointwiseResult:
         prompt = self._pointwise_prompt(question, answer, reference, tool_trace)
         raw_all: list[str] = []
-        for attempt in (1, 2):  # try once, retry once
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             raw = self._call(prompt)
             raw_all.append(raw)
             data = _extract_json(raw)
@@ -136,7 +141,7 @@ class Judge:
                 if criteria:
                     score = _weighted(criteria)
                 if hallucination:
-                    score = min(score, 0.2)
+                    score = min(score, HALLUCINATION_SCORE_CAP)
                 return PointwiseResult(
                     failed=False,
                     score=round(score, 4),
@@ -146,12 +151,12 @@ class Judge:
                     criteria=criteria,
                     hallucination=hallucination,
                 )
-        return PointwiseResult(failed=True, attempts=2, raw=raw_all)
+        return PointwiseResult(failed=True, attempts=MAX_ATTEMPTS, raw=raw_all)
 
     def pairwise(self, question: str, first: str, second: str, reference: str | None = None) -> PairwiseResult:
         prompt = self._pairwise_prompt(question, first, second, reference)
         raw_all: list[str] = []
-        for attempt in (1, 2):
+        for attempt in range(1, MAX_ATTEMPTS + 1):
             raw = self._call(prompt)
             raw_all.append(raw)
             data = _extract_json(raw)
@@ -163,7 +168,7 @@ class Judge:
                     attempts=attempt,
                     raw=raw_all,
                 )
-        return PairwiseResult(failed=True, attempts=2, raw=raw_all)
+        return PairwiseResult(failed=True, attempts=MAX_ATTEMPTS, raw=raw_all)
 
     def pairwise_blind(
         self, question: str, answer_a: str, answer_b: str, reference: str | None = None

@@ -48,9 +48,7 @@ def canonicalise(config: dict[str, Any]) -> dict[str, Any]:
 
 def config_hash(config: dict[str, Any]) -> str:
     """Deterministic SHA-256 over the canonical, secret-redacted config."""
-    canonical = canonicalise(config)
-    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
-    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    return content_hash(canonicalise(config))
 
 
 def content_hash(obj: Any) -> str:

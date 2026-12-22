@@ -5,14 +5,14 @@ import logging
 import re
 
 from rich.panel import Panel
-from rich.prompt import Prompt
 
 from _version import __version__ as VERSION
 from cli.bootstrap import fetch_local_ollama_models, save_config
 from cli.context_display import show_context_status
 from cli.plugin_commands import run_plugin_command, show_plugins
+from cli.providers import configured_provider
 from cli.settings_editor import edit_settings, show_settings
-from cli.ui import console
+from cli.ui import confirm, console
 from core.agent import SearchAgent
 
 logger = logging.getLogger(__name__)
@@ -187,13 +187,18 @@ def _print_help() -> None:
     ))
 
 
+def _print_deleted_session_counts(stats: dict) -> None:
+    """Print how many conversation entries and search results a clear removed."""
+    console.print(f"  • {stats['conversation_entries']} conversation entries deleted")
+    console.print(f"  • {stats['search_results']} search results deleted")
+
+
 def _cmd_clear_session(agent: SearchAgent) -> None:
     """Clear session data."""
     stats = agent.clear_session()
     console.clear()
     console.print("[green][OK] Session reset:[/green]")
-    console.print(f"  • {stats['conversation_entries']} conversation entries deleted")
-    console.print(f"  • {stats['search_results']} search results deleted")
+    _print_deleted_session_counts(stats)
     console.print(f"  • {stats['cache_files']} cache files deleted")
 
     # Show memory cleared if auto_clear_on_clear is enabled
@@ -239,8 +244,7 @@ def _cmd_clear_all(agent: SearchAgent) -> None:
     # Clear session (conversation history + search results)
     stats = agent.clear_session()
     console.print("[green][OK] Session cleared:[/green]")
-    console.print(f"  • {stats['conversation_entries']} conversation entries deleted")
-    console.print(f"  • {stats['search_results']} search results deleted")
+    _print_deleted_session_counts(stats)
 
     # Clear cache
     cache_count = _clear_agent_cache(agent)
@@ -253,13 +257,17 @@ def _cmd_clear_all(agent: SearchAgent) -> None:
     console.print("\n[bold green]✓ All data cleared successfully![/bold green]\n")
 
 
+def _print_session_counts(agent: SearchAgent) -> None:
+    """Print how many conversation entries and search results the session holds."""
+    console.print(f"  • {len(agent.session.conversation_history)} conversation entries")
+    console.print(f"  • {len(agent.session.last_search_results)} search results")
+
+
 def _cmd_save_session(agent: SearchAgent) -> None:
     """Manually save the session."""
-    success = agent.save_session()
-    if success:
+    if agent.save_session():
         console.print("[green][OK] Session saved:[/green]")
-        console.print(f"  • {len(agent.session.conversation_history)} conversation entries")
-        console.print(f"  • {len(agent.session.last_search_results)} search results")
+        _print_session_counts(agent)
         console.print("  • File: data/session.json")
     else:
         console.print("[red][X] Error saving session[/red]")
@@ -267,11 +275,9 @@ def _cmd_save_session(agent: SearchAgent) -> None:
 
 def _cmd_load_session(agent: SearchAgent) -> None:
     """Reload the session from disk."""
-    success = agent.load_session()
-    if success:
+    if agent.load_session():
         console.print("[green][OK] Session loaded:[/green]")
-        console.print(f"  • {len(agent.session.conversation_history)} conversation entries")
-        console.print(f"  • {len(agent.session.last_search_results)} search results")
+        _print_session_counts(agent)
     else:
         console.print("[yellow]⚠ No saved session found[/yellow]")
 
@@ -316,32 +322,17 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     """Show the settings menu. Returns 'RESTART' if the agent should restart."""
     show_settings(agent.config)
 
-    edit_choice = Prompt.ask(
-        "\n[cyan]Do you want to change the settings?[/cyan]",
-        choices=["y", "n"],
-        default="n"
-    )
-    if edit_choice.lower() != "y":
+    if not confirm("\n[cyan]Do you want to change the settings?[/cyan]", default=False):
         return None
 
     agent.config = edit_settings(agent.config)
 
-    save_choice = Prompt.ask(
-        "\n[cyan]Save settings?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if save_choice.lower() != "y":
+    if not confirm("\n[cyan]Save settings?[/cyan]"):
         return None
 
     save_config(agent.config)
 
-    restart_choice = Prompt.ask(
-        "\n[cyan]Restart agent to apply changes?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if restart_choice.lower() == "y":
+    if confirm("\n[cyan]Restart agent to apply changes?[/cyan]"):
         console.print("[yellow]Agent is restarting...[/yellow]")
         return "RESTART"  # Signal to restart agent
 
@@ -356,16 +347,17 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
     """
     llm = agent.config.setdefault("llm", {})
     current = llm.get("model", "(none)")
+    provider = configured_provider(agent.config)
     parts = query.split(maxsplit=1)
     wanted = parts[1].strip() if len(parts) > 1 else ""
 
-    if llm.get("provider", "ollama") == "ollama":
+    if provider == "ollama":
         installed, error = fetch_local_ollama_models(agent.config)
     else:
         installed, error = [], None
 
     if not wanted:
-        console.print(f"[cyan]Provider:[/cyan] {llm.get('provider', 'ollama')}")
+        console.print(f"[cyan]Provider:[/cyan] {provider}")
         console.print(f"[cyan]Model:[/cyan]    [bold]{current}[/bold]")
         if installed:
             lines = "\n".join(
@@ -398,12 +390,7 @@ def _cmd_restart(agent: SearchAgent) -> None:
     console.print("[yellow]Agent is restarting...[/yellow]")
 
     # Ask if session should be saved
-    save_choice = Prompt.ask(
-        "[cyan]Save session before restart?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-    if save_choice.lower() == "y":
+    if confirm("[cyan]Save session before restart?[/cyan]"):
         agent.save_session()
         console.print("[green][OK] Session saved[/green]")
 

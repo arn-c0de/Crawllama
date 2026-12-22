@@ -34,6 +34,27 @@ except ImportError:
 
 logger = logging.getLogger("crawllama")
 
+# Numeric extract-pattern fields -> profile_data key they are stored under
+_NUMERIC_PROFILE_FIELDS = {
+    'followers': 'follower_count',
+    'following': 'following_count',
+    'posts': 'post_count',
+    'repos': 'repos',
+    'karma': 'karma',
+}
+# Platform names stripped from page titles ("Jane Doe - GitHub")
+_TITLE_PLATFORM_NAMES = ('Twitter', 'Instagram', 'LinkedIn', 'Facebook', 'GitHub', 'YouTube')
+# <meta> families copied into raw_data: (attribute holding the name, prefix)
+_META_TAG_FAMILIES = (('property', 'og:'), ('name', 'twitter:'))
+# Platforms probed for a domain's corporate accounts
+_CORPORATE_PLATFORMS = ('twitter', 'linkedin', 'facebook')
+_MAX_BIO_CHARS = 200
+_MAX_TITLE_CHARS = 50
+_REPORT_BIO_CHARS = 80
+# Response size limits (MB) for profile pages and robots.txt
+_PROFILE_MAX_SIZE_MB = 5
+_ROBOTS_MAX_SIZE_MB = 0.5
+
 
 def _linkedin_profile_data(profile: dict, **raw_extra) -> dict:
     """Map a LinkedIn API profile onto the common ``profile_data`` shape."""
@@ -90,10 +111,10 @@ class SocialIntelligence:
             }
         """
         logger.info(f"Starting social analysis for username: {username}")
-        
+
         if platforms is None:
             platforms = list(self.platforms.keys())
-        
+
         results = {
             'username': username,
             'platforms_found': [],
@@ -112,7 +133,7 @@ class SocialIntelligence:
             if platform not in self.platforms:
                 logger.warning(f"Unknown platform: {platform}")
                 continue
-                
+
             profile_data = await self._probe_platform(username, platform)
             if profile_data is None:
                 results['platforms_not_found'].append(platform)
@@ -150,12 +171,12 @@ class SocialIntelligence:
             Dictionary with discovered profiles
         """
         logger.info(f"Starting profile discovery for email: {email}")
-        
+
         local_part, _, domain = email.strip().rpartition('@') if '@' in email else (email, '', '')
         domain = domain.lower()
         # "max+news@..." is a sub-address of "max": the tag is not part of a username
         username = local_part.split('+', 1)[0] or local_part
-        
+
         results = {
             'email': email,
             'extracted_username': username,
@@ -190,7 +211,7 @@ class SocialIntelligence:
             Dictionary with activity analysis
         """
         logger.info(f"Starting activity monitoring for: {username}")
-        
+
         results = {
             'username': username,
             'monitoring_timestamp': time.time(),
@@ -304,7 +325,8 @@ class SocialIntelligence:
 
             # Try HEAD request first (faster)
             response = await asyncio.to_thread(
-                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB,
             )
             if response is None or response.status_code != 200:
                 return False
@@ -314,7 +336,8 @@ class SocialIntelligence:
 
             # Get full content for data extraction
             response = await asyncio.to_thread(
-                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout, max_size_mb=5,
+                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB,
             )
             if response is not None and response.status_code == 200:
                 result['profile_data'] = self._extract_profile_data(response.text, platform)
@@ -331,16 +354,16 @@ class SocialIntelligence:
         """Check common username variations across platforms (non-recursive)."""
         variations_found = []
         current_year = str(time.localtime().tm_year)
-        
+
         for variation_template in USERNAME_VARIATIONS[:5]:  # Check top 5 variations
             variation = variation_template.format(username=base_username, year=current_year)
-            
+
             if variation != base_username:  # Skip if it's the same as original
                 # Check variation directly on platforms WITHOUT calling analyze_username (prevents recursion)
                 for platform in platforms[:3]:  # Check top 3 platforms only
                     if platform not in self.platforms:
                         continue
-                    
+
                     profile_data = await self._probe_platform(variation, platform)
                     if profile_data and profile_data['exists']:
                         variations_found.append({
@@ -355,7 +378,7 @@ class SocialIntelligence:
     async def _analyze_domain_social_presence(self, domain: str) -> dict:
         """Analyze corporate social media presence based on domain."""
         domain_name = domain.replace('.com', '').replace('.org', '').replace('.net', '').replace('.de', '').replace('.co.uk', '')
-        
+
         results = {
             'domain': domain,
             'corporate_accounts': [],
@@ -364,13 +387,13 @@ class SocialIntelligence:
 
         # Check for official corporate accounts (directly, no recursion)
         corporate_usernames = [domain_name, f"official{domain_name}", f"{domain_name}official"]
-        
+
         for username in corporate_usernames[:2]:  # Limit to 2 variations
             # Direct platform check without calling analyze_username
-            for platform in ['twitter', 'linkedin', 'facebook']:
+            for platform in _CORPORATE_PLATFORMS:
                 if platform not in self.platforms:
                     continue
-                
+
                 profile_data = await self._probe_platform(username, platform)
                 if profile_data and profile_data['exists']:
                     results['corporate_accounts'].append(profile_data)
@@ -402,7 +425,7 @@ class SocialIntelligence:
         """Extract detailed profile information from HTML content."""
         platform_data = self.platforms.get(platform, {})
         extract_patterns = platform_data.get('extract_patterns', {})
-        
+
         profile_data = {
             'display_name': None,
             'bio': None,
@@ -419,21 +442,8 @@ class SocialIntelligence:
         try:
             # Use BeautifulSoup for better HTML parsing
             soup = BeautifulSoup(content, 'html.parser')
-            
-            # Extract using platform-specific patterns
-            for field, pattern in extract_patterns.items():
-                matches = re.search(pattern, content, re.IGNORECASE | re.DOTALL)
-                if matches:
-                    if field in ['followers', 'following', 'posts', 'repos', 'karma']:
-                        # Convert numeric fields
-                        try:
-                            profile_data[f"{field.replace('followers', 'follower_count').replace('following', 'following_count').replace('posts', 'post_count')}"] = int(matches.group(1).replace(',', ''))
-                        except Exception:
-                            profile_data['raw_data'][field] = matches.group(1)
-                    elif field == 'verified':
-                        profile_data['verified'] = True
-                    else:
-                        profile_data[field] = matches.group(1).strip()
+
+            self._apply_extract_patterns(profile_data, content, extract_patterns)
 
             # Generic extraction fallbacks
             if not profile_data['display_name']:
@@ -446,7 +456,7 @@ class SocialIntelligence:
             if not profile_data['bio']:
                 meta_desc = soup.find('meta', attrs={'name': 'description'})
                 if meta_desc:
-                    profile_data['bio'] = meta_desc.get('content', '')[:200]
+                    profile_data['bio'] = meta_desc.get('content', '')[:_MAX_BIO_CHARS]
 
             # Extract additional metadata
             profile_data['raw_data'].update(self._extract_metadata(soup, platform))
@@ -459,6 +469,23 @@ class SocialIntelligence:
             logger.error(f"Error extracting profile data for {platform}: {e}")
 
         return profile_data
+
+    @staticmethod
+    def _apply_extract_patterns(profile_data: dict, content: str, extract_patterns: dict) -> None:
+        """Fill *profile_data* from the platform-specific regex patterns."""
+        for field, pattern in extract_patterns.items():
+            matches = re.search(pattern, content, re.IGNORECASE | re.DOTALL)
+            if not matches:
+                continue
+            if field in _NUMERIC_PROFILE_FIELDS:
+                try:
+                    profile_data[_NUMERIC_PROFILE_FIELDS[field]] = int(matches.group(1).replace(',', ''))
+                except Exception:
+                    profile_data['raw_data'][field] = matches.group(1)
+            elif field == 'verified':
+                profile_data['verified'] = True
+            else:
+                profile_data[field] = matches.group(1).strip()
 
     def _calculate_overall_sentiment(self, platforms_data: dict) -> str:
         """Calculate overall sentiment from platform data."""
@@ -473,14 +500,14 @@ class SocialIntelligence:
     def _assess_risk_indicators(self, analysis_results: dict) -> list[str]:
         """Assess potential risk indicators from social analysis."""
         risk_indicators = []
-        
+
         found_count = analysis_results['summary']['platforms_with_presence']
-        
+
         if found_count == 0:
             risk_indicators.append("No social media presence found")
         elif found_count > 7:
             risk_indicators.append("Extensive social media presence")
-        
+
         # Check for suspicious patterns in variations
         if len(analysis_results['variations']) > 3:
             risk_indicators.append("Multiple username variations found")
@@ -516,7 +543,7 @@ class SocialIntelligence:
         try:
             response = await asyncio.to_thread(
                 self._fetcher.get, robots_url, headers={'User-Agent': self.user_agents[0]},
-                timeout=self.session_timeout, max_size_mb=0.5, allow_client_errors=True,
+                timeout=self.session_timeout, max_size_mb=_ROBOTS_MAX_SIZE_MB, allow_client_errors=True,
             )
             if response is not None and response.status_code == 200:
                 parser = RobotFileParser()
@@ -563,40 +590,33 @@ class SocialIntelligence:
         """Clean and extract username from page title."""
         # Remove common suffixes/prefixes
         title = title.strip()
-        
+
         # Remove platform names
-        for platform_name in ['Twitter', 'Instagram', 'LinkedIn', 'Facebook', 'GitHub', 'YouTube']:
+        for platform_name in _TITLE_PLATFORM_NAMES:
             title = title.replace(f" - {platform_name}", "")
             title = title.replace(f" | {platform_name}", "")
             title = title.replace(f" ({platform_name})", "")
-        
+
         # Extract name before (@username) pattern
         match = re.match(r'^([^(@]+)', title)
         if match:
             return match.group(1).strip()
-            
-        return title[:50]  # Limit length
+
+        return title[:_MAX_TITLE_CHARS]  # Limit length
 
     def _extract_metadata(self, soup: BeautifulSoup, platform: str) -> dict:
         """Extract additional metadata from HTML soup."""
         metadata = {}
-        
-        try:
-            # Extract Open Graph data
-            og_tags = soup.find_all('meta', property=lambda x: x and x.startswith('og:'))
-            for tag in og_tags:
-                property_name = tag.get('property', '').replace('og:', '')
-                content = tag.get('content', '')
-                if content:
-                    metadata[f"og_{property_name}"] = content
 
-            # Extract Twitter Card data
-            twitter_tags = soup.find_all('meta', attrs={'name': lambda x: x and x.startswith('twitter:')})
-            for tag in twitter_tags:
-                name = tag.get('name', '').replace('twitter:', '')
-                content = tag.get('content', '')
-                if content:
-                    metadata[f"twitter_{name}"] = content
+        try:
+            # Open Graph ("og:title" -> og_title) and Twitter Card data
+            for attr, prefix in _META_TAG_FAMILIES:
+                tags = soup.find_all('meta', attrs={attr: lambda x, prefix=prefix: x and x.startswith(prefix)})
+                for tag in tags:
+                    name = tag.get(attr, '').replace(prefix, '')
+                    content = tag.get('content', '')
+                    if content:
+                        metadata[f"{prefix[:-1]}_{name}"] = content
 
             # Look for JSON-LD structured data
             json_ld_scripts = soup.find_all('script', type='application/ld+json')
@@ -611,7 +631,7 @@ class SocialIntelligence:
 
         except Exception as e:
             logger.debug(f"Metadata extraction error: {e}")
-            
+
         return metadata
 
     def search_username_across_platforms(self, username: str, platforms: list[str] | None = None) -> dict:
@@ -624,7 +644,7 @@ class SocialIntelligence:
         found_count = analysis_results['summary']['platforms_with_presence']
         total_count = analysis_results['summary']['total_platforms_checked']
         confidence = analysis_results['summary']['confidence_score']
-        
+
         report = f"""
 ╔══════════════════════════════════════════════════════════════╗
 ║                 SOCIAL MEDIA INTELLIGENCE REPORT            ║
@@ -642,7 +662,7 @@ class SocialIntelligence:
 
 🌐 PLATFORMS WITH PRESENCE:
 """
-        
+
         for platform_data in analysis_results['platforms_found']:
             report += _format_platform_entry(platform_data)
 
@@ -651,12 +671,12 @@ class SocialIntelligence:
             for variation in analysis_results['variations']:
                 url = (variation.get('profile_data') or {}).get('url', '')
                 report += f"├─ {variation['variation']} on {variation['platform']}: {url}\n"
-        
+
         if analysis_results['summary'].get('risk_indicators'):
             report += "\n⚠️  RISK INDICATORS:\n"
             for indicator in analysis_results['summary']['risk_indicators']:
                 report += f"├─ {indicator}\n"
-        
+
         # Add technical details
         report += "\n🔧 TECHNICAL DETAILS:\n"
         total_methods = sum(len(p.get('methods_tried', [])) for p in analysis_results['platforms_found'])
@@ -666,7 +686,7 @@ class SocialIntelligence:
         report += "├─ HTML Parsing: ✅ BeautifulSoup + Regex\n"
         report += "├─ Metadata Extraction: ✅ OpenGraph + Twitter Cards\n"
         report += "└─ Alternative URLs: ✅ Multiple endpoints per platform\n"
-        
+
         report += "\n💡 RECOMMENDATIONS:\n"
         if found_count == 0:
             report += "├─ Consider checking username variations or typos\n"
@@ -674,9 +694,9 @@ class SocialIntelligence:
         elif found_count > 7:
             report += "├─ High social media presence detected\n"
             report += "├─ Consider cross-referencing profile information\n"
-        
+
         report += "└─ Use OSINT tools for deeper investigation\n"
-        
+
         return report
 
 
@@ -699,7 +719,9 @@ def _format_platform_entry(platform_data: dict) -> str:
     if profile.get('display_name'):
         lines += f"│  ├─ 👤 Name: {profile['display_name']}\n"
     if profile.get('bio'):
-        bio = profile['bio'][:80] + "..." if len(profile['bio']) > 80 else profile['bio']
+        bio = profile['bio']
+        if len(bio) > _REPORT_BIO_CHARS:
+            bio = bio[:_REPORT_BIO_CHARS] + "..."
         lines += f"│  ├─ 📝 Bio: {bio}\n"
     if profile.get('follower_count'):
         lines += f"│  ├─ 👥 Followers: {profile['follower_count']:,}\n"

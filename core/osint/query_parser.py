@@ -28,6 +28,24 @@ FREEMAIL_DOMAINS = frozenset({
     "tutanota.com", "tuta.io", "yandex.com", "yandex.ru", "mail.ru", "zoho.com",
 })
 
+# Operator fields shown by SearchQuery.__repr__ when set: (field, quote value)
+_REPR_OPERATOR_FIELDS = (
+    ('site', False),
+    ('inurl', False),
+    ('intext', True),
+    ('intitle', True),
+    ('filetype', False),
+    ('email', False),
+    ('phone', True),
+    ('domain', False),
+    ('ip', False),
+    ('username', False),
+    ('country', False),
+    ('lang', False),
+    ('region', False),
+    ('exclude', False),
+)
+
 
 @dataclass
 class SearchQuery:
@@ -48,12 +66,12 @@ class SearchQuery:
     region: str | None = None
     exclude: list[str] = field(default_factory=list)
     raw_query: str = ""  # Original query
-    
+
     # Multiple targets support
     emails: list[str] = field(default_factory=list)
     phones: list[str] = field(default_factory=list)
     ips: list[str] = field(default_factory=list)
-    
+
     # Memory operations
     remember_type: str | None = None  # email, phone, ip, username, domain, note
     remember_value: str | None = None
@@ -64,34 +82,10 @@ class SearchQuery:
 
     def __repr__(self):
         parts = [f"text='{self.text}'"]
-        if self.site:
-            parts.append(f"site={self.site}")
-        if self.inurl:
-            parts.append(f"inurl={self.inurl}")
-        if self.intext:
-            parts.append(f"intext='{self.intext}'")
-        if self.intitle:
-            parts.append(f"intitle='{self.intitle}'")
-        if self.filetype:
-            parts.append(f"filetype={self.filetype}")
-        if self.email:
-            parts.append(f"email={self.email}")
-        if self.phone:
-            parts.append(f"phone='{self.phone}'")
-        if self.domain:
-            parts.append(f"domain={self.domain}")
-        if self.ip:
-            parts.append(f"ip={self.ip}")
-        if self.username:
-            parts.append(f"username={self.username}")
-        if self.country:
-            parts.append(f"country={self.country}")
-        if self.lang:
-            parts.append(f"lang={self.lang}")
-        if self.region:
-            parts.append(f"region={self.region}")
-        if self.exclude:
-            parts.append(f"exclude={self.exclude}")
+        for name, quoted in _REPR_OPERATOR_FIELDS:
+            value = getattr(self, name)
+            if value:
+                parts.append(f"{name}='{value}'" if quoted else f"{name}={value}")
         return f"SearchQuery({', '.join(parts)})"
 
 
@@ -255,8 +249,7 @@ class OSINTQueryParser:
             return remaining
 
         # Handle both quoted and unquoted values
-        value = match.group(1) if match.group(1) else match.group(2)
-        setattr(parsed, name, value)
+        setattr(parsed, name, match.group(1) or match.group(2))
         return _cut(remaining, match)
 
     def _extract_email_operator(self, parsed: SearchQuery, remaining: str) -> str:
@@ -275,8 +268,7 @@ class OSINTQueryParser:
             # Single email without proper format
             parsed.email = email_string.strip()
             parsed.emails = [email_string.strip()]
-        remaining = _cut(remaining, email_match)
-        return remaining
+        return _cut(remaining, email_match)
 
     def _extract_phone_operator(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract the phone operator, supporting multiple comma/semicolon-separated numbers."""
@@ -285,14 +277,13 @@ class OSINTQueryParser:
             return remaining
 
         # Handle both quoted and unquoted phone
-        phone_string = phone_match.group(1) if phone_match.group(1) else phone_match.group(2)
+        phone_string = phone_match.group(1) or phone_match.group(2)
         # Split by common separators for multiple phones
         phones = [p.strip() for p in re.split(r'[,;]', phone_string) if p.strip()]
         if phones:
             parsed.phone = phones[0]  # Keep first for backward compatibility
             parsed.phones = phones
-        remaining = _cut(remaining, phone_match)
-        return remaining
+        return _cut(remaining, phone_match)
 
     def _extract_exclusions(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract exclusions (- operator) - ONLY if not part of phone/email operators."""
@@ -365,8 +356,7 @@ class OSINTQueryParser:
             parts.append(parsed.text)
 
         # Add exclusions
-        for exc in parsed.exclude:
-            parts.append(f'-{exc}')
+        parts.extend(f'-{exc}' for exc in parsed.exclude)
 
         # Exclude common irrelevant results for email/phone searches
         if parsed.email or parsed.phone:
@@ -406,12 +396,8 @@ class OSINTQueryParser:
         """
         parsed = self.parse(query)
 
-        targets = {}
-        if parsed.email:
-            targets['email'] = parsed.email
-        if parsed.phone:
-            targets['phone'] = parsed.phone
-        if parsed.domain:
-            targets['domain'] = parsed.domain
-
-        return targets
+        return {
+            name: value
+            for name in ('email', 'phone', 'domain')
+            if (value := getattr(parsed, name))
+        }

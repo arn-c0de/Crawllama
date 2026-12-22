@@ -131,7 +131,7 @@ override-dependencies = [
     "langsmith>=0.8.18",               # fix SSRF CVE-2026-25528 (#38) + GHSA-rr7j-v2q5-chgv (#66) + TracingMiddleware arbitrary file read GHSA-f4xh-w4cj-qxq8 (#78); via langchain/langgraph
     "pillow>=12.2.0",                  # fix PSD OOB write CVE-2026-25990 (#40) + FITS bomb CVE-2026-40192 (#65); via sentence-transformers
     "langgraph-checkpoint>=4.3.1",     # fix BaseCache deserialization RCE (#42); >=4.3 needed by langgraph>=1.2.14 (writes_sort_key)
-    "orjson>=3.11.8",                  # fix nested-JSON recursion DoS (#44); via chromadb, langchain*, langgraph
+    "orjson>=3.11.8,<3.12",            # fix nested-JSON recursion DoS (#44); capped below 3.12: 3.12.0-3.13.0 add a dumps() heap overflow (GHSA-gxwc-9pfr-x84p). #168-#170 (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-xx49-6mph-j9xm) have no patched release yet - drop the cap once one ships; via chromadb, langchain*, langgraph
     "pygments>=2.20.0",                # fix ReDoS in GUID/ID regex CVE-2026-4539 (#50); via rich
     "langchain-text-splitters>=1.1.2", # fix split_text_from_url SSRF redirect bypass GHSA-fv5p-p927-qmxr (#67)
     "transformers>=5.5.4",             # fix Trainer RCE via torch.load CVE-2026-1839 (#61); via sentence-transformers

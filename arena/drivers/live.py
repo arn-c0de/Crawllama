@@ -29,6 +29,7 @@ in the scenario workdir, so runs never touch the user's ``data/`` tree.
 
 from __future__ import annotations
 
+import abc
 import contextlib
 import copy
 import json
@@ -40,6 +41,9 @@ from arena.drivers.base import Driver, DriverContext, DriverResult
 from core import telemetry
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# how much of an earlier answer the judge sees as session history
+_HISTORY_ANSWER_CHARS = 1500
 
 # profile.params key -> config["llm"] key
 _PARAM_MAP = {
@@ -206,12 +210,24 @@ def _route(app, agent, processor, query: str) -> tuple[str, dict[str, Any], int]
     return answer, strategy, int(metadata.get("attempts", 1) or 1)
 
 
-class LiveAgentDriver(Driver):
-    name = "live_agent"
+class _LiveDriver(Driver):
+    """Shared shell of the live drivers: every run gets its own memory store."""
 
     def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         with isolated_memory(context.workdir):
             return self._run(scenario_input, context)
+
+    @abc.abstractmethod
+    def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
+        raise NotImplementedError
+
+
+def _web_enabled(scenario_input: dict[str, Any]) -> bool:
+    return bool(scenario_input.get("enable_web", True))
+
+
+class LiveAgentDriver(_LiveDriver):
+    name = "live_agent"
 
     def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         query = str(scenario_input.get("query", "")).strip()
@@ -219,10 +235,9 @@ class LiveAgentDriver(Driver):
             raise ValueError("live_agent scenario needs input.query")
 
         config, behaviour_hash = build_live_config(context)
-        enable_web = bool(scenario_input.get("enable_web", True))
 
         telemetry.emit("agent.started", **{"arena.driver": self.name})
-        app, agent, _multihop, processor = _build_agents(config, enable_web)
+        app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         _seed_rag(agent, scenario_input.get("rag_documents"))
         answer, strategy, attempts = _route(app, agent, processor, query)
         telemetry.emit("agent.completed", **{"arena.driver": self.name})
@@ -238,7 +253,7 @@ def _seed_rag(agent, documents: Any) -> None:
         raise RuntimeError("scenario needs RAG documents but RAG is not available")
 
 
-class LiveSessionDriver(Driver):
+class LiveSessionDriver(_LiveDriver):
     """Several turns through one agent and session (follow-ups, result references).
 
     Scenario ``input``::
@@ -252,10 +267,6 @@ class LiveSessionDriver(Driver):
 
     name = "live_session"
 
-    def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
-        with isolated_memory(context.workdir):
-            return self._run(scenario_input, context)
-
     def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         turns = [str(t.get("query", "")).strip() if isinstance(t, dict) else str(t).strip()
                  for t in scenario_input.get("turns") or []]
@@ -264,21 +275,21 @@ class LiveSessionDriver(Driver):
             raise ValueError("live_session scenario needs at least two input.turns")
 
         config, behaviour_hash = build_live_config(context)
-        app, agent, _multihop, processor = _build_agents(config, bool(scenario_input.get("enable_web", True)))
+        app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         history: list[str] = []
         answer, strategy, attempts = "", {}, 1
         for n, query in enumerate(turns, 1):
             telemetry.emit("session.turn", **{"arena.turn": n})
             answer, strategy, attempts = _route(app, agent, processor, query)
             if n < len(turns):
-                history.append(f"User: {query}\nAssistant: {answer[:1500]}")
+                history.append(f"User: {query}\nAssistant: {answer[:_HISTORY_ANSWER_CHARS]}")
         return _answer_result(
             answer, turns[-1], scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
             extra_structured={"history": "\n\n".join(history), "turns": len(turns)},
         )
 
 
-class LiveApiDriver(Driver):
+class LiveApiDriver(_LiveDriver):
     """The REST API in-process (FastAPI TestClient) with the profile's live agents.
 
     Scenario ``input``::
@@ -294,10 +305,6 @@ class LiveApiDriver(Driver):
 
     name = "live_api"
 
-    def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
-        with isolated_memory(context.workdir):
-            return self._run(scenario_input, context)
-
     def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         from fastapi.testclient import TestClient
 
@@ -308,7 +315,7 @@ class LiveApiDriver(Driver):
         if not requests:
             raise ValueError("live_api scenario needs input.requests")
         config, behaviour_hash = build_live_config(context)
-        _app, agent, multihop, processor = _build_agents(config, bool(scenario_input.get("enable_web", True)))
+        _app, agent, multihop, processor = _build_agents(config, _web_enabled(scenario_input))
 
         import app as api_app  # FastAPI application module
 

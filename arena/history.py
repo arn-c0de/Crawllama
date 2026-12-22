@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from arena.store import DEFAULT_ARENA_ROOT
+from arena.store import _FILE_MODE, DEFAULT_ARENA_ROOT, _secure_mkdir
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -34,16 +34,12 @@ class HistoryStore:
     def write_snapshot(self, target: str, date: str, snapshot: dict[str, Any]) -> Path:
         """Write an immutable snapshot; refuses to overwrite an existing date."""
         target_dir = self._target_dir(target)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(target_dir, 0o700)
-        except OSError:
-            pass
+        _secure_mkdir(target_dir)
         path = target_dir / f"{date}.json"
         if path.exists():
             raise FileExistsError(f"snapshot already exists (immutable): {path}")
         payload = {"target": target, "date": date, **snapshot}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, indent=2))
         return path
@@ -53,10 +49,10 @@ class HistoryStore:
         target_dir = self._target_dir(target)
         if not target_dir.exists():
             return []
-        snaps = []
-        for path in sorted(target_dir.glob("*.json")):
-            snaps.append(json.loads(path.read_text(encoding="utf-8")))
-        return snaps
+        return [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(target_dir.glob("*.json"))
+        ]
 
     def targets(self) -> list[str]:
         if not self.history_dir.exists():

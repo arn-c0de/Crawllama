@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .result_parser import ResultParser
+from .result_parser import FAILED_STATUSES, ResultParser
 from .test_collector import TestCollector
 from .test_runner import TestRunner
 from .theme import DarkTheme
@@ -61,12 +61,15 @@ class HealthDashboard:
         )
         self.root.config(menu=menubar)
 
-        # File menu
-        file_menu = tk.Menu(menubar, tearoff=0,
+        def add_menu(label: str) -> tk.Menu:
+            menu = tk.Menu(menubar, tearoff=0,
                            bg=DarkTheme.BG_MEDIUM, fg=DarkTheme.TEXT_PRIMARY,
                            activebackground=DarkTheme.TREEVIEW_SELECT,
                            activeforeground=DarkTheme.TEXT_PRIMARY)
-        menubar.add_cascade(label="File", menu=file_menu)
+            menubar.add_cascade(label=label, menu=menu)
+            return menu
+
+        file_menu = add_menu("File")
         file_menu.add_command(label="Refresh Tests", command=self._load_tests)
         file_menu.add_separator()
         file_menu.add_command(label="Export Results (JSON)", command=self._export_json)
@@ -74,33 +77,18 @@ class HealthDashboard:
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
 
-        # Tests menu
-        tests_menu = tk.Menu(menubar, tearoff=0,
-                            bg=DarkTheme.BG_MEDIUM, fg=DarkTheme.TEXT_PRIMARY,
-                            activebackground=DarkTheme.TREEVIEW_SELECT,
-                            activeforeground=DarkTheme.TEXT_PRIMARY)
-        menubar.add_cascade(label="Tests", menu=tests_menu)
+        tests_menu = add_menu("Tests")
         tests_menu.add_command(label="Run All Tests", command=self._run_all_tests)
         tests_menu.add_command(label="Run Selected Test", command=self._run_selected_test)
         tests_menu.add_command(label="Stop Tests", command=self._stop_tests)
         tests_menu.add_separator()
         tests_menu.add_command(label="Clear Results", command=self._clear_results)
 
-        # View menu
-        view_menu = tk.Menu(menubar, tearoff=0,
-                           bg=DarkTheme.BG_MEDIUM, fg=DarkTheme.TEXT_PRIMARY,
-                           activebackground=DarkTheme.TREEVIEW_SELECT,
-                           activeforeground=DarkTheme.TEXT_PRIMARY)
-        menubar.add_cascade(label="View", menu=view_menu)
+        view_menu = add_menu("View")
         view_menu.add_command(label="Expand All", command=lambda: self.test_tree.expand_all())
         view_menu.add_command(label="Collapse All", command=lambda: self.test_tree.collapse_all())
 
-        # Help menu
-        help_menu = tk.Menu(menubar, tearoff=0,
-                           bg=DarkTheme.BG_MEDIUM, fg=DarkTheme.TEXT_PRIMARY,
-                           activebackground=DarkTheme.TREEVIEW_SELECT,
-                           activeforeground=DarkTheme.TEXT_PRIMARY)
-        menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu = add_menu("Help")
         help_menu.add_command(label="About", command=self._show_about)
 
     def _create_widgets(self):
@@ -230,26 +218,29 @@ class HealthDashboard:
         self.is_running = True
         self._update_buttons()
 
-        self.collector.get_total_test_count(self.test_files)
         self.progress_panel.start(len(self.test_files))
         self.status_label.config(text="Running tests...")
 
-        # Run tests in background thread
         def run_tests():
-            try:
-                parallel = self.parallel_var.get()
-                self.runner.run_all_tests(
-                    self.test_files,
-                    callback=self._on_test_complete,
-                    parallel=parallel
-                )
+            parallel = self.parallel_var.get()
+            self.runner.run_all_tests(
+                self.test_files,
+                callback=self._on_test_complete,
+                parallel=parallel
+            )
 
-                # Update UI on completion
+        self._start_background_run(run_tests)
+
+    def _start_background_run(self, run):
+        """Run *run* in a daemon thread and report completion or failure on the UI thread."""
+        def worker():
+            try:
+                run()
                 self.root.after(0, self._on_all_tests_complete)
             except Exception as e:
                 self.root.after(0, lambda exc=e: self._on_test_error(exc))
 
-        self.current_thread = threading.Thread(target=run_tests, daemon=True)
+        self.current_thread = threading.Thread(target=worker, daemon=True)
         self.current_thread.start()
 
     def _run_selected_test(self):
@@ -273,21 +264,11 @@ class HealthDashboard:
         self._update_buttons()
         self.progress_panel.start(1)
 
-        # Run test in background
-        def run_test():
-            try:
-                self.runner.run_single_test(
-                    test_file,
-                    test_function,
-                    callback=self._on_test_complete
-                )
-
-                self.root.after(0, self._on_all_tests_complete)
-            except Exception as e:
-                self.root.after(0, lambda exc=e: self._on_test_error(exc))
-
-        self.current_thread = threading.Thread(target=run_test, daemon=True)
-        self.current_thread.start()
+        self._start_background_run(lambda: self.runner.run_single_test(
+            test_file,
+            test_function,
+            callback=self._on_test_complete
+        ))
 
     def _stop_tests(self):
         """Stop running tests."""
@@ -332,7 +313,7 @@ class HealthDashboard:
             self.detailed_status.update(summary, category_summary)
 
             # Add to log viewer (errors, timeouts, AND skipped tests)
-            if result['status'] in ['failed', 'error', 'timeout']:
+            if result['status'] in FAILED_STATUSES:
                 self.log_viewer.add_error(result)
             elif result['status'] == 'skipped' and result.get('skipped', 0) > 0:
                 self.log_viewer.add_skipped(result)
@@ -440,16 +421,13 @@ class HealthDashboard:
 
     def _update_buttons(self):
         """Update button states based on running status."""
-        if self.is_running:
-            self.run_all_btn.config(state=tk.DISABLED)
-            self.run_selected_btn.config(state=tk.DISABLED)
-            self.stop_btn.config(state=tk.NORMAL)
-            self.refresh_btn.config(state=tk.DISABLED)
-        else:
-            self.run_all_btn.config(state=tk.NORMAL)
-            self.run_selected_btn.config(state=tk.NORMAL)
-            self.stop_btn.config(state=tk.DISABLED)
-            self.refresh_btn.config(state=tk.NORMAL)
+        idle_only, running_only = (
+            (tk.DISABLED, tk.NORMAL) if self.is_running else (tk.NORMAL, tk.DISABLED)
+        )
+        self.run_all_btn.config(state=idle_only)
+        self.run_selected_btn.config(state=idle_only)
+        self.stop_btn.config(state=running_only)
+        self.refresh_btn.config(state=idle_only)
 
     def _show_about(self):
         """Show about dialog."""

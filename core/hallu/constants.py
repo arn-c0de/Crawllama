@@ -70,3 +70,32 @@ CONTRADICTORY_PATTERN_PAIRS = [
 
 # Weight of a violation by its severity when scoring hallucination confidence.
 SEVERITY_WEIGHTS = {"low": 0.1, "medium": 0.3, "high": 0.6}
+
+# Fallback weight for a violation with an unknown severity.
+DEFAULT_SEVERITY_WEIGHT = 0.3
+
+# --- Basic quality metrics ---------------------------------------------------
+# Response length (chars) / vague-phrase count at which the score saturates at 1.0.
+LENGTH_SCORE_NORMALIZER = 500
+VAGUE_LANGUAGE_NORMALIZER = 10
+
+# --- Factual claim extraction --------------------------------------------------
+MIN_FACTUAL_CLAIM_LENGTH = 20  # shorter sentences are not treated as claims
+MAX_FACTUAL_CLAIMS = 5  # claims fact-checked per response
+MAX_REPORTED_UNVERIFIED_CLAIMS = 3  # claims listed in an "unverified_facts" violation
+
+# --- Confidence score ----------------------------------------------------------
+# Share of the missing context alignment that is added to the score.
+CONTEXT_ALIGNMENT_PENALTY_WEIGHT = 0.4
+# Unique-word ratio below which a response counts as repetitive.
+REPETITION_SCORE_THRESHOLD = 0.5
+REPETITION_PENALTY = 0.2
+# Vague-language score above which hedging is penalised.
+VAGUE_LANGUAGE_THRESHOLD = 0.7
+VAGUE_LANGUAGE_PENALTY = 0.15
+
+# --- Risk levels ---------------------------------------------------------------
+RISK_HIGH_SCORE = 0.8
+RISK_MEDIUM_SCORE = 0.5
+RISK_HIGH_SEVERITY_COUNT = 2
+RISK_MEDIUM_SEVERITY_COUNT = 1

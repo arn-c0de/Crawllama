@@ -34,8 +34,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
 - `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
+- `orjson` (transitive) is capped at `<3.12`: 3.12.0-3.13.0 carry an additional `dumps()` heap overflow (GHSA-gxwc-9pfr-x84p). Dependabot alerts #168-#170 stay open until upstream ships a patched release; the locked version is unchanged (3.11.9).
+- **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
+  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
+  - `utils.safe_fetch.ResponseTooLargeError` (a `ValueError`) replaces matching on the error text for oversized responses.
+  - `OllamaClient` now honors `max_retries`, `retry_min_wait` and `retry_max_wait` (they were ignored; the effective defaults of 3 attempts and 2-10 s stay the same, so the `retry_min_wait` default is now 2).
+  - `UnifiedLoader.get_tool` raises `ValueError` for a tool config with neither `class` nor `func` instead of returning `None`.
+  - `AsyncFetcher` error results now always include `headers` (empty dict).
+  - `/settings` shows the same provider descriptions as the startup setup.
+  - `scripts/cleanup_memory.py` and `scripts/debug_ddgs.py` no longer run on import.
 
+- **Refactoring pass, round 2** (output, stored formats, API and CLI surface unchanged): long functions split and repeated blocks moved into helpers or lookup tables in `core/health/`, `arena/`, the OSINT modules, `core/agent/`, `api/`, `cli/` and `scripts/`.
+  - Notable helpers: `arena.compare.compare_stored_runs`, shared JSONL read/write in `arena/store.py`, `ComponentHealth` result factory in `core/health/component_checker.py`, `cli.providers.configured_provider`, `_bad_request` in `api/validation.py`.
+  - Health widgets import the theme relatively (`from ..theme import ...`); importing them as a package no longer puts `core/health` on `sys.path`.
+  - `scripts/check_issues.py` no longer runs on import and lists an error finding without a location instead of crashing.
+
+### Removed
+- `utils/cli_helper.py`: not imported anywhere.
 ### Fixed
+- `core.health.create_monitored_rag` and `create_monitored_llm_client` imported classes that do not exist (`tools.rag.RAG`, `core.llm_client.LLMClient`) and raised `ImportError`. They now build a `RAGManager` (wrapping `search`) and the configured LLM client from `config.json`.
+- Health dashboard: the current-test label turned near-black on the dark background after a reset; it now returns to the normal text color.
+- `scripts/extract_all_functions.py` writes the current date instead of a fixed one and also scans `api/`, `cli/` and `arena/`.
+- `--clear-cache` crashed with a `TypeError` before clearing anything; it now clears the configured cache directory.
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.
 
 ### Planned

@@ -8,10 +8,49 @@ Uses LLM to:
 """
 
 import logging
+import re
 
 from core.llm_client import OllamaClient
+from core.osint._common import EMAIL_SYNTAX_RE
 
 logger = logging.getLogger("crawllama")
+
+_PHONE_QUERY_RE = re.compile(r'^\+?\d[\d\s\-\(\)]{7,}$')
+_DOMAIN_QUERY_RE = re.compile(r'^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+
+_SUGGESTABLE_OPERATORS = frozenset({'site', 'inurl', 'intext', 'intitle', 'filetype'})
+_ENTITY_TYPES = frozenset({'person', 'company', 'email', 'phone', 'domain', 'topic'})
+_MAX_SUGGESTED_SOURCES = 5
+
+# Entity type -> guidance block of the expand_context() prompt
+_CONTEXT_PROMPTS = {
+    "person": """This person should be investigated. What additional information would be helpful?
+- Professional information (title, company, industry)
+- Social media (LinkedIn, Twitter, GitHub)
+- Publications or contributions
+- Geographic information (city, country)
+""",
+    "company": """This company should be investigated. What information is relevant?
+- Official website
+- Social media
+- Press releases
+- Employee profiles
+- Registry data
+""",
+    "email": """This email address should be investigated. What is interesting?
+- Associated social media profiles
+- Associated domains/websites
+- Publications with this email
+- Professional profiles
+""",
+    "phone": """This phone number should be investigated. Which sources are useful?
+- Phone directories
+- Business listings
+- Social media profiles
+- Online reviews/ratings
+""",
+}
+_DEFAULT_CONTEXT_PROMPT = "What should be investigated about this topic?"
 
 
 class QueryEnhancer:
@@ -142,12 +181,10 @@ Now for: "{query}"
             for line in response.split('\n'):
                 line = line.strip()
                 if ':' in line and not line.startswith('#'):
-                    parts = line.split(':', 1)
-                    if len(parts) == 2:
-                        operator = parts[0].strip()
-                        value = parts[1].strip().strip('"')
-                        if operator in ['site', 'inurl', 'intext', 'intitle', 'filetype']:
-                            suggestions[operator] = value
+                    operator, value = line.split(':', 1)
+                    operator = operator.strip()
+                    if operator in _SUGGESTABLE_OPERATORS:
+                        suggestions[operator] = value.strip().strip('"')
 
             logger.info(f"Suggested {len(suggestions)} operators")
             return suggestions
@@ -175,37 +212,7 @@ Now for: "{query}"
         """
         logger.info("Expanding search context")
 
-        if entity_type == "person":
-            context_prompt = """This person should be investigated. What additional information would be helpful?
-- Professional information (title, company, industry)
-- Social media (LinkedIn, Twitter, GitHub)
-- Publications or contributions
-- Geographic information (city, country)
-"""
-        elif entity_type == "company":
-            context_prompt = """This company should be investigated. What information is relevant?
-- Official website
-- Social media
-- Press releases
-- Employee profiles
-- Registry data
-"""
-        elif entity_type == "email":
-            context_prompt = """This email address should be investigated. What is interesting?
-- Associated social media profiles
-- Associated domains/websites
-- Publications with this email
-- Professional profiles
-"""
-        elif entity_type == "phone":
-            context_prompt = """This phone number should be investigated. Which sources are useful?
-- Phone directories
-- Business listings
-- Social media profiles
-- Online reviews/ratings
-"""
-        else:
-            context_prompt = "What should be investigated about this topic?"
+        context_prompt = _CONTEXT_PROMPTS.get(entity_type, _DEFAULT_CONTEXT_PROMPT)
 
         prompt = f"""Query: "{query}"
 
@@ -244,18 +251,15 @@ Respond with ONE expanded search query (max 15 words):"""
             'email'
         """
         # Simple pattern matching first
-        import re
+        stripped = query.strip()
 
-        # Email pattern
-        if re.match(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', query.strip()):
+        if EMAIL_SYNTAX_RE.match(stripped):
             return 'email'
 
-        # Phone pattern
-        if re.match(r'^\+?\d[\d\s\-\(\)]{7,}$', query.strip()):
+        if _PHONE_QUERY_RE.match(stripped):
             return 'phone'
 
-        # Domain pattern
-        if re.match(r'^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', query.strip()) and ' ' not in query:
+        if _DOMAIN_QUERY_RE.match(stripped) and ' ' not in query:
             return 'domain'
 
         # Use LLM for more complex detection
@@ -279,14 +283,11 @@ Respond ONLY with the type (one word):"""
                 system_prompt="You classify OSINT search queries. Respond only with the type."
             ).strip().lower()
 
-            # Validate
-            valid_types = ['person', 'company', 'email', 'phone', 'domain', 'topic']
-            if entity_type in valid_types:
+            if entity_type in _ENTITY_TYPES:
                 logger.info(f"Identified entity type: {entity_type}")
                 return entity_type
-            else:
-                logger.warning(f"Invalid entity type: {entity_type}, defaulting to 'topic'")
-                return 'topic'
+            logger.warning(f"Invalid entity type: {entity_type}, defaulting to 'topic'")
+            return 'topic'
 
         except Exception as e:
             logger.error(f"Failed to identify entity type: {e}")
@@ -348,7 +349,7 @@ Now for the investigation:
                 if line and '.' in line and ' ' not in line:
                     sources.append(line)
 
-            sources = sources[:5]  # Limit to 5
+            sources = sources[:_MAX_SUGGESTED_SOURCES]
             logger.info(f"Suggested {len(sources)} sources")
 
             return sources

@@ -61,6 +61,17 @@ BLOCKED_IPV6_NETWORKS = (
     (ipaddress.IPv6Network("fec0::/10"), "Blocked site-local IPv6"),
 )
 
+# General address categories checked after the special networks above, in this
+# order. Each entry is (ipaddress attribute, label used in the block reason).
+_BLOCKED_IP_CATEGORIES = (
+    ("is_loopback", "loopback"),
+    ("is_link_local", "link-local"),
+    ("is_unspecified", "unspecified"),
+    ("is_private", "private"),
+    ("is_multicast", "multicast"),
+    ("is_reserved", "reserved"),
+)
+
 
 def is_safe_url(url: str, allowed_domains: list[str] | None = None) -> bool:
     """
@@ -274,31 +285,17 @@ def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
         return f"Invalid IP address: {ip_str}"
 
     # Check specific ranges BEFORE general categories
-    # Block special IPv4 ranges (specific checks first)
-    if isinstance(ip, ipaddress.IPv4Address):
-        for network, reason in BLOCKED_IPV4_NETWORKS:
-            if ip in network:
-                return f"{reason}: {ip_str}"
-
-    # Block special IPv6 ranges (specific checks first)
-    if isinstance(ip, ipaddress.IPv6Address):
-        for network, reason in BLOCKED_IPV6_NETWORKS:
-            if ip in network:
-                return f"{reason}: {ip_str}"
+    special_networks = (
+        BLOCKED_IPV4_NETWORKS if isinstance(ip, ipaddress.IPv4Address) else BLOCKED_IPV6_NETWORKS
+    )
+    for network, reason in special_networks:
+        if ip in network:
+            return f"{reason}: {ip_str}"
 
     # Block dangerous IP ranges (general categories)
-    if ip.is_loopback:
-        return f"Blocked loopback IP: {ip_str} (resolves from {hostname})"
-    if ip.is_link_local:
-        return f"Blocked link-local IP: {ip_str} (resolves from {hostname})"
-    if ip.is_unspecified:
-        return f"Blocked unspecified IP: {ip_str} (resolves from {hostname})"
-    if ip.is_private:
-        return f"Blocked private IP: {ip_str} (resolves from {hostname})"
-    if ip.is_multicast:
-        return f"Blocked multicast IP: {ip_str} (resolves from {hostname})"
-    if ip.is_reserved:
-        return f"Blocked reserved IP: {ip_str} (resolves from {hostname})"
+    for attribute, label in _BLOCKED_IP_CATEGORIES:
+        if getattr(ip, attribute):
+            return f"Blocked {label} IP: {ip_str} (resolves from {hostname})"
     # Catch-all: anything IANA does not list as globally reachable (special-
     # purpose ranges the explicit checks above may miss) is not a valid
     # crawl target.

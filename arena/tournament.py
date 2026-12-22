@@ -11,16 +11,14 @@ standings with ``incomplete=True``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from arena.budget import BudgetExhausted, BudgetTracker
-from arena.schema import RunManifest, RunResult
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+from arena.schema import RunManifest, RunResult, _Strict
+from arena.statistics import mean
 
 
 class ProfileStanding(_Strict):
@@ -59,7 +57,6 @@ def _soft_signal(r: RunResult) -> float:
 def _standing(profile_id: str, manifest: RunManifest, results: list[RunResult]) -> ProfileStanding:
     n = len(results)
     passed = sum(1 for r in results if r.score.passed)
-    composite = (sum(_soft_signal(r) for r in results) / n) if n else 0.0
 
     # per-category hard-gate pass rate (category derived from scenario id prefix)
     cat_counts: dict[str, list[int]] = {}
@@ -75,7 +72,7 @@ def _standing(profile_id: str, manifest: RunManifest, results: list[RunResult]) 
         scenario_count=n,
         hard_gate_passed=passed,
         hard_gate_pass_rate=(passed / n) if n else 0.0,
-        composite_score=composite,
+        composite_score=mean(_soft_signal(r) for r in results) or 0.0,
         per_category=per_category,
     )
 
@@ -137,6 +134,4 @@ def to_markdown(report: TournamentReport) -> str:
 
 
 def to_json(report: TournamentReport, *, indent: int = 2) -> str:
-    import json
-
     return json.dumps(report.model_dump(), indent=indent)

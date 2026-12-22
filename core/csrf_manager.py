@@ -13,15 +13,17 @@ Security Features:
 
 Example Usage:
     csrf_manager = CSRFManager(redis_url="redis://localhost:6379/0")
-    
+
     # Generate token for client
     token = csrf_manager.generate_token(user_id="user_123")
-    
+
     # Validate token from client
     is_valid = csrf_manager.validate_token(user_id="user_123", token=token)
 """
 import secrets
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,9 +35,18 @@ from utils.singleton import lazy_singleton
 logger = Logger.get(__name__)
 
 
+@contextmanager
+def _token_store_errors() -> Iterator[None]:
+    """Report any failure of the Redis token store as SecurityStoreUnavailable."""
+    try:
+        yield
+    except Exception as error:
+        raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
+
+
 class CSRFManager:
     """CSRF token management with Redis storage."""
-    
+
     def __init__(
         self,
         redis_url: str | None = None,
@@ -44,7 +55,7 @@ class CSRFManager:
         fallback_to_memory: bool = True
     ):
         """Initialize CSRF manager.
-        
+
         Args:
             redis_url: Redis connection URL (e.g., redis://localhost:6379/0)
             token_expiry: Token lifetime in seconds (default: 3600 = 1 hour)
@@ -54,7 +65,7 @@ class CSRFManager:
         self.token_expiry = token_expiry
         self._memory_lock = Lock()
         self.memory_tokens: dict[str, tuple[str, float]] = {}  # {user_id: (token, expiry)}
-        
+
         # Initialize Redis connection (None -> in-memory fallback)
         self.redis_client = connect_redis(
             "CSRF Manager", redis_url, max_connections, allow_fallback=fallback_to_memory
@@ -65,10 +76,8 @@ class CSRFManager:
         """Generate a 256-bit CSRF token and store it for the given API key."""
         token = secrets.token_urlsafe(32)
         if self.redis_client is not None:
-            try:
+            with _token_store_errors():
                 self.redis_client.setex(f"csrf:{user_id}", self.token_expiry, token)
-            except Exception as error:
-                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
         else:
             with self._memory_lock:
                 self.memory_tokens[user_id] = (token, time.monotonic() + self.token_expiry)
@@ -80,10 +89,8 @@ class CSRFManager:
             return False
 
         if self.redis_client is not None:
-            try:
+            with _token_store_errors():
                 stored_token = self.redis_client.get(f"csrf:{user_id}")
-            except Exception as error:
-                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
             return stored_token is not None and secrets.compare_digest(token, stored_token)
 
         with self._memory_lock:
@@ -99,10 +106,8 @@ class CSRFManager:
     def revoke_token(self, user_id: str) -> bool:
         """Revoke the current token and report whether it existed."""
         if self.redis_client is not None:
-            try:
+            with _token_store_errors():
                 return self.redis_client.delete(f"csrf:{user_id}") > 0
-            except Exception as error:
-                raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
 
         with self._memory_lock:
             return self.memory_tokens.pop(user_id, None) is not None
@@ -118,7 +123,7 @@ class CSRFManager:
 
     def get_stats(self) -> dict[str, Any]:
         """Get CSRF manager statistics.
-        
+
         Returns:
             Dictionary with token counts and configuration
         """
@@ -127,7 +132,7 @@ class CSRFManager:
             "token_expiry_seconds": self.token_expiry,
             "memory_token_count": len(self.memory_tokens),
         }
-        
+
         if self.redis_client and self.using_redis:
             try:
                 # Count CSRF keys in Redis
@@ -135,14 +140,14 @@ class CSRFManager:
             except Exception as e:
                 logger.error("CSRF Manager: Failed to get Redis stats (%s)", type(e).__name__)
                 stats["redis_error"] = "Failed to query Redis token statistics"
-        
+
         return stats
 
 
 @lazy_singleton
 def get_csrf_manager() -> CSRFManager:
     """Get the global CSRF manager instance.
-    
+
     Initializes on first call with default configuration.
     """
     return CSRFManager()

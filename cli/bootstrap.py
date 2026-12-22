@@ -3,40 +3,97 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 from rich.panel import Panel
 from rich.prompt import Prompt
 
 from cli.errors import CrawllamaException
-from cli.ui import console
+from cli.providers import (
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL,
+    PROVIDER_NAMES,
+    PROVIDERS,
+    SUGGESTED_OLLAMA_MODELS,
+    api_key_env_var,
+    configured_provider,
+    needs_api_key,
+    ollama_base_url,
+    print_provider_overview,
+)
+from cli.ui import confirm, console
 from utils.logger import Logger
 from utils.private_files import private_file_writer
 
 logger = logging.getLogger(__name__)
 
+# llm.max_tokens defaults; a value on the wrong side marks a provider switch
+DEFAULT_OLLAMA_TOKENS = 16000
+DEFAULT_CLOUD_TOKENS = 2048
+
+# Token/context limits applied when the provider type (local vs cloud) changes
+_OLLAMA_LIMITS = {
+    "max_tokens": DEFAULT_OLLAMA_TOKENS,
+    "max_context_length": 16000,
+    "context_limits": {
+        "small": 4000,
+        "medium": 6000,
+        "large": 8000,
+        "xlarge": 12000,
+        "max_storage": 8000,
+    },
+}
+_CLOUD_LIMITS = {
+    "max_tokens": DEFAULT_CLOUD_TOKENS,
+    "max_context_length": 6000,
+    "context_limits": {
+        "small": 1500,
+        "medium": 2500,
+        "large": 3500,
+        "xlarge": 5000,
+        "max_storage": 3000,
+    },
+}
+
+_CHECK_OK = {"status": True, "error_msg": ""}
+
+# Timeouts (seconds) for requests to the local Ollama server
+_OLLAMA_LIST_TIMEOUT = 3
+_OLLAMA_STATUS_TIMEOUT = 5
+_OLLAMA_UNLOAD_TIMEOUT = 30
+# Attempts of the startup connection check and the pause between them
+_OLLAMA_CHECK_ATTEMPTS = 2
+_OLLAMA_CHECK_RETRY_DELAY = 1
+
+# Longest error excerpt shown in the model hints
+_ERROR_PREVIEW_CHARS = 120
+_PANEL_RULE = "=" * 70
+
+
+def _check_passed() -> dict:
+    """Result of a passed startup check."""
+    return dict(_CHECK_OK)
+
+
+def _check_failed(message: str) -> dict:
+    """Result of a failed startup check."""
+    return {"status": False, "error_msg": message}
+
 
 def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
     """Fetch locally downloaded Ollama models from Ollama API."""
-    llm_config = config.get("llm", {})
-    base_url = llm_config.get("base_url", "http://127.0.0.1:11434").rstrip("/")
+    base_url = ollama_base_url(config.get("llm", {}))
 
     try:
         import requests
-        response = requests.get(f"{base_url}/api/tags", timeout=3)
+        response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_LIST_TIMEOUT)
         response.raise_for_status()
         payload = response.json() if response.content else {}
-        models = payload.get("models", [])
-
-        names = []
-        for model in models:
-            name = str(model.get("name", "")).strip()
-            if name:
-                names.append(name)
+        names = (str(model.get("name", "")).strip() for model in payload.get("models", []))
 
         # Deduplicate while preserving order
-        deduped = list(dict.fromkeys(names))
-        return deduped, ""
+        return list(dict.fromkeys(name for name in names if name)), ""
     except Exception as e:
         return [], str(e)
 
@@ -56,20 +113,20 @@ def stop_ollama_model(config: dict) -> None:
     import requests
 
     llm_config = config.get("llm", {})
-    if llm_config.get("provider", "ollama") != "ollama":
+    if configured_provider(config) != "ollama":
         console.print(
             f"[yellow]--stop only applies to Ollama; the provider is "
             f"'{llm_config.get('provider')}'. Nothing to unload.[/yellow]"
         )
         return
 
-    base_url = llm_config.get("base_url", "http://127.0.0.1:11434").rstrip("/")
+    base_url = ollama_base_url(llm_config)
     model = str(llm_config.get("model", "")).strip()
     if not model:
         raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
 
     try:
-        response = requests.get(f"{base_url}/api/ps", timeout=5)
+        response = requests.get(f"{base_url}/api/ps", timeout=_OLLAMA_STATUS_TIMEOUT)
         response.raise_for_status()
         running = response.json().get("models", []) if response.content else []
     except Exception as e:
@@ -92,7 +149,7 @@ def stop_ollama_model(config: dict) -> None:
         requests.post(
             f"{base_url}/api/generate",
             json={"model": model, "keep_alive": 0},
-            timeout=30,
+            timeout=_OLLAMA_UNLOAD_TIMEOUT,
         ).raise_for_status()
     except Exception as e:
         raise CrawllamaException(
@@ -127,38 +184,22 @@ def adjust_config_for_provider(config: dict) -> dict:
     Returns:
         Modified config with adjusted limits
     """
-    provider = config.get("llm", {}).get("provider", "ollama")
+    provider = configured_provider(config)
     current_max_tokens = config.get("llm", {}).get("max_tokens")
 
-    # Default values for each provider
-    DEFAULT_OLLAMA_TOKENS = 16000
-    DEFAULT_CLOUD_TOKENS = 2048
-
-    # Determine if we need to adjust based on provider
     if provider == "ollama":
         # For Ollama, if max_tokens is too low (cloud default), adjust it
-        if current_max_tokens is None or current_max_tokens <= DEFAULT_CLOUD_TOKENS:
-            config.setdefault("llm", {})["max_tokens"] = DEFAULT_OLLAMA_TOKENS
-            config.setdefault("security", {})["max_context_length"] = 16000
-            config["context_limits"] = {
-                "small": 4000,
-                "medium": 6000,
-                "large": 8000,
-                "xlarge": 12000,
-                "max_storage": 8000
-            }
+        limits = _OLLAMA_LIMITS
+        needs_adjustment = current_max_tokens is None or current_max_tokens <= DEFAULT_CLOUD_TOKENS
     else:
         # For cloud providers, if max_tokens is too high (ollama default), adjust it
-        if current_max_tokens is None or current_max_tokens >= DEFAULT_OLLAMA_TOKENS:
-            config.setdefault("llm", {})["max_tokens"] = DEFAULT_CLOUD_TOKENS
-            config.setdefault("security", {})["max_context_length"] = 6000
-            config["context_limits"] = {
-                "small": 1500,
-                "medium": 2500,
-                "large": 3500,
-                "xlarge": 5000,
-                "max_storage": 3000
-            }
+        limits = _CLOUD_LIMITS
+        needs_adjustment = current_max_tokens is None or current_max_tokens >= DEFAULT_OLLAMA_TOKENS
+
+    if needs_adjustment:
+        config.setdefault("llm", {})["max_tokens"] = limits["max_tokens"]
+        config.setdefault("security", {})["max_context_length"] = limits["max_context_length"]
+        config["context_limits"] = dict(limits["context_limits"])
 
     return config
 
@@ -192,43 +233,41 @@ OLLAMA_SETUP_DOCS = "docs/getting-started/INSTALLATION.md#8-ollama-on-another-ho
 
 def _check_ollama_connection(llm_config: dict) -> dict:
     """Check Ollama connection with a quick check (2 attempts, 5 second timeout)."""
-    import time
-
     import requests
-    base_url = llm_config.get("base_url", "http://127.0.0.1:11434").rstrip("/")
+    base_url = ollama_base_url(llm_config)
 
     last_error = None
     # Try twice with a short delay between attempts
-    for attempt in range(2):
+    for attempt in range(_OLLAMA_CHECK_ATTEMPTS):
         try:
-            response = requests.get(f"{base_url}/api/tags", timeout=5)
+            response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_STATUS_TIMEOUT)
             response.raise_for_status()
             console.print("[green][OK] Ollama connection successful[/green]")
-            return {"status": True, "error_msg": ""}
+            return _check_passed()
         except Exception as e:
             last_error = e
-            if attempt == 0:
-                # Wait a bit before second attempt
-                time.sleep(1)
+            if attempt < _OLLAMA_CHECK_ATTEMPTS - 1:
+                # Wait a bit before the next attempt
+                time.sleep(_OLLAMA_CHECK_RETRY_DELAY)
 
     msg = "Ollama is not running or not accessible"
     console.print(f"[yellow][!] {msg}[/yellow]")
     console.print(f"[dim]Attempted URL: {base_url}/api/tags[/dim]")
     if last_error:
         console.print(f"[dim]Error: {type(last_error).__name__}: {str(last_error)[:100]}[/dim]")
-    return {"status": False, "error_msg": msg}
+    return _check_failed(msg)
 
 
 def _check_cloud_api_key(provider: str) -> dict:
     """For cloud providers, just check if the API key is set."""
-    key_name = f"{provider.upper()}_API_KEY"
+    key_name = api_key_env_var(provider)
     if os.getenv(key_name):
         console.print(f"[green][OK] {provider.title()} API key configured[/green]")
-        return {"status": True, "error_msg": ""}
+        return _check_passed()
 
     msg = f"{provider.title()} API key not found. Please set {key_name} in .env file"
     console.print(f"[yellow][!] {msg}[/yellow]")
-    return {"status": False, "error_msg": msg}
+    return _check_failed(msg)
 
 
 def _check_directories(config: dict) -> dict:
@@ -248,10 +287,10 @@ def _check_directories(config: dict) -> dict:
 
     if dir_errors:
         console.print(f"[red][X] Directory initialization failed: {dir_errors}[/red]")
-        return {"status": False, "error_msg": "; ".join(dir_errors)}
+        return _check_failed("; ".join(dir_errors))
 
     console.print("[green][OK] Directories initialized[/green]")
-    return {"status": True, "error_msg": ""}
+    return _check_passed()
 
 
 def _check_proxies() -> dict:
@@ -263,23 +302,23 @@ def _check_proxies() -> dict:
         # Tor mode already verified the circuit on startup; the regular proxy
         # validation would only report its own SOCKS settings back.
         console.print(f"[green][OK] Tor mode active ({get_tor_config().proxy_url})[/green]")
-        return {"status": True, "error_msg": ""}
+        return _check_passed()
 
     proxy_validator = ProxyValidator.load_from_env()
 
     if not proxy_validator.is_configured():
         console.print("[dim]No proxy configured (direct connection)[/dim]")
-        return {"status": True, "error_msg": ""}
+        return _check_passed()
 
     console.print("[cyan]Validating proxy configuration...[/cyan]")
     proxy_results = proxy_validator.validate_proxies()
     if all(proxy_results.values()):
         console.print("[green][OK] Proxy configuration valid[/green]")
-        return {"status": True, "error_msg": ""}
+        return _check_passed()
 
     msg = "Some proxies failed validation (will proceed without proxy)"
     console.print(f"[yellow]⚠ {msg}[/yellow]")
-    return {"status": False, "error_msg": msg}
+    return _check_failed(msg)
 
 
 def _initialize_tor_mode_or_exit(config: dict) -> None:
@@ -312,7 +351,7 @@ def startup_check(config: dict) -> dict:
 
     # Check LLM connection based on provider
     llm_config = config.get("llm", {})
-    provider = llm_config.get("provider", "ollama")
+    provider = configured_provider(config)
     if provider == "ollama":
         results["ollama"] = _check_ollama_connection(llm_config)
     else:
@@ -323,9 +362,6 @@ def startup_check(config: dict) -> dict:
     return results
 
 
-# ---------------------------------------------------------------------------
-# Context status display
-# ---------------------------------------------------------------------------
 def _require_config_file(config_path: str) -> None:
     """Exit with a setup hint if the configuration file does not exist."""
     if Path(config_path).is_file():
@@ -376,19 +412,13 @@ def _configure_logging(config: dict, debug: bool) -> None:
 
 def _suggest_default_model(provider: str, config: dict) -> str:
     """Print model suggestions for the provider and return a sensible default."""
-    if provider == "openai":
-        console.print("[dim]OpenAI Models: gpt-4o-mini (fast, cheap), gpt-4o, gpt-4.1, gpt-4.1-mini[/dim]")
-        return "gpt-4o-mini"
-    if provider == "anthropic":
-        console.print("[dim]Anthropic Models: claude-opus-4-8 (most capable), claude-sonnet-4-6 (balanced), claude-haiku-4-5 (fast, cheap)[/dim]")
-        return "claude-opus-4-8"
-    if provider == "groq":
-        console.print("[dim]Groq Models: llama-3.3-70b-versatile, llama-3.1-8b-instant, openai/gpt-oss-20b[/dim]")
-        return "llama-3.3-70b-versatile"
+    known = PROVIDERS.get(provider)
+    if known is not None and known.model_hint:
+        console.print(f"[dim]{known.model_hint}[/dim]")
+        return known.default_model
 
     # ollama
     local_models, fetch_error = fetch_local_ollama_models(config)
-    suggested_models = ["qwen3:8b", "qwen3:4b", "deepseek-r1:8b", "llama3.1:8b"]
 
     if local_models:
         console.print(f"[dim]Ollama Models (local): {', '.join(local_models)}[/dim]")
@@ -396,10 +426,10 @@ def _suggest_default_model(provider: str, config: dict) -> str:
     else:
         console.print("[dim]Ollama Models (local): none detected[/dim]")
         if fetch_error:
-            console.print(f"[dim]Could not fetch local models: {fetch_error[:120]}[/dim]")
-        default_model = "qwen3:8b"
+            console.print(f"[dim]Could not fetch local models: {fetch_error[:_ERROR_PREVIEW_CHARS]}[/dim]")
+        default_model = DEFAULT_OLLAMA_MODEL
 
-    console.print(f"[dim]Ollama Models (suggested): {', '.join(suggested_models)}[/dim]")
+    console.print(f"[dim]Ollama Models (suggested): {', '.join(SUGGESTED_OLLAMA_MODELS)}[/dim]")
     return default_model
 
 
@@ -409,14 +439,12 @@ def _configure_provider_interactively(config: dict) -> None:
 
     # LLM Provider Selection
     console.print("[dim]Available Providers:[/dim]")
-    console.print("  [dim]• ollama - Local models (free, requires Ollama running)[/dim]")
-    console.print("  [dim]• openai - GPT models (API key required)[/dim]")
-    console.print("  [dim]• anthropic - Claude models (API key required)[/dim]")
-    console.print("  [dim]• groq - Open models with fast inference (free tier available)[/dim]\n")
+    print_provider_overview()
+    console.print()
 
     new_provider = Prompt.ask(
         "[cyan]Select LLM Provider[/cyan]",
-        choices=["ollama", "openai", "anthropic", "groq"],
+        choices=PROVIDER_NAMES,
         default="openai"
     )
 
@@ -434,28 +462,20 @@ def _configure_provider_interactively(config: dict) -> None:
     console.print(f"[green][OK] Model changed to: {new_model}[/green]\n")
 
     # Show API key instructions for cloud providers
-    if new_provider in ["openai", "anthropic", "groq"]:
-        key_name = f"{new_provider.upper()}_API_KEY"
+    if needs_api_key(new_provider):
         console.print("[yellow]⚠️ Important: Set your API key in .env file:[/yellow]")
-        console.print(f"[cyan]{key_name}=your_api_key_here[/cyan]\n")
+        console.print(f"[cyan]{api_key_env_var(new_provider)}=your_api_key_here[/cyan]\n")
 
     # Auto-adjust token limits
     config = adjust_config_for_provider(config)
 
     # Save configuration
-    save_choice = Prompt.ask(
-        "[cyan]Save settings and restart?[/cyan]",
-        choices=["y", "n"],
-        default="y"
-    )
-
-    if save_choice.lower() == "y":
+    if confirm("[cyan]Save settings and restart?[/cyan]"):
         save_config(config)
         console.print("[green][OK] Settings saved! Please restart the application.[/green]")
-        sys.exit(0)
     else:
         console.print("[yellow]Settings not saved. Application will exit.[/yellow]")
-        sys.exit(0)
+    sys.exit(0)
 
 
 def _save_ollama_url(base_url: str, config_path: str) -> None:
@@ -478,7 +498,7 @@ def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
 
     Returns True when the new URL answers, so startup can continue with Ollama.
     """
-    current = config.get("llm", {}).get("base_url", "http://127.0.0.1:11434")
+    current = config.get("llm", {}).get("base_url", DEFAULT_OLLAMA_BASE_URL)
     console.print(
         "[dim]Examples: http://127.0.0.1:11434 · http://192.168.1.50:11434 · "
         "http://host.docker.internal:11434[/dim]"
@@ -491,10 +511,7 @@ def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
 
         if _check_ollama_connection({"base_url": new_url})["status"]:
             config.setdefault("llm", {})["base_url"] = new_url
-            save_choice = Prompt.ask(
-                "[cyan]Save this URL to config.json?[/cyan]", choices=["y", "n"], default="y"
-            )
-            if save_choice.lower() == "y":
+            if confirm("[cyan]Save this URL to config.json?[/cyan]"):
                 _save_ollama_url(new_url, config_path)
             else:
                 console.print("[dim]Using this URL for this session only.[/dim]")
@@ -504,8 +521,7 @@ def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
             "[dim]Is Ollama running there and reachable from this machine? A remote server "
             "must listen on more than localhost (OLLAMA_HOST=0.0.0.0:11434).[/dim]"
         )
-        retry = Prompt.ask("[cyan]Try another URL?[/cyan]", choices=["y", "n"], default="y")
-        if retry.lower() != "y":
+        if not confirm("[cyan]Try another URL?[/cyan]"):
             return False
         current = new_url
 
@@ -521,10 +537,10 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
     logging.getLogger("tenacity").setLevel(logging.ERROR)
     app_logger.setLevel(logging.ERROR)
 
-    console.print("\n" + "="*70)
+    console.print("\n" + _PANEL_RULE)
     console.print(Panel.fit(
         "[bold yellow]⚠️  LLM Provider Not Available[/bold yellow]\n\n"
-        f"[yellow]Ollama is not reachable at[/yellow] [bold]{config.get('llm', {}).get('base_url', 'http://127.0.0.1:11434')}[/bold]\n\n"
+        f"[yellow]Ollama is not reachable at[/yellow] [bold]{config.get('llm', {}).get('base_url', DEFAULT_OLLAMA_BASE_URL)}[/bold]\n\n"
         "[bold cyan]Options:[/bold cyan]\n"
         "  [cyan]url[/cyan]    Ollama runs on another host, port, in Docker or WSL: enter its URL now\n"
         "  [cyan]cloud[/cyan]  Switch to a cloud provider (OpenAI, Anthropic, Groq; API key required)\n"
@@ -534,7 +550,7 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
         title="Warning",
         border_style="yellow"
     ))
-    console.print("="*70 + "\n")
+    console.print(_PANEL_RULE + "\n")
 
     choice = Prompt.ask(
         "[cyan]What do you want to do?[/cyan]",
@@ -566,12 +582,7 @@ def _prompt_for_installed_model(config: dict, config_path: str, local_models: li
     config["llm"]["model"] = new_model
     console.print(f"[green][OK] Model changed to: {new_model}[/green]")
 
-    save_choice = Prompt.ask(
-        "[cyan]Save this choice to config.json?[/cyan]",
-        choices=["y", "n"],
-        default="y",
-    )
-    if save_choice.lower() == "y":
+    if confirm("[cyan]Save this choice to config.json?[/cyan]"):
         save_config(config, config_path)
         console.print("[green][OK] Saved to config.json[/green]\n")
     else:
@@ -591,7 +602,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
     local_models, fetch_error = fetch_local_ollama_models(config)
 
     if local_models and selected_model not in local_models:
-        console.print("\n" + "=" * 70)
+        console.print("\n" + _PANEL_RULE)
         console.print(Panel.fit(
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"
             f"[yellow]Configured model:[/yellow] [bold]{selected_model or '(none)'}[/bold]\n"
@@ -601,7 +612,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
             title="Model Selection",
             border_style="yellow",
         ))
-        console.print("=" * 70)
+        console.print(_PANEL_RULE)
 
         if sys.stdin.isatty():
             _prompt_for_installed_model(config, config_path, local_models)
@@ -617,11 +628,19 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
         console.print(Panel.fit(
             "[bold yellow]⚠️  No Ollama models installed[/bold yellow]\n\n"
             "[yellow]Pull one before querying, e.g.:[/yellow]\n"
-            f"  [cyan]ollama pull {selected_model or 'qwen3:8b'}[/cyan]"
-            + (f"\n\n[dim]Note: {fetch_error[:120]}[/dim]" if fetch_error else ""),
+            f"  [cyan]ollama pull {selected_model or DEFAULT_OLLAMA_MODEL}[/cyan]"
+            + (f"\n\n[dim]Note: {fetch_error[:_ERROR_PREVIEW_CHARS]}[/dim]" if fetch_error else ""),
             title="Model Selection",
             border_style="yellow",
         ))
+
+
+def clear_configured_cache(config: dict) -> None:
+    """Clear the cache named in the config and report the result (``--clear-cache``)."""
+    from core.cache import CacheManager
+
+    count = CacheManager.from_config(config).clear()
+    console.print(f"[green]Cache cleared: {count} files deleted[/green]")
 
 
 def _clean_cache_on_startup(config: dict) -> None:

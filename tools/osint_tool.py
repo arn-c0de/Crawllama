@@ -8,11 +8,13 @@ Provides unified interface to OSINT features:
 - AI-powered query enhancement
 """
 
+import ipaddress
 import logging
 from collections.abc import Callable
 
 from core.llm_client import OllamaClient
 from core.memory_store import MemoryStore, get_memory_store
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
 from core.osint import (
     DomainIntelligence,
     EmailIntelligence,
@@ -31,6 +33,9 @@ from tools.osint_memory_ops import _handle_forget, _handle_recall, _handle_remem
 from utils.privacy import redact_email, redact_ip_address, redact_phone_number
 
 logger = logging.getLogger("crawllama")
+
+# Markers of a social/username query; also stripped from the searched handle
+_SOCIAL_INDICATORS = ('username:', 'user:', 'profile:', 'social:', '@')
 
 
 def _reusable(value: str | None, analysis: dict | None) -> dict[str, dict]:
@@ -531,22 +536,19 @@ class OSINTTool:
         """
         if not query_terms:
             return False
-            
-        # Check for social media indicators
-        social_indicators = ['username:', 'user:', 'profile:', 'social:', '@']
-        for indicator in social_indicators:
-            if indicator in query_terms.lower():
-                return True
-                
+
+        lowered = query_terms.lower()
+        if any(indicator in lowered for indicator in _SOCIAL_INDICATORS):
+            return True
+
         # A single handle-like token ("john_doe", "jdoe92"). Plain words such as
         # "python" or "weather" are ordinary searches, not a 12-platform scan.
         terms = query_terms.strip()
-        if (' ' not in terms and 3 <= len(terms) <= 30
-                and terms.replace('_', '').replace('-', '').replace('.', '').isalnum()
-                and any(c.isdigit() or c in '_.-' for c in terms)):
-            return True
-
-        return False
+        return (
+            ' ' not in terms and 3 <= len(terms) <= 30
+            and terms.replace('_', '').replace('-', '').replace('.', '').isalnum()
+            and any(c.isdigit() or c in '_.-' for c in terms)
+        )
 
     def _is_ip_query(self, query_text: str) -> bool:
         """
@@ -560,17 +562,12 @@ class OSINTTool:
         """
         if not query_text:
             return False
-            
-        # Check if it looks like an IP address
-        import ipaddress
+
         try:
-            # Try to parse as IP address
             ipaddress.ip_address(query_text.strip())
-            return True
         except ValueError:
-            pass  # Not a valid IP address, return False below
-            
-        return False
+            return False
+        return True
 
     async def _execute_ip_search(self, parsed_query) -> dict:
         """
@@ -584,13 +581,11 @@ class OSINTTool:
         """
         # Get IP from either ip field or text field (auto-detection)
         ip = parsed_query.ip or parsed_query.text.strip()
-        
+
         logger.info(f"Executing IP intelligence search for: {redact_ip_address(ip)}")
-        
+
         try:
-            # Use the IP intelligence module
-            result = await self.ip_intel.lookup_ip(ip)
-            return result
+            return await self.ip_intel.lookup_ip(ip)
         except Exception as e:
             logger.error(f"IP intelligence search failed: {e}")
             return {
@@ -616,10 +611,13 @@ class OSINTTool:
         )
 
         # Clean up query terms (remove social indicators)
-        username = query_terms.replace('username:', '').replace('user:', '').replace('profile:', '').replace('social:', '').replace('@', '').strip()
-        
+        username = query_terms
+        for indicator in _SOCIAL_INDICATORS:
+            username = username.replace(indicator, '')
+        username = username.strip()
+
         logger.info(f"Executing social intelligence search for: {username}")
-        
+
         try:
             # Search for username across social platforms
             results = await self.social_intel.analyze_username(username)
@@ -690,8 +688,8 @@ def osint_search(query: str, config: dict | None = None) -> str:
 
     llm_config = config.get('llm', {}) if config else {}
     llm = OllamaClient(
-        base_url=llm_config.get('base_url', 'http://127.0.0.1:11434'),
-        model=llm_config.get('model', 'qwen3:8b'),
+        base_url=llm_config.get('base_url', DEFAULT_OLLAMA_BASE_URL),
+        model=llm_config.get('model', DEFAULT_OLLAMA_MODEL),
         **{key: llm_config[key] for key in ('keep_alive', 'unload_on_exit') if key in llm_config},
     )
     osint = OSINTTool(llm, config)

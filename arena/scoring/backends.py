@@ -9,11 +9,18 @@ or the Anthropic API (optional ``anthropic`` package).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
+import subprocess  # nosec B404 - fixed argv, no shell
+import tempfile
 import threading
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
+
+from arena.scoring.judge import _extract_json
 
 DEFAULT_JUDGE_URL = "http://127.0.0.1:8081/v1"
 
@@ -77,8 +84,6 @@ class JudgeStats:
     """Thread-safe call/cost counters a backend fills in (shown in the report)."""
 
     def __init__(self) -> None:
-        import threading
-
         self._lock = threading.Lock()
         self.calls = 0
         self.cached = 0
@@ -119,10 +124,6 @@ def claude_cli_completion(
     No tools, no MCP servers, no session file; runs in an empty temp dir so no
     project CLAUDE.md is picked up. The prompt goes over stdin.
     """
-    import shutil
-    import subprocess  # nosec B404 - fixed argv, no shell
-    import tempfile
-
     exe = shutil.which(binary)
     if exe is None:
         raise JudgeBackendError(f"'{binary}' not found on PATH (install Claude Code or use --judge anthropic)")
@@ -137,8 +138,6 @@ def claude_cli_completion(
     ]
     if effort:
         argv += ["--effort", effort]
-
-    import os
 
     # CrawlLama loads .env into the process; an ANTHROPIC_API_KEY meant for the
     # app's own cloud provider would override the Claude Code login here.
@@ -229,11 +228,6 @@ def cached_completion(
     retried by the judge instead of being replayed forever. Baseline answers do
     not change, so their pointwise grades are paid for once.
     """
-    import hashlib
-    from pathlib import Path
-
-    from arena.scoring.judge import _extract_json
-
     root = Path(cache_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
 

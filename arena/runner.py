@@ -32,6 +32,7 @@ from arena.schema import (
     Scenario,
 )
 from arena.scoring import score_scenario
+from arena.statistics import mean
 from arena.store import ArenaStore
 
 
@@ -170,7 +171,7 @@ def _enrich_from_events(metrics: MetricBundle, events: list[Event]) -> None:
         if metrics.token_source is None:
             metrics.token_source = usage.token_source
     if not metrics.tool_calls:
-        metrics.tool_calls = sum(1 for e in events if e.name == "tool.started")
+        metrics.tool_calls = len(tool_trace(events))
 
 
 def _to_metrics(result: DriverResult, latency_ms: float) -> MetricBundle:
@@ -195,7 +196,7 @@ def _to_metrics(result: DriverResult, latency_ms: float) -> MetricBundle:
 def _summarise(manifest: RunManifest, profile: Profile, results: list[RunResult]) -> RunSummary:
     passed = sum(1 for r in results if r.score.passed)
     failed = len(results) - passed
-    mean_latency = (sum(r.metrics.latency_ms for r in results) / len(results)) if results else 0.0
+    mean_latency = mean(r.metrics.latency_ms for r in results) or 0.0
     return RunSummary(
         run_id=manifest.run_id,
         created_at=manifest.created_at,
@@ -214,10 +215,7 @@ def _summarise(manifest: RunManifest, profile: Profile, results: list[RunResult]
 
 
 def _flatten_events(results: list[RunResult]) -> list[Event]:
-    out: list[Event] = []
-    for r in results:
-        out.extend(r.events)
-    return out
+    return [e for r in results for e in r.events]
 
 
 def _safe(name: str) -> str:

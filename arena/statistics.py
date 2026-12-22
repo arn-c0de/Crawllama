@@ -10,6 +10,7 @@ given a seed — no numpy dependency.
 from __future__ import annotations
 
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -31,6 +32,12 @@ def win_tie_loss(deltas: list[float], eps: float = 1e-9) -> WinTieLoss:
         else:
             wtl.tie += 1
     return wtl
+
+
+def mean(xs: Iterable[float]) -> float | None:
+    """Arithmetic mean, or None for an empty input."""
+    values = list(xs)
+    return sum(values) / len(values) if values else None
 
 
 def median(xs: list[float]) -> float:

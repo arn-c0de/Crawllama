@@ -7,25 +7,22 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
-# Add parent directory to path for theme import
-sys.path.insert(0, str(Path(__file__).parent.parent))
-from theme import DarkTheme
+try:
+    from ..theme import ICONS as THEME_ICONS
+except ImportError:  # executed directly as a script: no parent package
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from theme import ICONS as THEME_ICONS
+
+# Statuses with a row color tag, in registration order
+_STATUS_TAGS = ('passed', 'failed', 'running', 'skipped', 'error', 'timeout')
+_UNKNOWN_ICON = '❓'
 
 
 class TestTreeWidget(ttk.Frame):
     """TreeView widget for displaying test hierarchy."""
 
     # Status icons
-    ICONS = {
-        'pending': '⏸️',
-        'running': '🔄',
-        'passed': '✅',
-        'failed': '❌',
-        'skipped': '⏭️',
-        'timeout': '⏱️',
-        'error': '⚠️',
-        'folder': '📁'
-    }
+    ICONS = {name: icon for name, (icon, _color) in THEME_ICONS.items()}
 
     def __init__(self, parent, on_select: Callable | None = None,
                  on_double_click: Callable | None = None):
@@ -85,12 +82,8 @@ class TestTreeWidget(ttk.Frame):
         self.tree.bind('<Double-1>', self._on_double_click)
 
         # Configure tags for colors
-        self.tree.tag_configure('passed', foreground=DarkTheme.STATUS_PASSED)
-        self.tree.tag_configure('failed', foreground=DarkTheme.STATUS_FAILED)
-        self.tree.tag_configure('running', foreground=DarkTheme.STATUS_RUNNING)
-        self.tree.tag_configure('skipped', foreground=DarkTheme.STATUS_SKIPPED)
-        self.tree.tag_configure('error', foreground=DarkTheme.STATUS_ERROR)
-        self.tree.tag_configure('timeout', foreground=DarkTheme.STATUS_TIMEOUT)
+        for status in _STATUS_TAGS:
+            self.tree.tag_configure(status, foreground=THEME_ICONS[status][1])
 
     def populate(self, test_files: list[dict[str, Any]]):
         """
@@ -106,10 +99,7 @@ class TestTreeWidget(ttk.Frame):
         # Group by category
         categories = {}
         for test_file in test_files:
-            category = test_file.get('category', 'other')
-            if category not in categories:
-                categories[category] = []
-            categories[category].append(test_file)
+            categories.setdefault(test_file.get('category', 'other'), []).append(test_file)
 
         # Add category folders and test files
         for category, files in sorted(categories.items()):
@@ -129,32 +119,32 @@ class TestTreeWidget(ttk.Frame):
     def _add_test_file(self, parent: str, test_file: dict[str, Any]) -> str:
         """Add a test file to the tree."""
         filename = test_file['filename']
+        pending = self.ICONS['pending']
         file_id = self.tree.insert(
             parent,
             'end',
-            text=f"{self.ICONS['pending']} {filename}",
-            values=(f"{self.ICONS['pending']} Pending", '---', test_file.get('category', '')),
+            text=f"{pending} {filename}",
+            values=(f"{pending} Pending", '---', test_file.get('category', '')),
             tags=('pending',)
         )
 
         # Store mapping
+        function_items = {}
         self.test_items[test_file['file']] = {
             'tree_id': file_id,
             'test_file': test_file,
-            'function_items': {}
+            'function_items': function_items
         }
 
         # Add test functions
         for func in test_file.get('functions', []):
-            func_id = self.tree.insert(
+            function_items[func['name']] = self.tree.insert(
                 file_id,
                 'end',
-                text=f"  {self.ICONS['pending']} {func['name']}",
-                values=(f"{self.ICONS['pending']} Pending", '---', ''),
+                text=f"  {pending} {func['name']}",
+                values=(f"{pending} Pending", '---', ''),
                 tags=('pending',)
             )
-
-            self.test_items[test_file['file']]['function_items'][func['name']] = func_id
 
         return file_id
 
@@ -176,7 +166,7 @@ class TestTreeWidget(ttk.Frame):
         duration = result.get('duration', 0)
 
         # Update file item
-        icon = self.ICONS.get(status, '❓')
+        icon = self.ICONS.get(status, _UNKNOWN_ICON)
         self.tree.item(
             tree_id,
             text=f"{icon} {result['test_file']['filename']}",
@@ -195,7 +185,7 @@ class TestTreeWidget(ttk.Frame):
                 func_id = item['function_items'][func_name]
                 func_status = detail['outcome']
                 func_duration = detail.get('duration', 0)
-                func_icon = self.ICONS.get(func_status, '❓')
+                func_icon = self.ICONS.get(func_status, _UNKNOWN_ICON)
 
                 self.tree.item(
                     func_id,
@@ -266,39 +256,36 @@ class TestTreeWidget(ttk.Frame):
 
         return None
 
+    def _set_open_recursive(self, item: str, is_open: bool):
+        """Open or close *item* and everything below it."""
+        self.tree.item(item, open=is_open)
+        for child in self.tree.get_children(item):
+            self._set_open_recursive(child, is_open)
+
     def expand_all(self):
         """Expand all tree items."""
-        def expand_children(item):
-            self.tree.item(item, open=True)
-            for child in self.tree.get_children(item):
-                expand_children(child)
-
         for item in self.tree.get_children():
-            expand_children(item)
+            self._set_open_recursive(item, True)
 
     def collapse_all(self):
         """Collapse all tree items."""
-        def collapse_children(item):
-            self.tree.item(item, open=False)
-            for child in self.tree.get_children(item):
-                collapse_children(child)
-
         for item in self.tree.get_children():
-            collapse_children(item)
+            self._set_open_recursive(item, False)
+
+    def _notify_selected(self, callback: Callable | None):
+        """Pass the selected item to *callback* if both exist."""
+        if callback:
+            item = self.get_selected_item()
+            if item:
+                callback(item)
 
     def _on_select(self, event):
         """Handle selection event."""
-        if self.on_select:
-            item = self.get_selected_item()
-            if item:
-                self.on_select(item)
+        self._notify_selected(self.on_select)
 
     def _on_double_click(self, event):
         """Handle double-click event."""
-        if self.on_double_click:
-            item = self.get_selected_item()
-            if item:
-                self.on_double_click(item)
+        self._notify_selected(self.on_double_click)
 
     def clear(self):
         """Clear all items from tree."""

@@ -6,6 +6,18 @@ import logging
 
 logger = logging.getLogger("crawllama")
 
+# Parsed-query attribute -> label, in report order
+_PARSED_FIELD_LABELS = (
+    ("site", "Site"),
+    ("inurl", "In URL"),
+    ("intext", "In Text"),
+    ("intitle", "In Title"),
+    ("filetype", "File Type"),
+    ("country", "Country"),
+    ("lang", "Language"),
+    ("region", "Region"),
+)
+
 
 class SearchOSINTMixin:
     def _process_advanced_search(self, parser, parsed, query: str) -> list:
@@ -13,30 +25,17 @@ class SearchOSINTMixin:
         response_parts.append(f"**Original:** {query}")
         response_parts.append("**Parsed:**")
 
-        if parsed.site:
-            response_parts.append(f"  • Site: {parsed.site}")
-        if parsed.inurl:
-            response_parts.append(f"  • In URL: {parsed.inurl}")
-        if parsed.intext:
-            response_parts.append(f"  • In Text: {parsed.intext}")
-        if parsed.intitle:
-            response_parts.append(f"  • In Title: {parsed.intitle}")
-        if parsed.filetype:
-            response_parts.append(f"  • File Type: {parsed.filetype}")
-        if parsed.country:
-            response_parts.append(f"  • Country: {parsed.country}")
-        if parsed.lang:
-            response_parts.append(f"  • Language: {parsed.lang}")
-        if parsed.region:
-            response_parts.append(f"  • Region: {parsed.region}")
+        for attr, label in _PARSED_FIELD_LABELS:
+            value = getattr(parsed, attr)
+            if value:
+                response_parts.append(f"  • {label}: {value}")
         if parsed.exclude:
             response_parts.append(f"  • Exclude: {', '.join(parsed.exclude)}")
 
         search_query = parser.build_search_query(parsed)
         response_parts.append(f"\n**Optimized Search Query:**\n`{search_query}`")
 
-        search_results_parts = self._execute_osint_search(search_query, parsed)
-        response_parts.extend(search_results_parts)
+        response_parts.extend(self._execute_osint_search(search_query, parsed))
 
         return response_parts
 

@@ -9,6 +9,15 @@ from utils.tokens import CHARS_PER_TOKEN
 
 logger = logging.getLogger("crawllama")
 
+# Formatting tokens of an assembled prompt (newlines, **Context:**, ...)
+_PROMPT_FORMAT_OVERHEAD = 20
+# Tokens for a section's label line in a prioritized context
+_SECTION_LABEL_OVERHEAD = 10
+# Below this remaining budget a context section is not worth adding
+_MIN_SECTION_BUDGET = 50
+# Sections without an explicit priority sort last
+_DEFAULT_SECTION_PRIORITY = 99
+
 
 @dataclass
 class TokenBudget:
@@ -199,10 +208,9 @@ class ContextManager:
         """
         system_tokens = self.estimate_tokens(system_prompt)
         query_tokens = self.estimate_tokens(user_query)
-        overhead = 20  # formatting tokens (newlines, **Context:**, etc.)
-
-        context_available = self.prompt_budget - system_tokens - query_tokens - overhead
-        context_available = max(0, context_available)
+        context_available = max(
+            0, self.prompt_budget - system_tokens - query_tokens - _PROMPT_FORMAT_OVERHEAD
+        )
 
         if max_context_tokens > 0:
             context_available = min(context_available, max_context_tokens)
@@ -258,7 +266,8 @@ class ContextManager:
         # prompt cuts its tail, which is the question itself.
         prompt_tokens = self.estimate_tokens(full_prompt)
         if prompt_tokens > self.prompt_budget and context and context_budget > 0:
-            context_budget = max(0, context_budget - (prompt_tokens - self.prompt_budget) - 20)
+            overshoot = prompt_tokens - self.prompt_budget
+            context_budget = max(0, context_budget - overshoot - _PROMPT_FORMAT_OVERHEAD)
             full_prompt = self._assemble_prompt(system_prompt, user_query, context, context_budget)
             prompt_tokens = self.estimate_tokens(full_prompt)
         if prompt_tokens > self.prompt_budget:
@@ -305,27 +314,26 @@ class ContextManager:
         if not sections or total_budget <= 0:
             return ""
 
-        sorted_sections = sorted(sections, key=lambda s: s.get("priority", 99))
+        sorted_sections = sorted(sections, key=lambda s: s.get("priority", _DEFAULT_SECTION_PRIORITY))
 
         remaining = total_budget
         allocated: list[str] = []
 
         for section in sorted_sections:
-            if remaining <= 50:  # not enough for meaningful content
+            if remaining <= _MIN_SECTION_BUDGET:
                 logger.debug("Dropping section '%s' - no budget left", section["label"])
                 break
 
             content = section["content"]
             content_tokens = self.estimate_tokens(content)
-            label_overhead = 10  # tokens for the label line
 
-            if content_tokens + label_overhead <= remaining:
+            if content_tokens + _SECTION_LABEL_OVERHEAD <= remaining:
                 # Fits entirely
                 allocated.append(f"--- {section['label']} ---\n{content}")
-                remaining -= content_tokens + label_overhead
+                remaining -= content_tokens + _SECTION_LABEL_OVERHEAD
             else:
                 # Truncate to fit
-                truncated = self.truncate(content, remaining - label_overhead)
+                truncated = self.truncate(content, remaining - _SECTION_LABEL_OVERHEAD)
                 allocated.append(f"--- {section['label']} (truncated) ---\n{truncated}")
                 remaining = 0
 
