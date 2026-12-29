@@ -10,7 +10,6 @@ Ensures OSINT operations comply with:
 
 import json
 import logging
-import os
 import re
 import sqlite3
 import time
@@ -19,6 +18,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
+from utils.private_files import chmod_quietly, create_owner_only
 from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
@@ -39,6 +39,11 @@ def _hash_query(query: str) -> str:
 _RATE_WINDOW_SECONDS = 3600
 # Limit of a query type without a configured one
 _DEFAULT_RATE_LIMIT = 100
+# Requests per hour and user; overridden by config["osint"]["<type>_limit"]
+_DEFAULT_LIMITS = {'email_search': 50, 'phone_search': 50, 'general_osint': 100}
+
+# Audit and usage logs of the OSINT subsystem (breach source queries included)
+OSINT_LOG_DIR = "data/osint_logs"
 
 _api_quota_owner: ContextVar[str | None] = ContextVar("osint_api_quota_owner", default=None)
 
@@ -59,17 +64,14 @@ def _create_owner_only(path: Path) -> None:
     SQLite keeps the permissions of an existing database file, and its
     journal files copy them, so the file is created before SQLite opens it.
     """
-    try:
-        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
-        os.chmod(path, 0o600)
-    except OSError:  # unsupported filesystem / Windows
-        pass
+    create_owner_only(path)
+    chmod_quietly(path)
 
 
 class OSINTCompliance:
     """Ensure OSINT operations comply with laws and ethical standards."""
 
-    def __init__(self, log_dir: str = "data/osint_logs", config: dict | None = None):
+    def __init__(self, log_dir: str = OSINT_LOG_DIR, config: dict | None = None):
         """
         Initialize compliance module.
 
@@ -85,9 +87,8 @@ class OSINTCompliance:
 
         # Rate limiting: requests per hour per user
         self.rate_limits = {
-            'email_search': osint_config.get('email_search_limit', 50),
-            'phone_search': osint_config.get('phone_search_limit', 50),
-            'general_osint': osint_config.get('general_osint_limit', 100)
+            query_type: osint_config.get(f'{query_type}_limit', default)
+            for query_type, default in _DEFAULT_LIMITS.items()
         }
 
         self.rate_db = self.log_dir / "rate_limits.sqlite3"
@@ -314,7 +315,7 @@ class OSINTCompliance:
         }
 
         # Count by type
-        for query_type in ['email_search', 'phone_search', 'general_osint']:
+        for query_type in _DEFAULT_LIMITS:
             count = recent_requests.count(query_type)
             limit = self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT)
             stats['by_type'][query_type] = count
@@ -329,9 +330,9 @@ class OSINTCompliance:
         Returns:
             Terms of use text
         """
-        email_limit = self.rate_limits.get('email_search', 50)
-        phone_limit = self.rate_limits.get('phone_search', 50)
-        general_limit = self.rate_limits.get('general_osint', 100)
+        email_limit, phone_limit, general_limit = (
+            self.rate_limits.get(query_type, default) for query_type, default in _DEFAULT_LIMITS.items()
+        )
 
         return f"""
 ╔══════════════════════════════════════════════════════════════╗

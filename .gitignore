@@ -113,6 +113,9 @@ bandit-report.json
 *.key
 *.crt
 .encryption_key
+.encryption_key.lock
+*.json.lock
+*.json.commit.lock
 
 # Temporary files
 *.tmp

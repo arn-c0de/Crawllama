@@ -9,7 +9,6 @@ Full end-to-end tests require running server with real Redis.
 import time
 from unittest.mock import patch
 
-import fakeredis
 import pytest
 
 from api import dependencies, runtime
@@ -19,12 +18,6 @@ from core.memory_store import MemoryStore
 
 # Test rate limiter directly (unit tests)
 from utils.redis_rate_limiter import DEFAULT_RATE_LIMITS, RedisRateLimiter, get_rate_limit_for_endpoint
-
-
-@pytest.fixture
-def fake_redis():
-    """Create fake Redis server for testing."""
-    return fakeredis.FakeStrictRedis(decode_responses=True)
 
 
 @pytest.fixture

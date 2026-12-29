@@ -75,3 +75,14 @@ def test_unusable_cache_entry_is_replaced(agent, bad):
     agent.cache.get.return_value = bad
     assert agent.query("hello") == "fresh answer"
     agent.cache.set.assert_called_once_with(response_key("hello", None, True), "fresh answer")
+
+
+def test_cache_failures_do_not_drop_a_successful_turn(agent):
+    agent.cache.get.side_effect = OSError("read failed")
+    agent.cache.set.side_effect = OSError("write failed")
+    assert agent.query("hello") == "fresh answer"
+    agent._dispatch_query.assert_called_once()
+    assert not agent.last_query_cached
+    restored = SessionManager(agent.session.session_file)
+    assert restored.load()
+    assert restored.conversation_history == [{"query": "hello", "response": "fresh"}]

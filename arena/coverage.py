@@ -12,14 +12,13 @@ the deterministic CI gate; the report marks them ``live_only``.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 
 from pydantic import Field
 
 from arena.drivers import known_drivers
 from arena.loader import load_all_scenarios
-from arena.schema import _Strict
+from arena.schema import _Strict, dump_json
 
 
 @dataclass(frozen=True)
@@ -187,4 +186,4 @@ def to_markdown(report: CoverageReport) -> str:
 
 
 def to_json(report: CoverageReport, *, indent: int = 2) -> str:
-    return json.dumps(report.model_dump(), indent=indent)
+    return dump_json(report, indent=indent)

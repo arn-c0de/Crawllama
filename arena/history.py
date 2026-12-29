@@ -12,16 +12,23 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import date as calendar_date
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-from arena.store import _FILE_MODE, DEFAULT_ARENA_ROOT, _secure_mkdir
+from filelock import FileLock
+
+from arena.store import DEFAULT_ARENA_ROOT, secure_mkdir, write_secure
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
 
 def _safe_target(target: str) -> str:
-    return _SAFE.sub("_", target)
+    key = quote(target, safe="")
+    if not target.strip() or key in (".", ".."):
+        raise ValueError("Invalid snapshot target")
+    return key
 
 
 class HistoryStore:
@@ -29,32 +36,59 @@ class HistoryStore:
         self.history_dir = Path(root) / "history"
 
     def _target_dir(self, target: str) -> Path:
-        return self.history_dir / _safe_target(target)
+        directory = self.history_dir / _safe_target(target)
+        if self.history_dir.is_symlink() or directory.is_symlink():
+            raise ValueError("Invalid snapshot directory")
+        return directory
+
+    def _directories(self, target: str) -> list[Path]:
+        """Include pre-encoding directories, verifying ownership from each payload."""
+        directory = self._target_dir(target)
+        legacy = self.history_dir / _SAFE.sub("_", target)
+        if legacy == directory or legacy.is_symlink():
+            return [directory]
+        return [legacy, directory]
 
     def write_snapshot(self, target: str, date: str, snapshot: dict[str, Any]) -> Path:
         """Write an immutable snapshot; refuses to overwrite an existing date."""
+        if calendar_date.fromisoformat(date).isoformat() != date:
+            raise ValueError("Expected YYYY-MM-DD")
         target_dir = self._target_dir(target)
-        _secure_mkdir(target_dir)
+        secure_mkdir(target_dir)
         path = target_dir / f"{date}.json"
-        if path.exists():
-            raise FileExistsError(f"snapshot already exists (immutable): {path}")
-        payload = {"target": target, "date": date, **snapshot}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, indent=2))
+        payload = {**snapshot, "target": target, "date": date}
+        with FileLock(str(target_dir / ".snapshot.lock"), mode=0o600):
+            directories = self._directories(target)
+            previous = directories[0] / path.name
+            if (previous != path and previous.is_file() and not previous.is_symlink()
+                    and json.loads(previous.read_text(encoding="utf-8")).get("target") == target):
+                raise FileExistsError(previous)
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"snapshot already exists (immutable): {path}")
+            write_secure(path, json.dumps(payload, indent=2, allow_nan=False))
         return path
 
     def timeline(self, target: str) -> list[dict[str, Any]]:
         """Return snapshots for a target, sorted by date ascending."""
-        target_dir = self._target_dir(target)
-        if not target_dir.exists():
-            return []
-        return [
-            json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted(target_dir.glob("*.json"))
-        ]
+        snapshots = {}
+        for directory in self._directories(target):
+            for path in directory.glob("*.json"):
+                if path.is_file() and not path.is_symlink():
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if data.get("target") == target:
+                        snapshots[path.stem] = data
+        return [snapshots[key] for key in sorted(snapshots)]
 
     def targets(self) -> list[str]:
-        if not self.history_dir.exists():
+        if not self.history_dir.exists() or self.history_dir.is_symlink():
             return []
-        return sorted(p.name for p in self.history_dir.iterdir() if p.is_dir())
+        names = set()
+        for directory in self.history_dir.iterdir():
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            for path in directory.glob("*.json"):
+                if path.is_file() and not path.is_symlink():
+                    target = json.loads(path.read_text(encoding="utf-8")).get("target")
+                    if isinstance(target, str) and directory in self._directories(target):
+                        names.add(target)
+        return sorted(names)

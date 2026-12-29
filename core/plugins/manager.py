@@ -4,7 +4,7 @@ import threading
 import types
 from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,7 @@ class PluginManager:
 
         self._plugins: dict[str, Plugin] = {}
         self._plugin_modules: dict[str, types.ModuleType] = {}
+        self._dependencies: dict[str, tuple[str, ...]] = {}
         self._load_errors: dict[str, str] = {}
         self.last_reload_failed_dependents: list[str] = []
         self._lock = threading.RLock()
@@ -96,7 +97,8 @@ class PluginManager:
                 raise PluginError("no Plugin subclass found")
             instance = plugin_class()
 
-            for dependency in instance.get_metadata().dependencies:
+            dependencies = tuple(instance.get_metadata().dependencies)
+            for dependency in dependencies:
                 if self._load(dependency, auto_initialize, (*loading, plugin_name)) is None:
                     reason = self._load_errors.get(dependency, "unknown error")
                     raise PluginError(f"dependency '{dependency}' could not be loaded ({reason})")
@@ -113,6 +115,7 @@ class PluginManager:
         # Register only once fully initialized: a half-loaded plugin is never visible.
         self._plugins[plugin_name] = instance
         self._plugin_modules[plugin_name] = module
+        self._dependencies[plugin_name] = dependencies
         self._load_errors.pop(plugin_name, None)
         logger.info(f"Loaded plugin: {plugin_name}")
         return instance
@@ -126,13 +129,24 @@ class PluginManager:
             if plugin_name not in self._plugins:
                 logger.warning(f"Plugin '{plugin_name}' not loaded")
                 return False
-            for dependent in self._dependents_of(plugin_name):
-                self.unload_plugin(dependent)
-            instance = self._plugins.pop(plugin_name)
-            module = self._plugin_modules.pop(plugin_name, None)
-            self._discard(plugin_name, module, instance)
-            logger.info(f"Unloaded plugin: {plugin_name}")
+            # Dependencies register before their owners. One forward pass
+            # finds the transitive dependents, including shared descendants.
+            affected = {plugin_name}
+            for name, dependencies in self._dependencies.items():
+                if not affected.isdisjoint(dependencies):
+                    affected.add(name)
+            for name in reversed(list(self._plugins)):
+                if name in affected:
+                    self._unload_one(name)
             return True
+
+    def _unload_one(self, name: str) -> None:
+        instance = self._plugins.pop(name, None)
+        if instance is None:
+            return
+        self._dependencies.pop(name, None)
+        self._discard(name, self._plugin_modules.pop(name, None), instance)
+        logger.info("Unloaded plugin: %s", name)
 
     def reload_plugin(self, plugin_name: str) -> Plugin | None:
         """Unload, re-read the config (new sha256 / enabled flag) and load again.
@@ -182,8 +196,7 @@ class PluginManager:
         """Unload every plugin (dependents before their dependencies)."""
         with self._lock:
             for name in reversed(list(self._plugins)):
-                if name in self._plugins:
-                    self.unload_plugin(name)
+                self._unload_one(name)
 
     def _discard(self, plugin_name: str, module: types.ModuleType | None, instance: Plugin | None) -> None:
         """Run shutdown hooks; errors are logged, never propagated."""
@@ -200,23 +213,20 @@ class PluginManager:
         if module is not None:
             forget_module(module)
 
-    def _dependents_of(self, plugin_name: str) -> list[str]:
-        return [
-            name for name, plugin in self._plugins.items()
-            if name != plugin_name and plugin_name in self._safe_metadata(plugin).get("dependencies", [])
-        ]
-
     # ---------- state ----------
 
     def get_plugin(self, plugin_name: str) -> Plugin | None:
-        return self._plugins.get(plugin_name)
+        with self._lock:
+            return self._plugins.get(plugin_name)
 
     def get_loaded_plugins(self) -> list[str]:
-        return list(self._plugins)
+        with self._lock:
+            return list(self._plugins)
 
     def get_load_errors(self) -> dict[str, str]:
         """Last load failure per plugin name (cleared on a successful load)."""
-        return dict(self._load_errors)
+        with self._lock:
+            return dict(self._load_errors)
 
     def enable_plugin(self, plugin_name: str) -> None:
         self._set_enabled(plugin_name, True)
@@ -240,7 +250,11 @@ class PluginManager:
 
     def get_all_tools(self) -> list[Callable]:
         """Tools of all enabled plugins; a failing plugin is skipped, not fatal."""
-        return [func for _, func in self._tool_contributions()]
+        with self._lock:
+            return [
+                self._guard_call(name, self._plugins[name], func)
+                for name, func in self._tool_contributions() if callable(func)
+            ]
 
     def _tool_contributions(self) -> list[tuple[str, Callable]]:
         """``(plugin_name, tool)`` pairs of all enabled plugins, skipping failing plugins."""
@@ -260,20 +274,27 @@ class PluginManager:
         with self._lock:
             tools = build_plugin_tools(self._tool_contributions(), reserved)
             return [
-                replace(tool, func=partial(self._run_active_tool, tool, self._plugins[tool.plugin]))
+                replace(tool, func=self._guard_call(tool.plugin, self._plugins[tool.plugin], tool.func))
                 for tool in tools
             ]
 
-    def _run_active_tool(self, tool: PluginTool, owner: Plugin, query: str):
-        # Routing may have waited for an LLM since discovery. Check the exact
-        # instance and keep shutdown from closing its resources during the call.
-        with self._lock:
-            if self._plugins.get(tool.plugin) is owner and owner.enabled:
-                return tool.func(query)
-            return None
+    def _guard_call(self, name: str, owner: Plugin, func: Callable) -> Callable:
+        """Keep shutdown and reload from invalidating an active synchronous call."""
+        @wraps(func)
+        def invoke(*args, **kwargs):
+            with self._lock:
+                if self._plugins.get(name) is owner and owner.enabled:
+                    return func(*args, **kwargs)
+                return None
+
+        return invoke
 
     def get_all_commands(self) -> dict[str, Callable]:
         """Commands of all enabled plugins; on a name clash the first plugin wins."""
+        with self._lock:
+            return self._collect_commands()
+
+    def _collect_commands(self) -> dict[str, Callable]:
         commands: dict[str, Callable] = {}
         owners: dict[str, str] = {}
         for name, plugin in self._active():
@@ -294,7 +315,7 @@ class PluginManager:
                         f"Command '{command}' of plugin '{name}' ignored: already provided by '{owners[command]}'"
                     )
                     continue
-                commands[command] = func
+                commands[command] = self._guard_call(name, plugin, func)
                 owners[command] = name
         return commands
 
@@ -316,11 +337,14 @@ class PluginManager:
             return 0
 
     def get_plugin_info(self, plugin_name: str) -> dict[str, Any] | None:
-        plugin = self._plugins.get(plugin_name)
-        if plugin is None:
-            return None
+        with self._lock:
+            plugin = self._plugins.get(plugin_name)
+            return self._describe(plugin_name, plugin) if plugin is not None else None
+
+    def _describe(self, name: str, plugin: Plugin) -> dict[str, Any]:
         info = self._safe_metadata(plugin)
         info.update(
+            dependencies=list(self._dependencies[name]),
             enabled=plugin.enabled,
             tools_count=self._safe_count(plugin.get_tools),
             commands_count=self._safe_count(plugin.get_commands),
@@ -328,7 +352,9 @@ class PluginManager:
         return info
 
     def get_all_plugin_info(self) -> dict[str, dict[str, Any]]:
-        return {name: info for name in self.get_loaded_plugins() if (info := self.get_plugin_info(name))}
+        """Collect metadata for a single generation of the loaded plugins."""
+        with self._lock:
+            return {name: self._describe(name, plugin) for name, plugin in list(self._plugins.items())}
 
 
 @lazy_singleton

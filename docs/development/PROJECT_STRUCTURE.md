@@ -176,7 +176,8 @@ core/
 ├── robustness.py              # Retry decorators & circuit-breaker helpers
 ├── plugin_manager.py          # Allowlisted, SHA-256-verified plugin manager
 ├── registry.py                # Component registry
-├── lazy_loader.py             # Lazy-loading utilities
+├── lazy_loader.py             # Compatibility wrappers for UnifiedLoader
+├── registry.py                # Shared services and named factories
 ├── unified_loader.py          # Unified module & plugin loader
 ├── report_exporter.py         # Fernet-encrypted MD/TXT report export
 ├── telemetry.py               # OpenTelemetry-aligned no-op-by-default event sink
@@ -266,6 +267,19 @@ core/
         └── paste_source.py    # Paste monitoring source
 ```
 
+#### Lazy initialization
+
+Use `get_unified_loader()` to share tool instances and resources within the process.
+The registry delegates to the same loader, plugin manager and health accessors as the API.
+Calling `GlobalRegistry.clear("system_monitor")` detaches and stops the current monitor.
+
+Concurrent requests for the same tool or resource share one initialization attempt.
+The first caller supplies its arguments. Choose distinct resource names for different
+configurations. A failed initialization can be retried. Clearing the cache during a
+load lets existing callers finish while preventing the old result from being cached.
+For a private resource cache, construct `UnifiedLoader(max_cached_resources=4)`.
+The default capacity is ten entries. Zero disables retention between calls.
+
 ### `arena/` — Model Arena & Regression Harness
 
 ```
@@ -318,6 +332,7 @@ utils/
 ├── injection_detection.py# Prompt-injection detection & sanitization
 ├── logger.py             # Structured logging & ANSI stripping
 ├── parallel_search.py    # Concurrent search execution
+├── pending_loads.py      # Coordinate concurrent cache misses by key
 ├── privacy.py            # PII redaction helpers
 ├── proxy_validator.py    # Proxy & NO_PROXY validation
 ├── rate_limiter.py       # In-memory token-bucket rate limiter
@@ -329,8 +344,16 @@ utils/
 ├── secure_hash.py        # Keyed HMAC hashing (hmac_sha256_hex, pii_log_id)
 ├── text_cleaner.py       # HTML & text cleaning
 ├── tor_mode.py           # Global Tor SOCKS5 routing & circuit verification
-└── validators.py         # URL, IP, domain & input validators
+├── validators.py         # URL, IP, domain & input validators
+└── workers.py            # Bounded async iteration and cancellation-safe thread dispatch
 ```
+
+Async batches preserve input order and limit the number of tasks created. Cancellation
+stops pending work. A synchronous function that has already started retains its
+worker slot until it exits. `parallel_map` applies a single timeout to the whole
+batch, while `ParallelSearchManager` applies its timeout to each dispatched aspect.
+Failed or timed-out aspects keep their position with a `None` value. If all workers
+time out, remaining aspects are reported as timed out without starting them.
 
 ### `tests/` — Test Suite
 

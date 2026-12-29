@@ -9,12 +9,13 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from api.dependencies import (
+    ADMIN_READ,
+    ADMIN_WRITE,
+    AUTHENTICATED_WRITE,
     check_rate_limit,
     get_principal_id,
     principal_for_key,
     verify_api_key,
-    verify_csrf_token,
-    verify_role,
 )
 from api.errors import http_errors
 from api.models import APIKeyGenerateRequest, RoleAssignmentRequest, RoleRevocationRequest
@@ -36,7 +37,7 @@ MAX_AUDIT_LOG_RESULTS = 1000
 _API_KEY_NOT_FOUND = "API key not found"
 
 
-@router.post("/admin/roles/assign", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.post("/admin/roles/assign", dependencies=ADMIN_WRITE)
 async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
     """Assign a role to an API key. (Admin only)
 
@@ -74,7 +75,7 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
         }
 
 
-@router.get("/admin/roles/list", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
+@router.get("/admin/roles/list", dependencies=ADMIN_READ)
 async def list_roles():
     """List all role assignments. (Admin only)"""
     with http_errors("Failed to list roles"):
@@ -109,7 +110,7 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
         }
 
 
-@router.delete("/admin/roles/revoke", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.delete("/admin/roles/revoke", dependencies=ADMIN_WRITE)
 async def revoke_role(request: RoleRevocationRequest):
     """Revoke a role assignment (resets to default). (Admin only)"""
     with http_errors("Failed to revoke role"):
@@ -130,7 +131,7 @@ async def revoke_role(request: RoleRevocationRequest):
         }
 
 
-@router.get("/admin/roles/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
+@router.get("/admin/roles/stats", dependencies=ADMIN_READ)
 async def rbac_stats():
     """Get RBAC manager statistics. (Admin only)"""
     with http_errors("Failed to retrieve RBAC statistics"):
@@ -146,7 +147,7 @@ async def rbac_stats():
 # Audit Logging Endpoints
 # ================================
 
-@router.get("/admin/audit/logs", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
+@router.get("/admin/audit/logs", dependencies=ADMIN_READ)
 def query_audit_logs(
     event_type: str | None = None,
     user_id: str | None = None,
@@ -186,7 +187,7 @@ def query_audit_logs(
         }
 
 
-@router.get("/admin/audit/stats", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
+@router.get("/admin/audit/stats", dependencies=ADMIN_READ)
 def audit_stats():
     """Get audit log statistics. (Admin only)"""
     with http_errors("Failed to retrieve audit statistics"):
@@ -202,7 +203,17 @@ def audit_stats():
 # API Key Management Endpoints
 # ================================
 
-@router.post("/admin/api-keys/generate", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+def _audit_key_event(subtype: str, user_id: str, details: str) -> None:
+    """Record a successful API key lifecycle event for *user_id*."""
+    audit_logger.log_security_event(
+        event_subtype=subtype,
+        user_id=_short_id(user_id),
+        status="success",
+        details=details,
+    )
+
+
+@router.post("/admin/api-keys/generate", dependencies=ADMIN_WRITE)
 async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depends(get_principal_id)):
     """Generate a new API key. (Admin only)
 
@@ -219,13 +230,7 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
             metadata={"created_by": "admin"}
         )
 
-        # Log to audit
-        audit_logger.log_security_event(
-            event_subtype="api_key_generated",
-            user_id=_short_id(target_user_id),
-            status="success",
-            details=f"New API key generated: {key_id}"
-        )
+        _audit_key_event("api_key_generated", target_user_id, f"New API key generated: {key_id}")
 
         return {
             "status": "success",
@@ -238,7 +243,7 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
         }
 
 
-@router.post("/admin/api-keys/rotate", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token)])
+@router.post("/admin/api-keys/rotate", dependencies=AUTHENTICATED_WRITE)
 async def rotate_api_key(
     current_key: str = Depends(verify_api_key), user_id: str = Depends(get_principal_id)
 ):
@@ -251,13 +256,7 @@ async def rotate_api_key(
         # Generate new key
         new_key, new_key_id = api_key_manager.rotate_key(current_key)
 
-        # Log to audit
-        audit_logger.log_security_event(
-            event_subtype="api_key_rotated",
-            user_id=_short_id(user_id),
-            status="success",
-            details=f"API key rotated successfully: {new_key_id}"
-        )
+        _audit_key_event("api_key_rotated", user_id, f"API key rotated successfully: {new_key_id}")
 
         return {
             "status": "success",
@@ -285,7 +284,7 @@ async def list_api_keys(user_id: str = Depends(get_principal_id)):
         }
 
 
-@router.delete("/admin/api-keys/revoke/{key_id}", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token)])
+@router.delete("/admin/api-keys/revoke/{key_id}", dependencies=AUTHENTICATED_WRITE)
 async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principal_id)):
     """Revoke (deactivate) an API key by its ID.
 
@@ -308,13 +307,7 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
         if not api_key_manager.revoke_key(key_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_API_KEY_NOT_FOUND)
 
-        # Log to audit
-        audit_logger.log_security_event(
-            event_subtype="api_key_revoked",
-            user_id=_short_id(caller_user_id),
-            status="success",
-            details=f"API key revoked: {key_id}"
-        )
+        _audit_key_event("api_key_revoked", caller_user_id, f"API key revoked: {key_id}")
 
         return {
             "status": "success",

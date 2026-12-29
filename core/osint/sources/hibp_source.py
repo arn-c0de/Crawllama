@@ -87,7 +87,7 @@ class HIBPBreachSource(BreachSource):
                 logger.warning(f"HIBP paste check returned {response.status_code}")
         except Exception as exc:
             self._record_failure(exc)
-            logger.error(f"HIBP paste check failed: {exc}")
+            logger.error(f"HIBP paste check failed: {type(exc).__name__}")
 
     def _from_hibp_dict(self, breach: dict) -> BreachResult:
         return BreachResult(

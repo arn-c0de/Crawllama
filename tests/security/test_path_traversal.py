@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from api.validation import validate_plugin_name
 
 
-def test_valid_plugin_names():
+def check_valid_plugin_names():
     """Test that valid plugin names pass validation."""
     print("🧪 Testing Valid Plugin Names...\n")
     
@@ -44,7 +44,7 @@ def test_valid_plugin_names():
     return passed, failed
 
 
-def test_path_traversal_attacks():
+def check_path_traversal_attacks():
     """Test that path traversal attempts are blocked."""
     print("\n🧪 Testing Path Traversal Attacks...\n")
     
@@ -77,7 +77,7 @@ def test_path_traversal_attacks():
     return passed, failed
 
 
-def test_unicode_bypass_attempts():
+def check_unicode_bypass_attempts():
     """Test that Unicode normalization prevents bypass."""
     print("\n🧪 Testing Unicode Bypass Attempts...\n")
     
@@ -104,7 +104,7 @@ def test_unicode_bypass_attempts():
     return passed, failed
 
 
-def test_forbidden_names():
+def check_forbidden_names():
     """Test that forbidden names are blocked."""
     print("\n🧪 Testing Forbidden Names...\n")
     
@@ -137,7 +137,7 @@ def test_forbidden_names():
     return passed, failed
 
 
-def test_length_limits():
+def check_length_limits():
     """Test that excessively long names are rejected."""
     print("\n🧪 Testing Length Limits...\n")
     
@@ -171,7 +171,7 @@ def test_length_limits():
     return passed, failed
 
 
-def test_special_characters():
+def check_special_characters():
     """Test that special characters are blocked."""
     print("\n🧪 Testing Special Characters...\n")
     
@@ -203,7 +203,7 @@ def test_special_characters():
     return passed, failed
 
 
-def test_empty_and_none():
+def check_empty_and_none():
     """Test empty and None inputs."""
     print("\n🧪 Testing Empty and None Inputs...\n")
     
@@ -231,6 +231,41 @@ def test_empty_and_none():
     return passed, failed
 
 
+def test_valid_plugin_names():
+    passed, failed = check_valid_plugin_names()
+    assert failed == 0 and passed > 0
+
+
+def test_path_traversal_attacks():
+    passed, failed = check_path_traversal_attacks()
+    assert failed == 0 and passed > 0
+
+
+def test_unicode_bypass_attempts():
+    passed, failed = check_unicode_bypass_attempts()
+    assert failed == 0 and passed > 0
+
+
+def test_forbidden_names():
+    passed, failed = check_forbidden_names()
+    assert failed == 0 and passed > 0
+
+
+def test_length_limits():
+    passed, failed = check_length_limits()
+    assert failed == 0 and passed > 0
+
+
+def test_special_characters():
+    passed, failed = check_special_characters()
+    assert failed == 0 and passed > 0
+
+
+def test_empty_and_none():
+    passed, failed = check_empty_and_none()
+    assert failed == 0 and passed > 0
+
+
 if __name__ == "__main__":
     print("="*60)
     print("PATH TRAVERSAL PROTECTION TEST SUITE")
@@ -238,13 +273,13 @@ if __name__ == "__main__":
     
     try:
         # Run all tests
-        valid_pass, valid_fail = test_valid_plugin_names()
-        traversal_pass, traversal_fail = test_path_traversal_attacks()
-        unicode_pass, unicode_fail = test_unicode_bypass_attempts()
-        forbidden_pass, forbidden_fail = test_forbidden_names()
-        length_pass, length_fail = test_length_limits()
-        special_pass, special_fail = test_special_characters()
-        empty_pass, empty_fail = test_empty_and_none()
+        valid_pass, valid_fail = check_valid_plugin_names()
+        traversal_pass, traversal_fail = check_path_traversal_attacks()
+        unicode_pass, unicode_fail = check_unicode_bypass_attempts()
+        forbidden_pass, forbidden_fail = check_forbidden_names()
+        length_pass, length_fail = check_length_limits()
+        special_pass, special_fail = check_special_characters()
+        empty_pass, empty_fail = check_empty_and_none()
         
         # Calculate totals
         total_pass = valid_pass + traversal_pass + unicode_pass + forbidden_pass + length_pass + special_pass + empty_pass

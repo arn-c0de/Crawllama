@@ -10,14 +10,28 @@ from collections.abc import Callable
 from typing import Any
 
 # Import from new unified system
-from core.unified_loader import get_unified_loader
+from core.unified_loader import UnifiedLoader, get_unified_loader
+from utils.singleton import lazy_singleton
 
 logger = logging.getLogger("crawllama")
 
 
+def _warn_deprecated(name: str, replacement: str, stacklevel: int = 3) -> None:
+    """Emit the deprecation warning for *name*, attributed to the caller's caller."""
+    warnings.warn(f"{name} is deprecated. Use {replacement} instead.", DeprecationWarning, stacklevel=stacklevel)
+
+
+class _SharedLoader:
+    """Follow replacement of the process-wide loader after a registry reset."""
+
+    @property
+    def _loader(self) -> UnifiedLoader:
+        return get_unified_loader()
+
+
 # ========== Backwards Compatibility Classes ==========
 
-class LazyLoader:
+class LazyLoader(_SharedLoader):
     """
     Lazy loader for modules and components.
     
@@ -26,12 +40,7 @@ class LazyLoader:
 
     def __init__(self):
         """Initialize lazy loader with cache."""
-        warnings.warn(
-            "LazyLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-            DeprecationWarning,
-            stacklevel=2
-        )
-        self._loader = get_unified_loader()
+        _warn_deprecated("LazyLoader", "UnifiedLoader from core.unified_loader")
         logger.info("LazyLoader initialized (deprecated wrapper)")
 
     def load_module(self, module_path: str, reload: bool = False) -> Any:
@@ -48,13 +57,13 @@ class LazyLoader:
 
     def clear_cache(self, module_path: str | None = None):
         """Clear loader cache."""
-        if module_path:
-            # UnifiedLoader doesn't support per-module clearing
-            logger.warning("Per-module cache clearing not supported in UnifiedLoader")
-        self._loader.clear_cache("modules")
+        if module_path is None:
+            self._loader.clear_cache("modules")
+        else:
+            self._loader.clear_module(module_path)
 
 
-class ToolLoader:
+class ToolLoader(_SharedLoader):
     """
     Lazy loader specifically for tools.
     
@@ -63,12 +72,7 @@ class ToolLoader:
 
     def __init__(self):
         """Initialize tool loader."""
-        warnings.warn(
-            "ToolLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-            DeprecationWarning,
-            stacklevel=2
-        )
-        self._loader = get_unified_loader()
+        _warn_deprecated("ToolLoader", "UnifiedLoader from core.unified_loader")
         logger.info("ToolLoader initialized (deprecated wrapper)")
 
     def get_tool(self, tool_name: str, **kwargs) -> Any:
@@ -92,7 +96,7 @@ class ToolLoader:
         self._loader.preload_heavy_tools()
 
 
-class PluginLoader:
+class PluginLoader(_SharedLoader):
     """
     Lazy loader for plugins.
     
@@ -101,13 +105,12 @@ class PluginLoader:
 
     def __init__(self, plugin_dir: str = "plugins"):
         """Initialize plugin loader."""
-        warnings.warn(
-            "PluginLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-            DeprecationWarning,
-            stacklevel=2
-        )
-        self._loader = get_unified_loader()
-        logger.info(f"PluginLoader initialized (deprecated wrapper): {plugin_dir}")
+        _warn_deprecated("PluginLoader", "UnifiedLoader from core.unified_loader")
+        self._custom = UnifiedLoader(plugin_dir=plugin_dir) if plugin_dir != "plugins" else None
+
+    @property
+    def _loader(self) -> UnifiedLoader:
+        return self._custom or super()._loader
 
     def discover_plugins(self) -> list:
         """Discover available plugins in plugin directory."""
@@ -143,13 +146,8 @@ class ResourceManager:
 
     def __init__(self, max_cached_items: int = 10):
         """Initialize resource manager."""
-        warnings.warn(
-            "ResourceManager is deprecated. Use UnifiedLoader.get_resource() instead.",
-            DeprecationWarning,
-            stacklevel=2
-        )
-        self._loader = get_unified_loader()
-        self._loader._max_cached_resources = max_cached_items
+        _warn_deprecated("ResourceManager", "UnifiedLoader.get_resource()")
+        self._loader = UnifiedLoader(max_cached_resources=max_cached_items)
         logger.info(f"ResourceManager initialized (deprecated wrapper, max_cached={max_cached_items})")
 
     def get_resource(self, resource_name: str, loader_func: Callable[[], Any]) -> Any:
@@ -163,8 +161,8 @@ class ResourceManager:
 
 # ========== Global instances (deprecated) ==========
 
-_tool_loader = None
-_plugin_loader = None
+_tool_loader = lazy_singleton(ToolLoader)
+_plugin_loader = lazy_singleton(PluginLoader)
 
 
 def get_tool_loader() -> ToolLoader:
@@ -173,15 +171,8 @@ def get_tool_loader() -> ToolLoader:
     
     DEPRECATED: Use get_unified_loader() from core.unified_loader instead.
     """
-    warnings.warn(
-        "get_tool_loader() is deprecated. Use get_unified_loader() from core.unified_loader instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    global _tool_loader
-    if _tool_loader is None:
-        _tool_loader = ToolLoader()
-    return _tool_loader
+    _warn_deprecated("get_tool_loader()", "get_unified_loader() from core.unified_loader")
+    return _tool_loader()
 
 
 def get_plugin_loader() -> PluginLoader:
@@ -190,13 +181,6 @@ def get_plugin_loader() -> PluginLoader:
     
     DEPRECATED: Use get_unified_loader() from core.unified_loader instead.
     """
-    warnings.warn(
-        "get_plugin_loader() is deprecated. Use get_unified_loader() from core.unified_loader instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    global _plugin_loader
-    if _plugin_loader is None:
-        _plugin_loader = PluginLoader()
-    return _plugin_loader
+    _warn_deprecated("get_plugin_loader()", "get_unified_loader() from core.unified_loader")
+    return _plugin_loader()
 

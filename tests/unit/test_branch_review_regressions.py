@@ -162,6 +162,7 @@ def test_mixed_lookup_reserves_general_and_email_quota_atomically(tmp_path, look
 def test_exit_unloads_short_lived_clients_once_per_model(monkeypatch):
     monkeypatch.setattr(llm_client, "_pending_unloads", {})
     post = Mock()
+    post.return_value.json.return_value = {"done": True}
     monkeypatch.setattr(llm_client.requests.Session, "post", post)
     for _ in range(2):
         client = OllamaClient(unload_on_exit=True)
@@ -179,6 +180,7 @@ def test_exit_unloads_short_lived_clients_once_per_model(monkeypatch):
 def test_latest_model_use_replaces_exit_policy(monkeypatch, keep_alive, unload_on_exit):
     monkeypatch.setattr(llm_client, "_pending_unloads", {})
     post = Mock()
+    post.return_value.json.return_value = {"done": True}
     monkeypatch.setattr(llm_client.requests.Session, "post", post)
     for client in (
         OllamaClient(model="other", unload_on_exit=True),

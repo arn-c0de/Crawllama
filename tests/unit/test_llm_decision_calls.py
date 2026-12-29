@@ -15,6 +15,9 @@ class _Resp:
     def raise_for_status(self):
         pass
 
+    def close(self):
+        pass
+
     def json(self):
         return self._payload
 
@@ -31,7 +34,6 @@ def _client(capabilities, response="web_search", think=None, probe_reply="OK"):
     client.think = think
     client._thinking_capable = None
     client._wait_for_rate_limit = lambda: None
-    client._preflight_token_check = lambda prompt, system_prompt: prompt
     client._ensure_connection = lambda: None
     sent = []
 

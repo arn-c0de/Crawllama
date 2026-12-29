@@ -12,10 +12,13 @@ def parse_line(line: str):
     if not line or "@" not in line:
         return None, None, line
 
-    for sep in (":", "|", ";"):
-        if sep in line:
-            email, password = line.split(sep, 1)
-            return email.strip(), password.strip(), line
+    # Split at the first separator AFTER the address: "user@x.com;pa:ss" has
+    # the password "pa:ss", not the email "user@x.com;pa".
+    at = line.index("@")
+    positions = [pos for pos in (line.find(sep, at) for sep in (":", "|", ";")) if pos != -1]
+    if positions:
+        cut = min(positions)
+        return line[:cut].strip(), line[cut + 1:].strip(), line
 
     return line, None, line
 

@@ -215,31 +215,48 @@ def anthropic_completion(
     return complete
 
 
+def _is_verdict(data: object) -> bool:
+    """True if *data* is a judge reply the Judge would accept (pairwise or pointwise)."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("winner") in ("first", "second", "tie"):
+        return True
+    score = data.get("score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        return 0.0 <= score <= 1.0
+    from arena.scoring.judge import _criteria
+
+    return bool(_criteria(data.get("criteria")))
+
+
 def cached_completion(
     complete: Callable[[str], str],
     cache_dir,
     *,
     model: str,
     stats: JudgeStats | None = None,
+    effort: str | None = None,
 ) -> Callable[[str], str]:
-    """Memoise judge responses on disk, keyed by judge model + full prompt.
+    """Memoise judge responses on disk, keyed by judge model, effort + full prompt.
 
-    Only responses containing a JSON object are cached, so a malformed reply is
-    retried by the judge instead of being replayed forever. Baseline answers do
-    not change, so their pointwise grades are paid for once.
+    Only responses that carry a usable verdict are cached, so a malformed reply
+    is retried by the judge instead of being replayed forever. Baseline answers
+    do not change, so their pointwise grades are paid for once.
     """
     root = Path(cache_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def wrapped(prompt: str) -> str:
-        key = hashlib.sha256(f"{model}\0{prompt}".encode()).hexdigest()
+        # effort changes the verdict quality, so it must not share cache entries
+        ident = f"{model}\0{prompt}" if not effort else f"{model}\0{effort}\0{prompt}"
+        key = hashlib.sha256(ident.encode()).hexdigest()
         path = root / f"{key}.txt"
         if path.exists():
             if stats is not None:
                 stats.add(cached=True)
             return path.read_text(encoding="utf-8")
         out = complete(prompt)
-        if isinstance(_extract_json(out), dict):
+        if _is_verdict(_extract_json(out)):
             # unique tmp name: parallel workers may grade the same prompt at once
             tmp = path.with_name(f"{key}.{os.getpid()}.{threading.get_ident()}.tmp")
             tmp.write_text(out, encoding="utf-8")

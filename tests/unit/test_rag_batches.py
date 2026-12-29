@@ -47,3 +47,24 @@ def test_invalid_batch_size_cannot_signal_success(manager, size):
     manager.batch_size = size
     assert manager.add_documents(["a"], ids=["1"]) is False
     manager.collection.add.assert_not_called()
+
+
+@pytest.mark.parametrize(("field", "last"), [
+    ("texts", None), ("texts", "   "), ("ids", ""), ("ids", 7),
+    ("metadatas", "private detail"), ("metadatas", {1: "not a field name"}),
+])
+def test_invalid_last_row_prevents_earlier_writes(manager, field, last):
+    rows = {
+        "texts": ["first", "second", "third"],
+        "ids": ["1", "2", "3"],
+        "metadatas": [{"source": "local"} for _ in range(3)],
+    }
+    rows[field][-1] = last
+    assert not manager.add_documents(**rows)
+    manager.collection.add.assert_not_called()
+
+
+def test_index_write_error_never_logs_document_text(manager, caplog):
+    manager.collection.add.side_effect = ValueError("private document text")
+    assert not manager.add_documents(["private document text"], ids=["a"])
+    assert "private document text" not in caplog.text

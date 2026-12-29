@@ -3,23 +3,25 @@ import difflib
 import json
 import logging
 import re
+from copy import deepcopy
 
+from rich.markup import escape
 from rich.panel import Panel
 
 from _version import __version__ as VERSION
 from cli.bootstrap import (
     _with_default_tag,
     active_config_path,
-    config_for_saving,
     fetch_local_ollama_models,
     save_config,
 )
 from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
 from cli.plugin_commands import run_plugin_command, show_plugins
-from cli.providers import configured_provider
+from cli.providers import configured_provider, valid_model_name
 from cli.settings_editor import edit_settings, show_settings
 from cli.ui import confirm, console
 from core.agent import SearchAgent
+from utils.private_files import RevisionConflict
 
 logger = logging.getLogger(__name__)
 
@@ -270,12 +272,26 @@ def _print_session_counts(agent: SearchAgent) -> None:
     console.print(f"  • {len(agent.session.last_search_results)} search results")
 
 
+def _has_session_conflict(agent: SearchAgent) -> bool:
+    session = getattr(agent, "session", None)
+    return getattr(session, "save_conflict", False) is True
+
+
+def _show_session_conflict() -> None:
+    console.print(
+        "[yellow]Session changed or is busy. Copy unsaved answers before using "
+        "/load. If the file was deleted, /clear resets history and cache and may clear memory.[/yellow]"
+    )
+
+
 def _cmd_save_session(agent: SearchAgent) -> None:
     """Manually save the session."""
     if agent.save_session():
         console.print("[green][OK] Session saved:[/green]")
         _print_session_counts(agent)
-        console.print("  • File: data/session.json")
+        console.print(f"  • File: {agent.session.session_file}", markup=False)
+    elif _has_session_conflict(agent):
+        _show_session_conflict()
     else:
         console.print("[red][X] Error saving session[/red]")
 
@@ -286,7 +302,7 @@ def _cmd_load_session(agent: SearchAgent) -> None:
         console.print("[green][OK] Session loaded:[/green]")
         _print_session_counts(agent)
     else:
-        console.print("[yellow]⚠ No saved session found[/yellow]")
+        console.print("[yellow]⚠ No readable saved session found. The current conversation is unchanged.[/yellow]")
 
 
 def _cmd_export_memory() -> None:
@@ -328,6 +344,14 @@ def _cmd_export_report(agent: SearchAgent, query: str) -> None:
         console.print(f"[red][X] Export failed: {result['error']}[/red]")
 
 
+def _commit_settings(agent: SearchAgent, edited: dict) -> bool:
+    """Publish the new settings only after the config file has been replaced."""
+    if not save_config(edited, active_config_path(), previous=agent.config):
+        return False
+    agent.config = edited
+    return True
+
+
 def _cmd_settings(agent: SearchAgent) -> str | None:
     """Show the settings menu. Returns 'RESTART' if the agent should restart."""
     show_settings(agent.config)
@@ -335,13 +359,13 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     if not confirm("\n[cyan]Do you want to change the settings?[/cyan]", default=False):
         return None
 
-    agent.config = edit_settings(agent.config)
+    edited = edit_settings(deepcopy(agent.config))
 
     if not confirm("\n[cyan]Save settings?[/cyan]"):
         return None
 
-    # the file the session was started with, not ./config.json; without --model
-    save_config(config_for_saving(agent.config), active_config_path())
+    if not _commit_settings(agent, edited):
+        return None
 
     if confirm("\n[cyan]Restart agent to apply changes?[/cyan]"):
         console.print("[yellow]Agent is restarting...[/yellow]")
@@ -356,54 +380,68 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
 
     Returns "restart" when the model was changed and saved.
     """
-    llm = agent.config.setdefault("llm", {})
-    current = llm.get("model", "(none)")
+    llm = agent.config.get("llm", {})
+    current = llm.get("model") or "(none)"
     provider = configured_provider(agent.config)
     parts = query.split(maxsplit=1)
     wanted = parts[1].strip() if len(parts) > 1 else ""
+    local = provider == "ollama"
+    if wanted and (not wanted.isprintable() or (local and not valid_model_name(wanted))):
+        console.print("[red]Invalid model name.[/red]")
+        return None
 
-    if provider == "ollama":
-        installed, error = fetch_local_ollama_models(agent.config)
-    else:
-        installed, error = [], None
+    current = str(current)
+    current_tag = _with_default_tag(current) if local else current
+    wanted_tag = _with_default_tag(wanted) if local else wanted
+    if wanted and wanted_tag == current_tag:
+        console.print(f"[yellow]Model is already {escape(current)}.[/yellow]")
+        return None
 
+    installed, error = fetch_local_ollama_models(agent.config) if local else ([], "")
     if not wanted:
-        console.print(f"[cyan]Provider:[/cyan] {provider}")
-        console.print(f"[cyan]Model:[/cyan]    [bold]{current}[/bold]")
+        console.print(f"[cyan]Provider:[/cyan] {escape(provider)}")
+        console.print(f"[cyan]Model:[/cyan]    [bold]{escape(current)}[/bold]")
         if installed:
             lines = "\n".join(
-                f"  {'[green]*[/green]' if m == current else ' '} {m}" for m in installed
+                f"  {'[green]*[/green]' if _with_default_tag(m) == current_tag else ' '} {escape(m)}"
+                for m in installed
             )
             console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
             console.print("\n[dim]Switch with: /model <name>[/dim]")
         elif error:
-            console.print(f"[yellow]Could not list models: {error}[/yellow]")
+            console.print(f"[yellow]Could not list models: {escape(error)}[/yellow]")
+        elif local:
+            console.print("[yellow]No Ollama models installed.[/yellow]")
         return None
 
-    if wanted == current:
-        console.print(f"[yellow]Model is already {current}.[/yellow]")
-        return None
-    if installed and _with_default_tag(wanted) not in {_with_default_tag(m) for m in installed}:
+    if local and not error and wanted_tag not in {_with_default_tag(m) for m in installed}:
         console.print(
             f"[red]Model '{wanted}' is not installed.[/red] "
             f"[dim]Run: ollama pull {wanted}[/dim]"
         )
         return None
+    if error:
+        console.print(f"[yellow]Could not verify the model. {escape(error)}[/yellow]")
 
-    llm["model"] = wanted
-    save_config(config_for_saving(agent.config), active_config_path())
-    console.print(f"[green]Model changed: {current} → {wanted}. Agent is restarting...[/green]")
+    edited = {**agent.config, "llm": {**llm, "model": wanted}}
+    if not _commit_settings(agent, edited):
+        return None
+    console.print(f"[green]Model changed: {escape(current)} → {escape(wanted)}. Agent is restarting...[/green]")
     return "restart"
 
 
-def _cmd_restart(agent: SearchAgent) -> None:
+def _cmd_restart(agent: SearchAgent) -> bool:
     """Offer to save the session before the agent restarts."""
     console.print("[yellow]Agent is restarting...[/yellow]")
 
-    # Ask if session should be saved
     if confirm("[cyan]Save session before restart?[/cyan]"):
-        agent.save_session()
+        if not agent.save_session():
+            if _has_session_conflict(agent):
+                _show_session_conflict()
+            console.print("[red]Session save failed. Restart cancelled to keep the current conversation.[/red]")
+            return False
         console.print("[green][OK] Session saved[/green]")
+    return True
 
 
 # Commands that only call ``handler(agent)``. Handlers are stored by name and
@@ -452,6 +490,8 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
     if handler_name:
         try:
             globals()[handler_name](agent)
+        except RevisionConflict:
+            _show_session_conflict()
         except OSError:
             console.print("[red]The command could not finish. Check file permissions and available disk space.[/red]")
         return "handled"
@@ -471,8 +511,7 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
         return "handled"
 
     if command == "restart":
-        _cmd_restart(agent)
-        return "restart"
+        return "restart" if _cmd_restart(agent) else "handled"
 
     if command == "model" or command.startswith("model "):
         return _cmd_model(agent, query) or "handled"

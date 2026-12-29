@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from arena.config import config_hash
+from arena.drivers._fakes import isolated_paths
 from arena.drivers.base import Driver, DriverContext, DriverResult
 from core import telemetry
 
@@ -105,9 +106,7 @@ def build_live_config(
 
     # isolation: these always win over the profile
     workdir = context.workdir
-    paths = config.setdefault("paths", {})
-    paths["session_file"] = str(workdir / "session.json")
-    paths["embeddings_dir"] = str(workdir / "embeddings")
+    config.setdefault("paths", {}).update(isolated_paths(workdir))
     config.setdefault("memory", {})["file_path"] = str(workdir / "memory.json")
     return config, behaviour_hash
 
@@ -344,7 +343,8 @@ class LiveApiDriver(_LiveDriver):
             runtime.agent, runtime.multihop_agent, runtime.adaptive_query_processor, runtime.sessions = saved
 
         field_name = str(scenario_input.get("answer_field", "answer"))
-        answer = str(body.get(field_name, "") if isinstance(body, dict) else body or "")
+        # a JSON null answer must stay empty, not become the string "None"
+        answer = str((body.get(field_name) if isinstance(body, dict) else body) or "")
         last_json = requests[-1].get("json") or {}
         query = str(scenario_input.get("query") or last_json.get("query") or requests[-1]["path"])
         result = _answer_result(answer, query, scenario_input, behaviour_hash,

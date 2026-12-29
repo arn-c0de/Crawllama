@@ -302,7 +302,6 @@ def test_openai_compatible_client_handles_empty_choices():
     client = object.__new__(_OpenAICompatibleClient)
     client.model, client.provider, client.display_name = "m", "p", "P"
     client.temperature, client.max_tokens = 0.1, 10
-    client._preflight_truncate = lambda messages: messages
     client.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
         create=lambda **kw: SimpleNamespace(choices=[], usage=None))))
     with patch("core.cloud_llm_client._emit_openai_style_usage"):
@@ -424,14 +423,16 @@ async def test_reload_succeeds_when_a_dependent_fails(tmp_path, monkeypatch):
     data = json.loads(config.read_text())
     data["plugins"]["child"]["sha256"] = "0" * 64
     config.write_text(json.dumps(data))
-    async def finish_two_reloads(func, name):
-        result = func(name)
+    reload_once = manager.reload_plugin_with_result
+
+    def finish_two_reloads(name):
+        result = reload_once(name)
         assert manager.last_reload_failed_dependents == ["child"]
-        assert manager.reload_plugin(name) is not None
+        assert reload_once(name)[0] is not None
         return result
 
     monkeypatch.setattr(router, "get_plugin_manager", lambda: manager)
-    monkeypatch.setattr(router.asyncio, "to_thread", finish_two_reloads)
+    monkeypatch.setattr(manager, "reload_plugin_with_result", finish_two_reloads)
     response = await router.reload_plugin("base_dep")
     assert response["failed_dependents"] == ["child"]
     assert manager.last_reload_failed_dependents == []

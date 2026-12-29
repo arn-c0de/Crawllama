@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from arena.drivers._fakes import FakeLLM
+from arena.drivers._fakes import FakeLLM, offline_agent_config
 from arena.drivers.base import Driver, DriverContext, DriverResult
 from core import telemetry
 
@@ -41,12 +41,7 @@ class MultiHopDriver(Driver):
         query = str(scenario_input.get("query", ""))
         max_hops = int(scenario_input.get("max_hops", 1))
 
-        config = {
-            "llm": {"provider": "ollama", "model": "fake"},
-            "rag": {"enabled": False},
-            "cache": {"enabled": False},
-            "paths": {"embeddings_dir": str(context.workdir / "embeddings")},
-        }
+        config = offline_agent_config(context.workdir, session_file=False)
 
         telemetry.emit("agent.started", **{"arena.driver": self.name})
         agent = MultiHopReasoningAgent(config, max_hops=max_hops, enable_critique=False)

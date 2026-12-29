@@ -83,16 +83,43 @@ class AdaptiveQueryProcessor:
         """
         start_time = time.monotonic()
 
-        # Phase 1: determine the initial strategy. A doxxing request goes the
-        # cheapest way (LOW -> SearchAgent), whose privacy guard refuses it.
+        strategy, enable_escalation = self._initial_strategy(
+            query, force_complexity, enable_escalation, use_tools
+        )
+        result, strategy, attempt, escalation_history = self._run_with_escalation(
+            query, strategy, enable_escalation
+        )
+
+        if strategy["use_multihop"]:
+            session = getattr(self.agent, "session", None)
+            if isinstance(session, SessionManager):
+                record_multihop_answer(
+                    session, query, result, getattr(self.agent, "context_limit_small", DEFAULT_HISTORY_CHARS)
+                )
+
+        response = self._build_response(result, strategy, attempt, escalation_history, start_time)
+
+        logger.info(
+            f"Query processing completed | "
+            f"Complexity: {strategy['complexity']} | "
+            f"Agent: {strategy['agent_type']} | "
+            f"Attempts: {attempt} | "
+            f"Time: {response['metadata']['elapsed_time']:.2f}s"
+        )
+
+        return response
+
+    def _initial_strategy(
+        self, query: str, force_complexity: str | None, enable_escalation: bool, use_tools: bool
+    ) -> tuple[dict[str, Any], bool]:
+        """Apply guards and session constraints before invoking the classifier."""
         normalized = normalize_query_text(query) if isinstance(query, str) and len(query) <= MAX_QUERY_LENGTH else ""
-        route = session_route(normalized)
         tools_enabled = use_tools and getattr(self.agent, "enable_web", True)
         if (not normalized or not tools_enabled or is_private_person_lookup(normalized)
                 or is_prompt_injection_attempt(normalized)):
             force_complexity = "low"
             enable_escalation = False
-        elif route:
+        elif route := session_route(normalized):
             # Keep session commands and local documents on the single-pass agent.
             force_complexity = "mid" if route.use_tools else "low"
             enable_escalation = False
@@ -108,30 +135,7 @@ class AdaptiveQueryProcessor:
             strategy = self.adaptive_manager.search_fallback_strategy(strategy)
             enable_escalation = False
 
-        # Phase 2: execute, escalating to a stronger agent if needed
-        result, strategy, attempt, escalation_history = self._run_with_escalation(
-            query, strategy, enable_escalation
-        )
-
-        if strategy["use_multihop"]:
-            session = getattr(self.agent, "session", None)
-            if isinstance(session, SessionManager):
-                record_multihop_answer(
-                    session, query, result, getattr(self.agent, "context_limit_small", DEFAULT_HISTORY_CHARS)
-                )
-
-        # Phase 3: assemble the final response
-        response = self._build_response(result, strategy, attempt, escalation_history, start_time)
-
-        logger.info(
-            f"Query processing completed | "
-            f"Complexity: {strategy['complexity']} | "
-            f"Agent: {strategy['agent_type']} | "
-            f"Attempts: {attempt} | "
-            f"Time: {response['metadata']['elapsed_time']:.2f}s"
-        )
-
-        return response
+        return strategy, enable_escalation
 
     @staticmethod
     def _parse_forced_complexity(force_complexity: str | None) -> ComplexityLevel | None:
@@ -144,6 +148,26 @@ class AdaptiveQueryProcessor:
         except ValueError:
             logger.warning("Invalid complexity level: %s", force_complexity)  # lgtm[py/log-injection] - parameterized logging; false positive
             return None
+
+    def _next_strategy(
+        self, strategy: dict[str, Any], confidence: float | None, attempt: int
+    ) -> dict[str, Any] | None:
+        """Report an escalation only if the selected agent is available."""
+        escalate, candidate = self.adaptive_manager.should_escalate(
+            strategy, confidence=confidence, attempt_count=attempt,
+        )
+        if not escalate or (candidate and candidate["use_multihop"] and self.multihop_agent is None):
+            candidate = None
+        telemetry.emit(
+            "adaptive.decision", from_complexity=strategy["complexity"],
+            confidence=confidence, escalate=candidate is not None, attempt=attempt,
+        )
+        if candidate is not None:
+            telemetry.emit(
+                "adaptive.escalated",
+                **{"from": strategy["complexity"], "to": candidate["complexity"], "attempt": attempt},
+            )
+        return candidate
 
     def _run_with_escalation(
         self,
@@ -159,9 +183,20 @@ class AdaptiveQueryProcessor:
         attempt = 1
         escalation_history: list[dict[str, Any]] = []
 
-        while not strategy["use_multihop"]:
-            can_retry = enable_escalation and attempt < self.max_escalation_attempts
-            rollback = session_checkpoint(self.agent) if can_retry else None
+        if strategy["use_multihop"]:
+            # A query routed directly to MultiHop has no earlier answer to restore.
+            result = self._execute_strategy(query, strategy)
+            if result.get("fallback") == "multihop_empty":
+                strategy = self.adaptive_manager.search_fallback_strategy(strategy)
+                attempt += 1
+            return result, strategy, attempt, escalation_history
+
+        # Each retry starts from the same state. Keep the checkpoint through
+        # the final attempt so a failed retry cannot persist a partial turn.
+        can_escalate = enable_escalation and self.max_escalation_attempts > 1
+        rollback = session_checkpoint(self.agent) if can_escalate else None
+        while True:
+            can_retry = can_escalate and attempt < self.max_escalation_attempts
             result = self._execute_strategy(query, strategy)
             if result.get("error") and rollback:
                 rollback()
@@ -169,22 +204,10 @@ class AdaptiveQueryProcessor:
                 return result, strategy, attempt, escalation_history
 
             confidence = result.get("confidence")
-            escalate, next_strategy = self.adaptive_manager.should_escalate(
-                strategy, confidence=confidence, attempt_count=attempt,
-            )
-            if escalate and next_strategy["use_multihop"] and self.multihop_agent is None:
-                escalate = False
-            telemetry.emit(
-                "adaptive.decision", from_complexity=strategy["complexity"],
-                confidence=confidence, escalate=escalate, attempt=attempt,
-            )
-            if not escalate:
+            next_strategy = self._next_strategy(strategy, confidence, attempt)
+            if next_strategy is None:
                 return result, strategy, attempt, escalation_history
 
-            telemetry.emit(
-                "adaptive.escalated",
-                **{"from": strategy["complexity"], "to": next_strategy["complexity"], "attempt": attempt},
-            )
             escalation_history.append({
                 "attempt": attempt,
                 "from_agent": strategy["agent_type"],
@@ -211,13 +234,6 @@ class AdaptiveQueryProcessor:
             if rollback:
                 rollback()
             strategy = next_strategy
-
-        # A query routed directly to MultiHop has no earlier answer to restore.
-        result = self._execute_strategy(query, strategy)
-        if result.get("fallback") == "multihop_empty":
-            strategy = self.adaptive_manager.search_fallback_strategy(strategy)
-            attempt += 1
-        return result, strategy, attempt, escalation_history
 
     @staticmethod
     def _build_response(

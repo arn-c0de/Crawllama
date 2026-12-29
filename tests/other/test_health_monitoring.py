@@ -7,10 +7,10 @@ import sys
 from pathlib import Path
 
 # Add project root to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
-def test_imports():
+def check_imports():
     """Test that all modules can be imported."""
     print("Testing imports...")
     
@@ -31,7 +31,7 @@ def test_imports():
         return False
 
 
-def test_system_monitor():
+def check_system_monitor():
     """Test system monitoring."""
     print("\nTesting system monitor...")
     
@@ -64,7 +64,7 @@ def test_system_monitor():
         return False
 
 
-def test_component_checker():
+def check_component_checker():
     """Test component health checks."""
     print("\nTesting component checker...")
     
@@ -87,7 +87,7 @@ def test_component_checker():
         return False
 
 
-def test_performance_tracker():
+def check_performance_tracker():
     """Test performance tracking."""
     print("\nTesting performance tracker...")
     
@@ -120,7 +120,7 @@ def test_performance_tracker():
         return False
 
 
-def test_alert_system():
+def check_alert_system():
     """Test alert system."""
     print("\nTesting alert system...")
     
@@ -163,7 +163,7 @@ def test_alert_system():
         return False
 
 
-def test_decorator():
+def check_decorator():
     """Test monitoring decorator."""
     print("\nTesting @monitored decorator...")
     
@@ -199,7 +199,7 @@ def test_decorator():
         return False
 
 
-def test_integration():
+def check_integration():
     """Test integration helpers."""
     print("\nTesting integration helpers...")
     
@@ -225,6 +225,34 @@ def test_integration():
         return False
 
 
+def test_imports():
+    assert check_imports()
+
+
+def test_system_monitor():
+    assert check_system_monitor()
+
+
+def test_component_checker():
+    assert check_component_checker()
+
+
+def test_performance_tracker():
+    assert check_performance_tracker()
+
+
+def test_alert_system():
+    assert check_alert_system()
+
+
+def test_decorator():
+    assert check_decorator()
+
+
+def test_integration():
+    assert check_integration()
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -232,13 +260,13 @@ def main():
     print("="*60)
     
     tests = [
-        ("Imports", test_imports),
-        ("System Monitor", test_system_monitor),
-        ("Component Checker", test_component_checker),
-        ("Performance Tracker", test_performance_tracker),
-        ("Alert System", test_alert_system),
-        ("Decorator", test_decorator),
-        ("Integration", test_integration),
+        ("Imports", check_imports),
+        ("System Monitor", check_system_monitor),
+        ("Component Checker", check_component_checker),
+        ("Performance Tracker", check_performance_tracker),
+        ("Alert System", check_alert_system),
+        ("Decorator", check_decorator),
+        ("Integration", check_integration),
     ]
     
     results = []

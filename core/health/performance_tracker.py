@@ -14,6 +14,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import islice
 
 
 @dataclass
@@ -67,9 +68,8 @@ class PerformanceTracker:
         self._lock = threading.Lock()
         
         # Cache stats to avoid recalculation
-        self._cached_stats: dict[str, PerformanceStats] = {}
-        self._cache_time: dict[str, datetime] = {}
-        self._cache_ttl = timedelta(seconds=5)
+        self._cached_stats: dict[str, tuple[float, PerformanceStats]] = {}
+        self._cache_ttl = 5.0
 
     def record(self, operation: str, duration_ms: float, success: bool = True,
                details: dict | None = None):
@@ -107,25 +107,23 @@ class PerformanceTracker:
         Returns:
             PerformanceStats object or None if no data
         """
-        # Cache and metrics are read under the lock: record() invalidates the
-        # cache concurrently, so an unlocked check-then-read could KeyError.
         with self._lock:
             cached = self._cached_stats.get(operation)
-            cached_at = self._cache_time.get(operation)
-            if cached is not None and cached_at is not None and datetime.now() - cached_at < self._cache_ttl:
-                return cached
-
-            if operation not in self._metrics or len(self._metrics[operation]) == 0:
+            if cached is not None and time.monotonic() < cached[0]:
+                return cached[1]
+            history = self._metrics.get(operation)
+            if not history:
                 return None
+            metrics = list(history)
 
-            metrics = list(self._metrics[operation])
-
-        # Calculate stats outside the lock
         stats = self._calculate_stats(operation, metrics)
 
         with self._lock:
-            self._cached_stats[operation] = stats
-            self._cache_time[operation] = datetime.now()
+            # Each record appends a new object, even when the deque is full.
+            # A concurrent clear or append invalidates this snapshot.
+            current = self._metrics.get(operation)
+            if current and current[-1] is metrics[-1]:
+                self._cached_stats[operation] = (time.monotonic() + self._cache_ttl, stats)
 
         return stats
 
@@ -173,35 +171,30 @@ class PerformanceTracker:
                 last_updated=datetime.now()
             )
         
-        durations = [m.duration_ms for m in metrics]
-        sorted_durations = sorted(durations)
-        count = len(durations)
-        success_count = sum(1 for m in metrics if m.success)
+        sorted_durations = sorted(m.duration_ms for m in metrics)
+        count = len(metrics)
+        success_count = sum(m.success for m in metrics)
+        now = datetime.now()
+        cutoff = now - timedelta(minutes=self.window_minutes)
+        recent = [m.timestamp for m in metrics if m.timestamp >= cutoff]
+        throughput = 0.0
+        if recent and self.window_minutes > 0:
+            # Concurrent producers can append samples out of timestamp order.
+            span_minutes = (now - min(recent)).total_seconds() / 60.0
+            throughput = len(recent) / min(self.window_minutes, max(span_minutes, 1.0))
 
-        # Calculate throughput (operations in last N minutes)
-        cutoff_time = datetime.now() - timedelta(minutes=self.window_minutes)
-        recent_metrics = [m for m in metrics if m.timestamp >= cutoff_time]
-        
-        # Operations per minute over the window; spans shorter than a minute
-        # count as one minute so a single fresh call isn't reported as ~100/min.
-        if recent_metrics:
-            span_minutes = (datetime.now() - recent_metrics[0].timestamp).total_seconds() / 60.0
-            throughput = len(recent_metrics) / min(self.window_minutes, max(span_minutes, 1.0))
-        else:
-            throughput = 0.0
-        
         return PerformanceStats(
             operation=operation,
             count=count,
-            avg_duration_ms=statistics.mean(durations),
-            min_duration_ms=min(durations),
-            max_duration_ms=max(durations),
+            avg_duration_ms=statistics.mean(sorted_durations),
+            min_duration_ms=sorted_durations[0],
+            max_duration_ms=sorted_durations[-1],
             p50_duration_ms=_nearest_rank(sorted_durations, 0.50),
             p95_duration_ms=_nearest_rank(sorted_durations, 0.95),
             p99_duration_ms=_nearest_rank(sorted_durations, 0.99),
             success_rate=success_count / count * 100,
             throughput_per_min=throughput,
-            last_updated=datetime.now()
+            last_updated=now
         )
 
     def clear(self, operation: str | None = None):
@@ -219,25 +212,13 @@ class PerformanceTracker:
                 self._metrics.clear()
                 self._cached_stats.clear()
 
-    def get_recent_metrics(self, operation: str, 
-                          limit: int = 10) -> list[PerformanceMetric]:
-        """Get recent metrics for an operation.
-        
-        Args:
-            operation: Operation type
-            limit: Maximum number of metrics to return
-            
-        Returns:
-            List of recent metrics (newest first)
-        """
+    def get_recent_metrics(self, operation: str, limit: int = 10) -> list[PerformanceMetric]:
+        """Read at most the requested number of recent measurements, newest first."""
+        if limit <= 0:
+            return []
         with self._lock:
-            if operation not in self._metrics:
-                return []
-            
-            metrics = list(self._metrics[operation])
-        
-        # Return most recent metrics
-        return metrics[-limit:][::-1]
+            history = self._metrics.get(operation)
+            return list(islice(reversed(history), limit)) if history else []
 
     def get_operation_types(self) -> list[str]:
         """Get list of all tracked operation types.
@@ -269,12 +250,13 @@ class PerformanceTimer:
 
     def __enter__(self):
         """Start timing."""
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
+        self.success = True
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Stop timing and record."""
-        duration_ms = (time.time() - self.start_time) * 1000
+        duration_ms = (time.perf_counter() - self.start_time) * 1000
         
         # Mark as failed if exception occurred
         if exc_type is not None:

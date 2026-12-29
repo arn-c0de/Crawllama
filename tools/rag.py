@@ -5,15 +5,32 @@ import os
 from pathlib import Path
 
 import chromadb
+from chromadb.api.types import validate_metadatas
 from chromadb.config import Settings
 
-from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, rank_hybrid, search_variants
+from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, index_hits, rank_hybrid, search_variants
 from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
 
 # Collection settings: cosine distance, so relevance = 1 - distance
+DEFAULT_COLLECTION_NAME = "web_documents"
 _COLLECTION_METADATA = {"hnsw:space": "cosine"}
+
+
+def _validate_documents(texts: list[str], metadatas: list[dict] | None, ids: list[str] | None) -> None:
+    """Reject malformed input before embedding or writing any batch."""
+    if not isinstance(texts, list) or not texts:
+        raise ValueError("Expected a nonempty document list")
+    for name, values in (("metadatas", metadatas), ("ids", ids)):
+        if values is not None and (not isinstance(values, list) or len(values) != len(texts)):
+            raise ValueError(f"Expected one {name} item per document")
+    for values in (texts, ids):
+        if values is not None and any(not isinstance(value, str) or not value.strip() for value in values):
+            raise ValueError("Documents and IDs must be nonempty strings")
+    if metadatas is not None:
+        validate_metadatas(metadatas)
+
 
 def _dedupe_by_id(
     texts: list[str], metadatas: list[dict], ids: list[str]
@@ -51,10 +68,20 @@ def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
             try:
                 return method(self, *args, **kwargs)
             except Exception as e:
-                logger.error(f"{failed}: {e}")
+                logger.error("%s (%s)", failed, type(e).__name__)
                 return default()
         return wrapper
     return decorator
+
+
+def existing_document_count(directory: Path) -> int:
+    """Inspect an initialized local index without creating a collection or loading a model."""
+    settings = Settings(persist_directory=str(directory), anonymized_telemetry=False)
+    client = chromadb.PersistentClient(path=str(directory), settings=settings)
+    try:
+        return client.get_collection(name=DEFAULT_COLLECTION_NAME, embedding_function=None).count()
+    finally:
+        client.close()
 
 
 class RAGManager:
@@ -63,7 +90,7 @@ class RAGManager:
     def __init__(
         self,
         persist_dir: str = "data/embeddings",
-        collection_name: str = "web_documents",
+        collection_name: str = DEFAULT_COLLECTION_NAME,
         batch_size: int = 100,
         max_workers: int = 4
     ):
@@ -109,10 +136,10 @@ class RAGManager:
             logger.info(f"RAG initialized: collection={collection_name}, batch_size={batch_size}, models_dir={models_path}")
 
         except ImportError as e:
-            logger.error(f"ChromaDB not available: {e}")
+            logger.error("ChromaDB not available (%s)", type(e).__name__)
             self._enter_fallback_mode()
         except Exception as e:
-            logger.error(f"Failed to initialize ChromaDB: {e} - enabling fallback mode")
+            logger.error("Failed to initialize ChromaDB (%s) - enabling fallback mode", type(e).__name__)
             self._enter_fallback_mode()
 
     def _enter_fallback_mode(self) -> None:
@@ -139,16 +166,7 @@ class RAGManager:
             ids: Optional custom IDs (auto-generated if not provided)
             use_batch: Use batch processing for large document sets
         """
-        if not texts:
-            logger.warning("No texts to add")
-            return False
-
-        # Validate all rows before generating IDs or writing the first batch.
-        for name, values in (("metadatas", metadatas), ("ids", ids)):
-            if values is not None and len(values) != len(texts):
-                logger.warning("Expected %d %s entries, got %d", len(texts), name, len(values))
-                return False
-
+        _validate_documents(texts, metadatas, ids)
         if ids is None:
             ids = [hmac_sha256_hex(text) for text in texts]
         if metadatas is None:
@@ -216,27 +234,7 @@ class RAGManager:
 
         results = self.collection.query(**query_params)
 
-        # Format results with relevance score
-        formatted_results = []
-        for text, metadata, distance, doc_id in zip(
-            results["documents"][0],
-            results["metadatas"][0],
-            results["distances"][0],
-            results["ids"][0],
-            strict=True,
-        ):
-            relevance = 1.0 - distance  # Convert distance to relevance score
-
-            # Filter by minimum relevance
-            if relevance >= min_relevance:
-                formatted_results.append({
-                    "text": text,
-                    "metadata": metadata or {},
-                    "distance": distance,
-                    "relevance": relevance,
-                    "id": doc_id,
-                })
-
+        formatted_results = index_hits(results, min_relevance)
         logger.info(f"Found {len(formatted_results)} relevant documents (after filtering)")
         return formatted_results
 
@@ -330,7 +328,7 @@ def format_rag_results(results: list[dict], max_length: int = 300) -> str:
     formatted = []
     for i, result in enumerate(results, 1):
         source = (result.get("metadata") or {}).get("source", "unknown")
-        relevance = result.get("relevance", 1.0 - result.get("distance", 1.0))
+        relevance = result["relevance"] if "relevance" in result else 1.0 - result.get("distance", 1.0)
 
         # Truncate text intelligently (try to break at sentence)
         text = result['text']

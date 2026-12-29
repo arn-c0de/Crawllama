@@ -37,11 +37,3 @@ class LRUCache:
                 logger.debug(f"LRU cache evicted oldest entry: {oldest_key}")
             
             self.cache[key] = value
-            
-    def __contains__(self, key: str) -> bool:
-        """Check if key exists in cache."""
-        return key in self.cache
-        
-    def size(self) -> int:
-        """Get current cache size."""
-        return len(self.cache)

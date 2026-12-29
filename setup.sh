@@ -16,6 +16,9 @@ NC='\033[0m' # No Color
 
 # Absolute path to this project (used for the generated `crawllama` launcher).
 PROJECT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+# Everything below (uv sync, data/, .env, config.json) belongs into the project,
+# not into the directory the script happened to be called from.
+cd "$PROJECT_DIR"
 
 # Ensure uv is installed. uv manages the Python interpreter (pinned in
 # .python-version), the virtual environment (.venv) and every dependency
@@ -217,14 +220,16 @@ echo "[6/8] Setting up configuration..."
 # Setup .env
 if [ ! -f ".env" ]; then
     if [ -f ".env.example" ]; then
+        # Generate the key BEFORE creating .env: if this fails (set -e), a
+        # re-run must not find a .env that still holds the template placeholder.
+        # uv's Python is used because a system python3 may not exist.
+        echo -e "${YELLOW}[INFO]${NC} Generating secure API key..."
+        GENERATED_API_KEY=$(uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))")
+
         cp .env.example .env
         # Restrict secret file to owner read/write only.
         chmod 600 .env
         echo -e "${GREEN}[OK]${NC} Created .env from template (chmod 600)"
-
-        # Generate secure API key
-        echo -e "${YELLOW}[INFO]${NC} Generating secure API key..."
-        GENERATED_API_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
 
         # Replace placeholder with generated key in .env
         if [[ "$OSTYPE" == "darwin"* ]]; then

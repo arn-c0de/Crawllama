@@ -3,6 +3,11 @@
 import tkinter as tk
 from tkinter import ttk
 
+try:
+    from . import palette
+except ImportError:  # imported as a top-level module by a widget run as a script
+    import palette
+
 
 class DarkTheme:
     """Dark mode color scheme and styling."""
@@ -51,10 +56,10 @@ class DarkTheme:
     TREEVIEW_SELECT = '#094771'
 
     # Bright status colors for large indicators (cards, progress captions)
-    INDICATOR_PASSED = '#10b981'
-    INDICATOR_FAILED = '#ef4444'
-    INDICATOR_SKIPPED = '#6b7280'
-    INDICATOR_INFO = '#3b82f6'
+    INDICATOR_PASSED = palette.INDICATOR_PASSED
+    INDICATOR_FAILED = palette.INDICATOR_FAILED
+    INDICATOR_SKIPPED = palette.INDICATOR_SKIPPED
+    INDICATOR_INFO = palette.INDICATOR_INFO
 
     @classmethod
     def apply_to_root(cls, root: tk.Tk):
@@ -218,6 +223,18 @@ class DarkTheme:
         return tk.Frame(parent, **default_options)
 
     @classmethod
+    def text_colors(cls, bg: str | None = None) -> dict:
+        """Color and relief options shared by all text widgets (default background: BG_MEDIUM)."""
+        return {
+            'bg': bg or cls.BG_MEDIUM,
+            'fg': cls.TEXT_PRIMARY,
+            'insertbackground': cls.TEXT_PRIMARY,
+            'selectbackground': cls.TREEVIEW_SELECT,
+            'selectforeground': cls.TEXT_PRIMARY,
+            'relief': tk.FLAT,
+        }
+
+    @classmethod
     def create_text_widget(cls, parent, **kwargs) -> tk.Text:
         """
         Create a styled text widget.
@@ -229,15 +246,7 @@ class DarkTheme:
         Returns:
             Styled text widget
         """
-        default_options = {
-            'bg': cls.BG_MEDIUM,
-            'fg': cls.TEXT_PRIMARY,
-            'insertbackground': cls.TEXT_PRIMARY,
-            'selectbackground': cls.TREEVIEW_SELECT,
-            'selectforeground': cls.TEXT_PRIMARY,
-            'relief': tk.FLAT,
-            'borderwidth': 0
-        }
+        default_options = {**cls.text_colors(), 'borderwidth': 0}
         default_options.update(kwargs)
 
         return tk.Text(parent, **default_options)

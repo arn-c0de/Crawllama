@@ -14,6 +14,7 @@ import logging
 import math
 
 from core.osint._common import (
+    DNS_TIMEOUT,
     EMAIL_SYNTAX_RE,
     classify_severity,
     section_header,
@@ -218,7 +219,7 @@ class EmailIntelligence(BreachManagerMixin):
             logger.info(f"Domain {sanitize_for_logging(domain, 'domain')} resolves (no MX record)")
             return [f"{domain} (A record, implicit MX)"]
         except Exception as e:
-            logger.error(f"MX lookup error for {domain}: {e}")
+            logger.error(f"MX lookup error for {sanitize_for_logging(domain, 'domain')}: {type(e).__name__}")
             return []
 
     @staticmethod
@@ -235,8 +236,8 @@ class EmailIntelligence(BreachManagerMixin):
         except ImportError:
             return []
         resolver = dns.resolver.Resolver()
-        resolver.timeout = 5.0
-        resolver.lifetime = 5.0
+        resolver.timeout = DNS_TIMEOUT
+        resolver.lifetime = DNS_TIMEOUT
         try:
             answers = resolver.resolve(domain, 'MX')
         except dns.resolver.NXDOMAIN:
@@ -245,7 +246,7 @@ class EmailIntelligence(BreachManagerMixin):
         except dns.resolver.NoAnswer:
             return None
         except dns.exception.DNSException as e:
-            logger.debug(f"MX query failed for {domain}: {e}")
+            logger.debug(f"MX query failed for {sanitize_for_logging(domain, 'domain')}: {type(e).__name__}")
             return []
         hosts = [
             f"{r.preference} {r.exchange.to_text().rstrip('.')}"
@@ -274,7 +275,7 @@ class EmailIntelligence(BreachManagerMixin):
         """
         is_disp = domain.lower() in self.disposable_domains
         if is_disp:
-            logger.info(f"Disposable email domain detected: {domain}")
+            logger.info(f"Disposable email domain detected: {sanitize_for_logging(domain, 'domain')}")
         return is_disp
 
     def generate_variations(self, email: str) -> list[str]:
@@ -398,7 +399,7 @@ class EmailIntelligence(BreachManagerMixin):
             logger.info(f"Breach check complete: {sanitize_for_logging(email, 'email')} - Pwned: {results['pwned']}, Breaches: {results['breach_count']}")
 
         except Exception as e:
-            logger.error(f"Error checking breaches for {email}: {e}")
+            logger.error(f"Error checking breaches for {sanitize_for_logging(email, 'email')}: {type(e).__name__}")
             results['error'] = str(e)
             results['inconclusive'] = True
             results['severity'] = 'unknown'
@@ -590,7 +591,3 @@ class EmailIntelligence(BreachManagerMixin):
             return f"{{first}}_{{last}}@{domain}"
         else:
             return f"{{firstlast}}@{domain}"
-
-
-# Re-exported: EmailVulnerabilityIntel lives in core.osint.email_vuln
-from core.osint.email_vuln import EmailVulnerabilityIntel  # noqa: E402,F401

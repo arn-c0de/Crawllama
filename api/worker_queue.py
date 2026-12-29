@@ -7,6 +7,9 @@ from collections.abc import Callable, Hashable
 from typing import ParamSpec, TypeVar
 from weakref import WeakValueDictionary
 
+from utils.workers import drain_workers as drain_workers
+from utils.workers import run_worker
+
 P = ParamSpec("P")
 T = TypeVar("T")
 
@@ -16,42 +19,28 @@ _locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, Hashable], asyncio.
 _registry_lock = threading.Lock()
 
 
-async def run_serialized(key: Hashable, func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
-    """Offload one operation per key at a time, retaining the caller's context.
-
-    The synchronous operation may outlive its request. Keep its place in line
-    until it actually finishes so the next request cannot overtake it.
-    """
+def _lock_for(key: Hashable) -> asyncio.Lock:
     identity = (asyncio.get_running_loop(), key)
     with _registry_lock:
         lock = _locks.get(identity)
         if lock is None:
             lock = _locks[identity] = asyncio.Lock()
+        return lock
 
-    cancelled = threading.Event()
 
-    def invoke() -> T:
-        # A cancelled request still waiting for a free executor thread must
-        # not start a mutation (e.g. clear_session) after the caller has left.
-        if cancelled.is_set():
-            raise asyncio.CancelledError
-        return func(*args, **kwargs)
+async def run_serialized(key: Hashable, func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+    """Offload one operation per key at a time, retaining the caller's context."""
+    return await run_serialized_many((key,), func, *args, **kwargs)
 
-    await lock.acquire()
-    try:
-        worker = asyncio.create_task(asyncio.to_thread(invoke))
-    except BaseException:
-        lock.release()
-        raise
 
-    def finished(task: asyncio.Task[T]) -> None:
-        lock.release()
-        if not task.cancelled():
-            task.exception()  # Observe late errors even if the request was cancelled.
+async def run_serialized_many(
+    keys: tuple[Hashable, ...], func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Queue for all resources before taking an executor thread.
 
-    worker.add_done_callback(finished)
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        cancelled.set()
-        raise
+    Callers acquire resources in the same order (principal before agent).
+    Once dispatched, a worker owns the locks until its synchronous call ends,
+    even if the request awaiting it is cancelled.
+    """
+    locks = tuple(_lock_for(key) for key in dict.fromkeys(keys))
+    return await run_worker(locks, func, *args, **kwargs)

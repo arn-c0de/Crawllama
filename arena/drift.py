@@ -35,8 +35,8 @@ class DriftClassification:
     detail: str
 
 
-def _profile_changed(before: RunManifest, after: RunManifest) -> bool:
-    db, da = comparison_dimensions(before), comparison_dimensions(after)
+def _profile_changed(db: dict[str, str], da: dict[str, str]) -> bool:
+    """True if code or model differ between two runs' comparison dimensions."""
     return db["code"] != da["code"] or db["model"] != da["model"]
 
 
@@ -44,7 +44,7 @@ def classify_drift(before: RunManifest, after: RunManifest) -> DriftClassificati
     """Classify the drift between two runs; never guess on confounded inputs."""
     db, da = comparison_dimensions(before), comparison_dimensions(after)
     evidence_changed = db["evidence"] != da["evidence"]
-    profile_changed = _profile_changed(before, after)
+    profile_changed = _profile_changed(db, da)
 
     if not evidence_changed and not profile_changed:
         return DriftClassification(

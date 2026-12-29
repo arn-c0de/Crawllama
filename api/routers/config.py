@@ -1,28 +1,39 @@
 """Configuration endpoints (GET / PATCH /config, admin only)."""
-import asyncio
-import json
+from copy import deepcopy
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 
 from api import app_config
 from api.app_config import config, config_lock
-from api.dependencies import check_rate_limit, verify_csrf_token, verify_role
+from api.dependencies import ADMIN_READ, ADMIN_WRITE
 from api.errors import http_errors
 from api.models import ConfigUpdateRequest
 from api.validation import filter_sensitive_config
-from core.rbac_manager import Role
+from api.worker_queue import run_serialized
+from utils.config_file import (
+    ConfigConflict,
+    locked_config,
+    read_config_snapshot,
+    same_setting,
+    stage_config,
+    validate_setting,
+)
 from utils.private_files import private_file_writer
 
 router = APIRouter()
 
 
-@router.get("/config", dependencies=[Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))])
+def _read_filtered_config() -> dict:
+    with config_lock:
+        return filter_sensitive_config(config)
+
+
+@router.get("/config", dependencies=ADMIN_READ)
 async def get_config():
     """Get current configuration (sensitive values redacted)."""
     with http_errors("Failed to get config"):
-        with config_lock:
-            filtered_config = filter_sensitive_config(config)
+        filtered_config = await run_serialized(config_lock, _read_filtered_config)
 
         return {
             "status": "success",
@@ -99,50 +110,53 @@ def _validate_config_update(request: ConfigUpdateRequest) -> None:
                    f"expected {expected_type}"
         )
 
+    try:
+        validate_setting(request.category, request.key, request.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid setting: {exc}") from exc
 
-@router.patch("/config", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+
+def _persist_setting(request: ConfigUpdateRequest) -> Any:
+    """Merge one setting under the same cross-process lock used by the CLI."""
+    category, key = request.category, request.key
+    value = deepcopy(request.value)
+    with locked_config("config.json") as path:
+        try:
+            updated, revision = read_config_snapshot(path)
+        except (OSError, ValueError) as exc:
+            raise ConfigConflict("Cannot read configuration") from exc
+        section = updated.get(category)
+        if not isinstance(section, dict) or key not in section:
+            raise ConfigConflict("Setting removed on host")
+        current = section[key]
+        if not same_setting(current, config[category][key]) and not same_setting(current, value):
+            raise ConfigConflict("Setting changed on host")
+        section[key] = value
+        with private_file_writer(path) as stream:
+            stage_config(stream, updated, path, revision)
+    return value
+
+
+def _update_and_write_config(request: ConfigUpdateRequest) -> None:
+    """Publish to the running API only after replacing the file successfully."""
+    with config_lock:
+        _validate_config_update(request)
+        try:
+            value = _persist_setting(request)
+        except ConfigConflict as exc:
+            raise HTTPException(
+                status_code=409, detail="Configuration is busy, unreadable or has changed on the host"
+            ) from exc
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise HTTPException(status_code=400, detail="Configuration requires finite JSON values") from exc
+        config[request.category][request.key] = value
+
+
+@router.patch("/config", dependencies=ADMIN_WRITE)
 async def update_config(request: ConfigUpdateRequest):
     """Update configuration setting. (Admin only)"""
     with http_errors("Failed to update configuration. Please check your input."):
-        # Thread-safe config update; the write is atomic (tmp + rename) so a
-        # crash cannot truncate config.json, and runs off the event loop.
-        # The file is written from a copy first and the live config is only
-        # changed once the write succeeded.
-        def _update_and_write_config():
-            with config_lock:
-                _validate_config_update(request)
-                # Start from the file as it is now, not the startup snapshot:
-                # host edits since startup (e.g. a plugin's new sha256 before
-                # /plugins/{name}/reload) must survive an API update.
-                try:
-                    with open("config.json", encoding="utf-8") as current_file:
-                        updated = json.load(current_file)
-                except (OSError, ValueError) as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="config.json could not be read; refusing to overwrite it",
-                    ) from exc
-                if not isinstance(updated, dict):
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="config.json is not a JSON object; refusing to overwrite it",
-                    )
-                section = updated.get(request.category)
-                if (not isinstance(section, dict) or request.key not in section
-                        or not _accepts_setting(request, section[request.key])):
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"config.json setting {request.category}.{request.key} changed on the host",
-                    )
-                section[request.key] = request.value
-                with private_file_writer("config.json") as f:
-                    try:
-                        json.dump(updated, f, indent=2, allow_nan=False)
-                    except ValueError as exc:
-                        raise HTTPException(status_code=400, detail="Configuration requires finite JSON values") from exc
-                config[request.category][request.key] = request.value
-
-        await asyncio.to_thread(_update_and_write_config)
+        await run_serialized(config_lock, _update_and_write_config, request)
 
         # Never echo the submitted value.  PATCH is allowed to update keys
         # whose names contain credentials, and the request/response may be

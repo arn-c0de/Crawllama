@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.agent_runtime import close_clients
+
 
 def build_adaptive_system(
     config: dict,
@@ -25,15 +27,21 @@ def build_adaptive_system(
 
     # Classification precedes the search and can share its client and limits.
     llm = getattr(agent, "llm", None) if getattr(agent, "config", None) is config else None
-    if llm is None:
+    owns_client = llm is None
+    if owns_client:
         llm = create_llm_client_from_config(config.get("llm", {}))
-    return initialize_adaptive_system(
-        llm=llm,
-        agent=agent,
-        multihop_agent=multihop_agent,
-        system_monitor=system_monitor,
-        performance_tracker=performance_tracker,
-    )
+    try:
+        return initialize_adaptive_system(
+            llm=llm,
+            agent=agent,
+            multihop_agent=multihop_agent,
+            system_monitor=system_monitor,
+            performance_tracker=performance_tracker,
+        )
+    except BaseException:
+        if owns_client:
+            close_clients(llm)
+        raise
 
 
 def get_health_monitoring() -> tuple[Any, Any]:

@@ -5,6 +5,7 @@ Handles remember/forget/get/clear/search for all data categories.
 
 import ipaddress
 import re
+from copy import deepcopy
 from typing import Any
 
 from utils.logger import Logger
@@ -12,6 +13,7 @@ from utils.patterns import digits_only
 from utils.sanitize import sanitize_for_logging as _log_id
 
 from .constants import CATEGORIES, DEFAULT_USER_ID, find_email_entry, now_iso
+from .persistence import serialized_update
 
 logger = Logger.get(__name__)
 
@@ -71,6 +73,17 @@ def _ip_matches(stored: str, canonical: str) -> bool:
         return stored == canonical
 
 
+def memory_summary(data: dict) -> dict[str, Any]:
+    """Compute counts from a single committed version of the store."""
+    summary: dict[str, Any] = {
+        category: len(data.get(category, [])) for category in CATEGORIES
+    }
+    summary['created_at'] = data.get('created_at')
+    summary['last_updated'] = data.get('last_updated')
+    summary['total_entries'] = sum(summary[category] for category in CATEGORIES)
+    return summary
+
+
 class OperationsMixin:
     """Mixin providing all CRUD operations for memory categories."""
 
@@ -82,7 +95,7 @@ class OperationsMixin:
             **extra,
             'added_at': now_iso(),
             'user_id': user_id,
-            'metadata': dict(metadata or {}),
+            'metadata': deepcopy(metadata or {}),
         }
 
     def _replace_category(self, category: str, entries: list[dict]) -> bool:
@@ -93,6 +106,7 @@ class OperationsMixin:
         """Append one entry only if the updated store can be persisted."""
         return self._replace_category(category, [*self.data[category], entry])
 
+    @serialized_update
     def _store_if_new(self, category: str, entry: dict, user_id: str, is_duplicate=None) -> bool:
         """Store *entry* unless *category* already holds it; True if stored.
 
@@ -107,6 +121,7 @@ class OperationsMixin:
         self._enforce_quotas(category, user_id)
         return self._store_entry(category, entry)
 
+    @serialized_update
     def remember_email(self, email: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
         """
         Remember an email address.
@@ -140,7 +155,7 @@ class OperationsMixin:
                 emails = self.data['emails'].copy()
                 emails[emails.index(existing_entry)] = {
                     **existing_entry,
-                    'metadata': {**existing_entry.get('metadata', {}), **metadata},
+                    'metadata': {**existing_entry.get('metadata', {}), **entry['metadata']},
                     'last_updated': now_iso(),
                 }
                 if self._replace_category('emails', emails):
@@ -268,6 +283,7 @@ class OperationsMixin:
         logger.info("Remembered domain (user redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - User identifiers are not logged
         return True
 
+    @serialized_update
     def add_note(self, note: str, category: str | None = None, user_id: str = DEFAULT_USER_ID, metadata: dict | None = None) -> bool:
         """
         Add a custom note.
@@ -298,7 +314,7 @@ class OperationsMixin:
         }
 
         if metadata:
-            entry['metadata'] = metadata.copy()
+            entry['metadata'] = deepcopy(metadata)
 
         if not self._store_entry('notes', entry):
             return False
@@ -306,6 +322,7 @@ class OperationsMixin:
         logger.info(f"Added note ({len(note)} chars, category: {category}, user: {user_id})")
         return True
 
+    @serialized_update
     def _remove_matching(self, category: str, matches) -> bool:
         """Drop every entry of *category* for which ``matches(entry)`` is true.
 
@@ -374,6 +391,7 @@ class OperationsMixin:
         logger.info("Forgot note (text redacted)")
         return True
 
+    @serialized_update
     def clear_all(self) -> bool:
         """Clear all memory data."""
         candidate = self._default_data()
@@ -383,6 +401,7 @@ class OperationsMixin:
         logger.info("Cleared all memory")
         return True
 
+    @serialized_update
     def clear_category(self, category: str) -> bool:
         """
         Clear specific category.
@@ -412,31 +431,31 @@ class OperationsMixin:
         Returns:
             The full data dictionary
         """
-        return self.data
+        return deepcopy(self.data)
 
     def get_all_emails(self) -> list[dict]:
         """Get all remembered emails with breach information."""
-        return self.data.get('emails', [])
+        return deepcopy(self.data.get('emails', []))
 
     def get_all_phones(self) -> list[dict]:
         """Get all remembered phones."""
-        return self.data.get('phones', [])
+        return deepcopy(self.data.get('phones', []))
 
     def get_all_ips(self) -> list[dict]:
         """Get all remembered IPs."""
-        return self.data.get('ips', [])
+        return deepcopy(self.data.get('ips', []))
 
     def get_all_usernames(self) -> list[dict]:
         """Get all remembered usernames."""
-        return self.data.get('usernames', [])
+        return deepcopy(self.data.get('usernames', []))
 
     def get_all_domains(self) -> list[dict]:
         """Get all remembered domains."""
-        return self.data.get('domains', [])
+        return deepcopy(self.data.get('domains', []))
 
     def get_all_notes(self) -> list[dict]:
         """Get all notes."""
-        return self.data.get('notes', [])
+        return deepcopy(self.data.get('notes', []))
 
     def get_summary(self) -> dict[str, Any]:
         """
@@ -445,13 +464,7 @@ class OperationsMixin:
         Returns:
             Dictionary with counts and metadata
         """
-        summary: dict[str, Any] = {
-            category: len(self.data.get(category, [])) for category in CATEGORIES
-        }
-        summary['created_at'] = self.data.get('created_at')
-        summary['last_updated'] = self.data.get('last_updated')
-        summary['total_entries'] = sum(summary[category] for category in CATEGORIES)
-        return summary
+        return memory_summary(self.data)
 
     def search(self, query: str) -> dict[str, list[dict]]:
         """
@@ -463,13 +476,14 @@ class OperationsMixin:
         Returns:
             Dictionary with matching entries per category
         """
+        data = self.data
         query = query.lower()
         results: dict[str, list[dict]] = {category: [] for category in CATEGORIES}
 
         # Plain substring match on the stored value
         for category in ('emails', 'usernames', 'domains'):
             results[category] = [
-                entry for entry in self.data.get(category, []) if query in entry['value'].lower()
+                entry for entry in data.get(category, []) if query in entry['value'].lower()
             ]
 
         # Phones are stored normalized ("+49408222680"): also compare digits, with
@@ -478,7 +492,7 @@ class OperationsMixin:
         # "user123@x.de" are not a phone number.
         query_digits = digits_only(query).lstrip('0')
         phone_shaped = bool(_PHONE_QUERY_RE.fullmatch(query.strip())) and len(query_digits) >= 5
-        for phone in self.data.get('phones', []):
+        for phone in data.get('phones', []):
             if (
                 query in phone['value']
                 or query in str(phone.get('original', '')).lower()
@@ -492,12 +506,12 @@ class OperationsMixin:
             ip_query = _canonical_ip(query.strip())
         except ValueError:
             ip_query = None
-        for ip in self.data.get('ips', []):
+        for ip in data.get('ips', []):
             if query in ip['value'].lower() or (ip_query and _ip_matches(ip['value'], ip_query)):
                 results['ips'].append(ip)
 
-        for note in self.data.get('notes', []):
+        for note in data.get('notes', []):
             if query in note['text'].lower() or (note.get('category') and query in note['category'].lower()):
                 results['notes'].append(note)
 
-        return results
+        return deepcopy(results)

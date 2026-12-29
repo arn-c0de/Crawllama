@@ -4,9 +4,30 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 from dotenv import load_dotenv, set_key
+from filelock import FileLock
 
-# API keys this module validates and loads
-MANAGED_API_KEYS = ("SERPER_API_KEY", "BRAVE_API_KEY", "OPENAI_API_KEY")
+from utils.private_files import chmod_quietly, private_file_writer
+
+# API keys this module manages: validated by validate_keys() and asked for,
+# in this order, by setup_interactive().
+_API_KEY_INFO = {
+    "SERPER_API_KEY": {
+        "description": "Serper API (for Google Search)",
+        "url": "https://serper.dev",
+        "optional": True,
+    },
+    "BRAVE_API_KEY": {
+        "description": "Brave Search API",
+        "url": "https://brave.com/search/api/",
+        "optional": True,
+    },
+    "OPENAI_API_KEY": {
+        "description": "OpenAI API (for embeddings)",
+        "url": "https://platform.openai.com",
+        "optional": True,
+    },
+}
+MANAGED_API_KEYS = tuple(_API_KEY_INFO)
 
 
 class SecureConfig:
@@ -28,26 +49,23 @@ class SecureConfig:
         self.encryption_key_path = Path(encryption_key_path)
         load_dotenv(self.env_path)
 
-    def _get_or_create_encryption_key(self) -> bytes:
-        """
-        Get or create encryption key.
+    def _read_encryption_key(self) -> bytes:
+        self._restrict_permissions(self.encryption_key_path)
+        return self.encryption_key_path.read_bytes()
 
-        Returns:
-            Encryption key bytes
-        """
-        if self.encryption_key_path.exists():
-            self._restrict_permissions(self.encryption_key_path)
-            with open(self.encryption_key_path, "rb") as f:
-                return f.read()
-        else:
+    def _get_or_create_encryption_key(self) -> bytes:
+        """Publish the first Fernet key atomically and reuse it across CLI processes."""
+        path = self.encryption_key_path
+        if path.exists():
+            return self._read_encryption_key()
+
+        with FileLock(f"{path}.lock", timeout=10, mode=0o600):
+            if path.exists():
+                return self._read_encryption_key()
             key = Fernet.generate_key()
-            # Create with owner-only permissions before writing the secret.
-            fd = os.open(
-                self.encryption_key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
-            )
-            with os.fdopen(fd, "wb") as f:
-                f.write(key)
-            self._restrict_permissions(self.encryption_key_path)
+            with private_file_writer(path) as stream:
+                stream.write(key.decode("ascii"))
+            self._restrict_permissions(path)
             # Make file hidden on Windows
             if os.name == 'nt':
                 import ctypes
@@ -61,11 +79,7 @@ class SecureConfig:
         """Restrict a secret file to owner read/write only (POSIX)."""
         if os.name == 'nt':
             return
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            # Best effort: some filesystems (e.g. mounted FAT/NTFS) ignore chmod.
-            pass
+        chmod_quietly(path)
 
     def encrypt_value(self, value: str) -> str:
         """
@@ -91,7 +105,7 @@ class SecureConfig:
         Returns:
             Decrypted value
         """
-        key = self._get_or_create_encryption_key()
+        key = self._read_encryption_key()
         f = Fernet(key)
         return f.decrypt(encrypted_value.encode()).decode()
 
@@ -166,25 +180,7 @@ class SecureConfig:
         console.print("\n[bold cyan]API Key Setup[/bold cyan]")
         console.print("Configure your API keys for external services.\n")
 
-        keys_config = {
-            "SERPER_API_KEY": {
-                "description": "Serper API (for Google Search)",
-                "url": "https://serper.dev",
-                "optional": True
-            },
-            "BRAVE_API_KEY": {
-                "description": "Brave Search API",
-                "url": "https://brave.com/search/api/",
-                "optional": True
-            },
-            "OPENAI_API_KEY": {
-                "description": "OpenAI API (for embeddings)",
-                "url": "https://platform.openai.com",
-                "optional": True
-            }
-        }
-
-        for key_name, config in keys_config.items():
+        for key_name, config in _API_KEY_INFO.items():
             console.print(f"\n[yellow]{config['description']}[/yellow]")
             console.print(f"[dim]Get your key at: {config['url']}[/dim]")
 
@@ -215,21 +211,3 @@ class SecureConfig:
         for key, valid in results.items():
             status = "[green]✓[/green]" if valid else "[red]✗[/red]"
             console.print(f"{status} {key}")
-
-
-def load_from_env() -> dict[str, str | None]:
-    """
-    Load all API keys from environment.
-
-    Returns:
-        Dictionary with key names and values
-    """
-    config = SecureConfig()
-    result = {}
-    for key in MANAGED_API_KEYS:
-        value = config.get_api_key(key)
-        if not value:
-            value = config.get_api_key(key, encrypted=True)
-        result[key] = value
-
-    return result

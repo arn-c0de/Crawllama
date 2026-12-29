@@ -1,4 +1,7 @@
 #!/bin/bash
+# Any failing copy aborts: the final check used to see only the last "cp".
+set -e
+trap 'echo "Failed to install Git hooks." >&2' ERR
 # Get script directory and change to root
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR/.."
@@ -14,9 +17,4 @@ chmod +x .git/hooks/pre-push
 cp .git-hooks/pre-commit.bat .git/hooks/pre-commit.bat
 cp .git-hooks/pre-push.bat .git/hooks/pre-push.bat
 
-if [ $? -eq 0 ]; then
-    echo "Git hooks installed successfully!"
-else
-    echo "Failed to install Git hooks."
-    exit 1
-fi
+echo "Git hooks installed successfully!"

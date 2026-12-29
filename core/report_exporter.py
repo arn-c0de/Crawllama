@@ -1,15 +1,13 @@
 """Report exporter for saving generated OSINT/research reports to file."""
-import os
 import re
 from datetime import datetime
-from itertools import count
 from pathlib import Path
 from typing import Any
 
 from rich.errors import StyleSyntaxError
 from rich.style import Style
 
-from utils.private_files import chmod_quietly
+from utils.private_files import chmod_quietly, private_file_writer, reserve_export_paths
 from utils.secure_config import SecureConfig
 
 EXPORT_DIR = Path("data/exports")
@@ -45,23 +43,11 @@ def _write_encrypted_report(path: Path, body: str) -> Path:
     """Encrypt a report and create its file with owner-only permissions."""
     config = SecureConfig(encryption_key_path=REPORT_KEY_PATH)
     encrypted_body = config.encrypt_value(body)
-    # Reserve the name atomically. Two exports in the same second must
-    # never truncate one another, even across concurrent CLI processes.
-    for index in count():
-        candidate = path if index == 0 else path.with_name(
-            f"{path.name.split('.')[0]}-{index}{''.join(path.suffixes)}"
-        )
-        try:
-            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            continue
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as report_file:
-                report_file.write(encrypted_body)
-        except BaseException:
-            candidate.unlink(missing_ok=True)
-            raise
-        chmod_quietly(candidate, 0o600)
+    extension = "".join(path.suffixes)
+    base = path.with_name(path.name.removesuffix(extension))
+    with reserve_export_paths(base, extension) as (candidate,):
+        with private_file_writer(candidate) as report_file:
+            report_file.write(encrypted_body)
         return candidate
 
 
@@ -134,9 +120,11 @@ def export_report(
         return {"success": False, "error": f"Unknown format '{fmt}'. Use 'md' or 'txt'."}
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    out_path = _generate_filepath(fmt)
 
     body = _build_markdown(query, content, timestamp) if fmt == "md" else _build_plaintext(query, content, timestamp)
 
-    out_path = _write_encrypted_report(out_path, body)
+    try:
+        out_path = _write_encrypted_report(_generate_filepath(fmt), body)
+    except (OSError, ValueError):
+        return {"success": False, "error": "Could not save report. Check the export directory and encryption key."}
     return {"success": True, "path": str(out_path), "format": fmt}

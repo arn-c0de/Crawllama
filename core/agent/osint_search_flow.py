@@ -4,6 +4,8 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
+from core.agent.constants import DEFAULT_SEARCH_REGION, compaction_limits
+
 logger = logging.getLogger("crawllama")
 
 # Parsed-query attribute -> label, in report order
@@ -47,15 +49,12 @@ class SearchOSINTMixin:
         osint_config = self.agent.config.get("osint", {})
         search_config = self.agent.config.get("search", {})
         max_results = osint_config.get("max_results", 25)
-        default_region = search_config.get("region", "de-de")
+        default_region = search_config.get("region", DEFAULT_SEARCH_REGION)
         safesearch = osint_config.get("safesearch", "strict")
         ranking_profile = osint_config.get(
             "ranking_profile",
             search_config.get("ranking_profile", "osint")
         )
-        session_max_results = osint_config.get("session_max_results", 8)
-        context_max_results = osint_config.get("context_max_results", 6)
-        max_snippet_chars = osint_config.get("max_snippet_chars", 220)
         region = resolve_region_from_preferences(
             default_region=default_region,
             region=getattr(parsed, "region", None),
@@ -64,7 +63,7 @@ class SearchOSINTMixin:
         )
 
         logger.info(
-            f"Executing OSINT search: {search_query} (max_results={max_results}, region={region}, safesearch={safesearch})"
+            f"Executing OSINT search (max_results={max_results}, region={region}, safesearch={safesearch})"
         )
         results = search_with_fallback(
             search_query,
@@ -78,9 +77,7 @@ class SearchOSINTMixin:
             context_results = self.agent._store_compact_search_results(
                 results,
                 search_query,
-                session_max_results=session_max_results,
-                context_max_results=context_max_results,
-                max_snippet_chars=max_snippet_chars,
+                **compaction_limits(osint_config),
                 label="OSINT search",
             )
 

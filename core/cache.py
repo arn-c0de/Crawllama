@@ -1,23 +1,52 @@
 """Cache manager for web content and search results."""
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
 import os
+import re
+import stat
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from core import telemetry
-from utils.private_files import private_file_writer
+from utils.private_files import FileRevision, path_lock, private_file_writer, revision_from_stat
 from utils.units import BYTES_PER_MB
 
 logger = logging.getLogger("crawllama")
 
 # Maximum entries in the in-memory LRU cache
 _MEM_LRU_MAX = 128
+_ENTRY_NAME = re.compile(r"[0-9a-f]{64}\.json")
+
+
+def _regular_revision(path: Path) -> FileRevision | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return revision_from_stat(info)
+
+
+class _MemoryEntry(NamedTuple):
+    timestamp: datetime
+    value: str | int | float | bytes | None
+    revision: FileRevision
+
+    @classmethod
+    def snapshot(cls, timestamp: datetime, content: Any, raw: bytes, revision: FileRevision):
+        # Page text and other immutable scalars need no JSON decoding on hits.
+        value = content if type(content) in (str, int, float, bool, type(None)) else raw
+        return cls(timestamp, value, revision)
+
+    def content(self) -> Any:
+        if isinstance(self.value, bytes):
+            return json.loads(self.value)["content"]
+        return self.value
 
 
 class CacheManager:
@@ -39,9 +68,11 @@ class CacheManager:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ttl = timedelta(hours=ttl_hours)
-        self.max_size_bytes = max_size_mb * BYTES_PER_MB
-        # In-memory LRU: key_hash -> (timestamp, content)
-        self._mem_cache: OrderedDict[str, tuple[datetime, Any]] = OrderedDict()
+        self.max_size_bytes = max(0, int(max_size_mb * BYTES_PER_MB))
+        # Keep disk updates and LRU changes together across worker threads.
+        self._lock = path_lock(self.cache_dir)
+        # Keep immutable JSON snapshots so callers cannot mutate subsequent hits.
+        self._mem_cache: OrderedDict[str, _MemoryEntry] = OrderedDict()
         logger.info(f"Cache initialized: {self.cache_dir} (TTL: {ttl_hours}h, Max size: {max_size_mb}MB)")
 
     @classmethod
@@ -54,7 +85,8 @@ class CacheManager:
             max_size_mb=cache_config.get("max_size_mb", 500),
         )
 
-    def _get_key(self, identifier: str) -> str:
+    @staticmethod
+    def _get_key(identifier: str) -> str:
         """
         Generate hash key for cache file.
 
@@ -86,22 +118,42 @@ class CacheManager:
         Returns:
             Cached content or None if expired/not found
         """
-        resolved, content, key_hash, cache_file = self._locate(key, emit_miss=True)
-        if resolved:
+        return self._get(key, emit_miss=True)
+
+    def _get(self, key: str, *, emit_miss: bool) -> Any:
+        with self._lock:
+            resolved, content, key_hash, cache_file = self._locate(key, emit_miss=emit_miss)
+            if resolved:
+                return content
+
+            snapshot = self._read_entry(cache_file)
+            if snapshot is None:
+                return None
+            raw, revision = snapshot
+            entry = self._parse_entry(raw, key_hash)
+            if entry is None or self._expired(entry[0]):
+                self._discard_entry(cache_file, revision)
+                self._emit_lookup("corrupt" if entry is None else "expired", "disk", key_hash)
+                return None
+
+            timestamp, content = entry
+            self._mem_cache_put(key_hash, _MemoryEntry.snapshot(timestamp, content, raw, revision), touch=True)
+            self._emit_lookup("hit", "disk", key_hash)
             return content
 
-        raw = self._read_entry(cache_file)
-        return self._decode_entry(raw, cache_file, key_hash) if raw is not None else None
-
-    @staticmethod
-    def _read_entry(cache_file: Path) -> bytes | None:
-        """Keep I/O failures separate from corrupt data, which can be discarded."""
-        try:
-            return cache_file.read_bytes()
-        except FileNotFoundError:
+    def _read_entry(self, cache_file: Path) -> tuple[bytes, FileRevision] | None:
+        """Bound reads to the configured quota, including files grown after stat."""
+        revision = _regular_revision(cache_file)
+        if revision is None or revision.size > self.max_size_bytes:
             return None
-        except OSError as e:
-            logger.error(f"Cache read error: {e}")
+        try:
+            with cache_file.open("rb") as stream:
+                raw = stream.read(revision.size + 1)
+            if len(raw) != revision.size or _regular_revision(cache_file) != revision:
+                return None
+            return raw, revision
+        except OSError as exc:
+            logger.warning("Cache read failed (%s)", type(exc).__name__)
             return None
 
     def _locate(self, key: str, *, emit_miss: bool) -> tuple[bool, Any, str, Path]:
@@ -125,23 +177,20 @@ class CacheManager:
         return False, None, key_hash, cache_file
 
     def _entry_files(self):
-        """All entry files currently on disk."""
-        return self.cache_dir.glob("*.json")
+        """Only files in the cache key namespace belong to this manager."""
+        return (path for path in self.cache_dir.glob("*.json") if _ENTRY_NAME.fullmatch(path.name))
 
     def _mem_lookup(self, key_hash: str) -> tuple[bool, Any]:
-        """Return (found, content) from the in-memory LRU, dropping expired entries."""
+        """Invalidate stale snapshots after another writer replaces or clears a key."""
         entry = self._mem_cache.get(key_hash)
         if entry is None:
             return False, None
-        ts, content = entry
-        if self._expired(ts):
+        if self._expired(entry.timestamp) or _regular_revision(self._entry_path(key_hash)) != entry.revision:
             self._mem_cache.pop(key_hash, None)
             return False, None
-        self._mem_cache.move_to_end(key_hash)
-        self._touch(key_hash)
-        logger.debug("Cache hit (memory)")
+        self._mem_cache_put(key_hash, entry, touch=True)
         self._emit_lookup("hit", "memory", key_hash)
-        return True, content
+        return True, entry.content()
 
     def _expired(self, timestamp: datetime) -> bool:
         # Legacy entries have local naive times. ISO timestamps with an explicit
@@ -149,15 +198,21 @@ class CacheManager:
         return datetime.now(timestamp.tzinfo) - timestamp > self.ttl
 
     @staticmethod
-    def _parse_entry(raw: bytes | str) -> tuple[datetime, Any] | None:
+    def _parse_entry(raw: bytes | str, key_hash: str) -> tuple[datetime, Any] | None:
         try:
             data = json.loads(raw)
+            if "key" in data and (
+                not isinstance(data["key"], str) or CacheManager._get_key(data["key"]) != key_hash
+            ):
+                return None
             return datetime.fromisoformat(data["timestamp"]), data["content"]
         except (KeyError, ValueError, TypeError, RecursionError):
             logger.warning("Ignoring corrupt cache entry")
             return None
 
-    def _discard_entry(self, cache_file: Path) -> bool:
+    def _discard_entry(self, cache_file: Path, revision: FileRevision) -> bool:
+        if _regular_revision(cache_file) != revision:
+            return False
         self._mem_cache.pop(cache_file.stem, None)
         try:
             cache_file.unlink()
@@ -168,44 +223,36 @@ class CacheManager:
             logger.warning("Cache cleanup failed: %s", e)
             return False
 
-    def _decode_entry(self, raw: bytes | str, cache_file: Path, key_hash: str) -> Any:
-        """Decode a disk entry: TTL check, LRU promotion, corrupt-file cleanup."""
-        entry = self._parse_entry(raw)
-        if entry is None or self._expired(entry[0]):
-            self._discard_entry(cache_file)
-            self._emit_lookup("corrupt" if entry is None else "expired", "disk", key_hash)
-            return None
-
-        cached_time, content = entry
-        self._mem_cache_put(key_hash, cached_time, content)
-        self._touch(key_hash)
-        logger.debug("Cache hit (disk)")
-        self._emit_lookup("hit", "disk", key_hash)
-        return content
-
     def _touch(self, key_hash: str) -> None:
-        """Mark a disk entry as recently used.
-
-        Size eviction drops the oldest mtime first; without this, hits never
-        refreshed it and the "LRU" evicted the most-used entries first (FIFO).
-        The TTL is unaffected: it is read from the stored timestamp.
-        """
-        with contextlib.suppress(OSError):
-            os.utime(self._entry_path(key_hash))
+        """Refresh eviction age without changing the embedded expiration time."""
+        try:
+            os.utime(self._entry_path(key_hash), follow_symlinks=False)
+        except (OSError, NotImplementedError):
+            pass
 
     @staticmethod
-    def _serialize_entry(key: str, content: Any, now: datetime) -> str:
-        """JSON text of a cache entry (raises TypeError/ValueError if not serializable)."""
-        return json.dumps({"timestamp": now.isoformat(), "key": key, "content": content}, ensure_ascii=False, indent=2)
+    def _serialize_entry(key: str, content: Any, now: datetime) -> bytes:
+        data = {"timestamp": now.isoformat(), "key": key, "content": content}
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
     @staticmethod
-    def _write_payload(cache_file: Path, payload: str) -> None:
+    def _write_payload(cache_file: Path, payload: bytes) -> FileRevision:
         with private_file_writer(cache_file) as stream:
-            stream.write(payload)
+            stream.buffer.write(payload)
+            stream.flush()
+            info = os.fstat(stream.fileno())
+            return revision_from_stat(info)
 
-    def _mem_cache_put(self, key_hash: str, timestamp: datetime, content: Any):
-        """Add entry to in-memory LRU, evicting oldest if at capacity."""
-        self._mem_cache[key_hash] = (timestamp, content)
+    def _mem_cache_put(self, key_hash: str, entry: _MemoryEntry, *, touch: bool = False):
+        """Promote a validated snapshot, tracking our own mtime changes."""
+        if touch:
+            self._touch(key_hash)
+            revision = _regular_revision(self._entry_path(key_hash))
+            if revision is None or entry.revision._replace(modified_ns=revision.modified_ns) != revision:
+                self._mem_cache.pop(key_hash, None)
+                return
+            entry = entry._replace(revision=revision)
+        self._mem_cache[key_hash] = entry
         self._mem_cache.move_to_end(key_hash)
         while len(self._mem_cache) > _MEM_LRU_MAX:
             self._mem_cache.popitem(last=False)
@@ -218,70 +265,42 @@ class CacheManager:
             key: Cache key
             content: Content to cache (must be JSON-serializable)
         """
-        key_hash = self._get_key(key)
-        cache_file = self._entry_path(key_hash)
-        now = datetime.now()
+        with self._lock:
+            key_hash = self._get_key(key)
+            cache_file = self._entry_path(key_hash)
+            now = datetime.now()
 
-        try:
-            payload = self._serialize_entry(key, content, now)
-            # Atomic write (tmp + rename): a crash mid-write cannot leave a
-            # truncated cache entry behind.
-            self._write_payload(cache_file, payload)
-        except (TypeError, ValueError, OSError) as e:
-            logger.error(f"Cache write error: {e}")
-            return
+            try:
+                payload = self._serialize_entry(key, content, now)
+                if len(payload) > self.max_size_bytes:
+                    logger.debug("Skipping cache entry larger than the cache quota")
+                    return
+                revision = self._write_payload(cache_file, payload)
+            except (TypeError, ValueError, RecursionError, OSError) as exc:
+                logger.warning("Cache write failed (%s)", type(exc).__name__)
+                return
 
-        self._mem_cache_put(key_hash, now, content)
-        logger.debug("Cached")
-        self._enforce_cache_limit()
+            self._mem_cache_put(key_hash, _MemoryEntry.snapshot(now, content, payload, revision))
+            logger.debug("Cached")
+            self._enforce_cache_limit()
+
+    def _inventory(self):
+        for path in self._entry_files():
+            revision = _regular_revision(path)
+            if revision is not None:
+                yield path, revision
 
     def _enforce_cache_limit(self) -> None:
-        """
-        Enforce cache size limit using LRU (Least Recently Used) eviction.
-
-        Deletes oldest cache files if total size exceeds max_size_bytes.
-        Uses a single stat() pass to avoid redundant filesystem calls.
-        """
-        # Single stat() pass: collect (path, size, mtime) tuples
-        file_info = []
-        total_size = 0
-        for f in self._entry_files():
-            try:
-                st = f.stat()
-                file_info.append((f, st.st_size, st.st_mtime))
-                total_size += st.st_size
-            except OSError:
-                continue
-
-        if total_size <= self.max_size_bytes:
-            return  # Within limit, nothing to do
-
-        # Sort by modification time (oldest first)
-        file_info.sort(key=lambda x: x[2])
-
-        # Delete oldest files until we're under the limit
-        freed_bytes = 0
-        deleted_count = 0
-        for cache_file, file_size, _ in file_info:
-            if total_size <= self.max_size_bytes:
+        """Evict the least recently used files, skipping concurrent replacements."""
+        entries = list(self._inventory())
+        total = sum(revision.size for _, revision in entries)
+        if total <= self.max_size_bytes:
+            return
+        for path, revision in sorted(entries, key=lambda item: item[1].modified_ns):
+            if self._discard_entry(path, revision):
+                total -= revision.size
+            if total <= self.max_size_bytes:
                 break
-
-            try:
-                cache_file.unlink()
-                # Evict from memory LRU too
-                key_hash = cache_file.stem
-                self._mem_cache.pop(key_hash, None)
-            except OSError:
-                continue
-            total_size -= file_size
-            freed_bytes += file_size
-            deleted_count += 1
-
-        if deleted_count > 0:
-            logger.info(
-                f"Cache limit enforcement: deleted {deleted_count} old entries "
-                f"(freed {freed_bytes / BYTES_PER_MB:.2f} MB)"
-            )
 
     def clear(self) -> int:
         """
@@ -290,14 +309,11 @@ class CacheManager:
         Returns:
             Number of files deleted
         """
-        count = 0
-        for cache_file in self._entry_files():
-            cache_file.unlink(missing_ok=True)
-            count += 1
-
-        self._mem_cache.clear()
-        logger.info(f"Cache cleared: {count} files deleted")
-        return count
+        with self._lock:
+            count = sum(self._discard_entry(path, rev) for path, rev in self._inventory())
+            self._mem_cache.clear()
+            logger.info(f"Cache cleared: {count} files deleted")
+            return count
 
     def clear_expired(self) -> int:
         """
@@ -306,17 +322,19 @@ class CacheManager:
         Returns:
             Number of files deleted
         """
-        count = 0
-        for cache_file in self._entry_files():
-            raw = self._read_entry(cache_file)
-            if raw is None:
-                continue
-            entry = self._parse_entry(raw)
-            if entry is None or self._expired(entry[0]):
-                count += int(self._discard_entry(cache_file))
+        with self._lock:
+            count = 0
+            for cache_file in self._entry_files():
+                snapshot = self._read_entry(cache_file)
+                if snapshot is None:
+                    continue
+                raw, revision = snapshot
+                entry = self._parse_entry(raw, cache_file.stem)
+                if entry is None or self._expired(entry[0]):
+                    count += int(self._discard_entry(cache_file, revision))
 
-        logger.info(f"Expired cache cleared: {count} files deleted")
-        return count
+            logger.info(f"Expired cache cleared: {count} files deleted")
+            return count
 
     def get_stats(self) -> dict[str, Any]:
         """
@@ -325,54 +343,25 @@ class CacheManager:
         Returns:
             Dictionary with cache stats
         """
-        sizes = []
-        for f in self._entry_files():
-            try:
-                sizes.append(f.stat().st_size)
-            except FileNotFoundError:
-                continue  # removed between glob() and stat()
-        total_size = sum(sizes)
+        with self._lock:
+            total_files = total_size = 0
+            for _, revision in self._inventory():
+                total_size += revision.size
+                total_files += 1
 
-        return {
-            "total_files": len(sizes),
-            "total_size_bytes": total_size,
-            "total_size_mb": round(total_size / BYTES_PER_MB, 2),
-            "memory_entries": len(self._mem_cache),
-            "memory_max": _MEM_LRU_MAX,
-            "cache_dir": str(self.cache_dir)
-        }
+            return {
+                "total_files": total_files,
+                "total_size_bytes": total_size,
+                "total_size_mb": round(total_size / BYTES_PER_MB, 2),
+                "memory_entries": len(self._mem_cache),
+                "memory_max": _MEM_LRU_MAX,
+                "cache_dir": str(self.cache_dir)
+            }
 
     async def async_get(self, key: str) -> Any:
-        """
-        Async version of get(), with the disk read offloaded to a thread.
-
-        Checks in-memory LRU first, then falls back to disk.
-        """
-        resolved, content, key_hash, cache_file = self._locate(key, emit_miss=False)
-        if resolved:
-            return content
-        raw = await asyncio.to_thread(self._read_entry, cache_file)
-        return self._decode_entry(raw, cache_file, key_hash) if raw is not None else None
+        """Offload the entire lookup, including the mtime update on memory hits."""
+        return await asyncio.to_thread(self._get, key, emit_miss=False)
 
     async def async_set(self, key: str, content: Any) -> None:
-        """
-        Async version of set() with the disk write offloaded to a thread.
-
-        Writes atomically like set(), so a concurrent reader never sees a
-        half-written entry (which it would delete as corrupt).
-        """
-        key_hash = self._get_key(key)
-        cache_file = self._entry_path(key_hash)
-        now = datetime.now()
-        try:
-            payload = self._serialize_entry(key, content, now)
-            await asyncio.to_thread(self._write_payload, cache_file, payload)
-        except (TypeError, ValueError, OSError) as e:
-            logger.error(f"Cache write error: {e}")
-            return
-
-        # Populate in-memory LRU
-        self._mem_cache_put(key_hash, now, content)
-
-        # Enforce disk size limit (sync — acceptable since eviction is rare)
-        self._enforce_cache_limit()
+        """Offload the atomic write and the directory scan for size eviction."""
+        await asyncio.to_thread(self.set, key, content)

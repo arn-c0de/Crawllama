@@ -70,3 +70,32 @@ def test_merge_keeps_first_entry_and_replacement_fills_absent_categories(store, 
     assert store.import_from_json(str(imported), merge=False)
     assert store.data["domains"] == store.data["notes"] == []
     assert MemoryStore(store.memory_file).data == store.data
+
+
+@pytest.mark.parametrize("merge", [True, False])
+@pytest.mark.parametrize("limit", ["global", "user"])
+def test_over_quota_import_cannot_write_partial_state(tmp_path, merge, limit):
+    store = MemoryStore(str(tmp_path / "memory.json"),
+                        per_user_limit=1 if limit == "user" else 10,
+                        global_limit=1 if limit == "global" else 10)
+    assert store.add_note("existing")
+    before = (tmp_path / "memory.json").read_bytes()
+    path = tmp_path / "import.json"
+    notes = [{"text": "first"}]
+    if not merge:
+        notes.append({"text": "second"})
+    path.write_text(json.dumps({"notes": notes, "domains": [{"value": "example.org"}]}))
+    assert not store.import_from_json(str(path), merge=merge)
+    assert store.get_all_domains() == []
+    assert (tmp_path / "memory.json").read_bytes() == before
+
+
+def test_legacy_rows_share_default_user_quota_and_duplicates_count_once(tmp_path):
+    store = MemoryStore(str(tmp_path / "memory.json"), per_user_limit=1)
+    path = tmp_path / "notes.json"
+    path.write_text('{"notes":[{"text":"one"},{"text":"one"}]}')
+    assert store.import_from_json(str(path))
+    assert store.import_from_json(str(path))
+    with pytest.raises(ValueError, match="quota exceeded"):
+        store.add_note("two")
+    assert store.add_note("two", user_id="other")

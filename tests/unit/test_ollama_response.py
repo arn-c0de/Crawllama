@@ -89,3 +89,94 @@ def test_truncated_stream_does_not_return_partial_answer(client):
     with pytest.raises(ValueError, match="final frame"):
         client.generate("q", stream=True)
     response.close.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429, 503])
+def test_generate_retries_only_transient_http_errors(client, status, caplog):
+    client.retry_min_wait = client.retry_max_wait = 0
+    response = client.session.post.return_value
+    response.status_code = status
+    response.raise_for_status.side_effect = requests.HTTPError("private data", response=response)
+    with pytest.raises(requests.HTTPError):
+        client.generate("question")
+    attempts = 3 if status in {429, 503} else 1
+    assert response.close.call_count == attempts
+    assert client.session.get.return_value.close.call_count == attempts
+    assert "private data" not in caplog.text
+
+
+def test_invalid_json_does_not_repeat_generation(client):
+    response = client.session.post.return_value
+    response.json.side_effect = requests.exceptions.JSONDecodeError("private", "secret", 0)
+    with pytest.raises(ValueError, match="Invalid Ollama JSON"):
+        client.generate("q")
+    response.close.assert_called_once()
+    client._emit_usage.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [{}, {"response": "partial", "done": False}, {"done": "false"}])
+def test_non_streaming_incomplete_replies(client, reply):
+    client.session.post.return_value.json.return_value = reply
+    with pytest.raises(ValueError):
+        client.generate("q")
+    client._emit_usage.assert_not_called()
+
+
+def test_decision_callback_never_receives_reasoning_split_across_frames(client):
+    client._thinking_capable = "no"
+    client.session.post.return_value.iter_lines.return_value = [
+        '{"response":"<THI"}', '{"response":"NK>outer<think>inner</think>hidden"}',
+        '{"response":"</think>route","done":true}',
+    ]
+    seen = []
+    assert list(client.stream_generate("q", callback=seen.append, purpose="decision")) == ["route"]
+    assert seen == ["route"]
+
+
+def test_callback_error_closes_stream_immediately(client):
+    response = client.session.post.return_value
+    response.iter_lines.return_value = ['{"response":"a"}', '{"done":true}']
+    with pytest.raises(RuntimeError):
+        next(client.stream_generate("q", callback=Mock(side_effect=RuntimeError)))
+    response.close.assert_called_once()
+
+
+def test_chat_uses_per_request_window_and_reports_usage(client):
+    response = client.session.post.return_value
+    response.json.return_value = {"message": {"content": "answer"}, "eval_count": 3}
+    messages = [{"role": "user", "content": "x" * 100 + "end?"}]
+    assert client.chat(messages, num_ctx=20, max_tokens=10) == "answer"
+    body = client.session.post.call_args.kwargs["json"]
+    assert body["options"]["num_ctx"] == 20
+    content = body["messages"][0]["content"]
+    assert len(content) == 40 and content.endswith("end?")
+    assert len(messages[0]["content"]) == 104
+    client._emit_usage.assert_called_once()
+    response.close.assert_called_once()
+
+
+@pytest.mark.parametrize("reply", [{"message": []}, {"message": {"content": 1}}, {"error": "private"}])
+def test_chat_rejects_malformed_results(client, reply):
+    response = client.session.post.return_value
+    response.json.return_value = reply
+    with pytest.raises(ValueError):
+        client.chat([])
+    response.close.assert_called_once()
+    client._emit_usage.assert_not_called()
+
+
+@pytest.mark.parametrize("vector", [[], None, [True], ["1"], [float("nan")], [float("inf")], [10**400]])
+def test_invalid_embedding_is_rejected(client, vector):
+    response = client.session.post.return_value
+    response.json.return_value = {"embedding": vector}
+    with pytest.raises(ValueError):
+        client.get_embeddings("text")
+    response.close.assert_called_once()
+
+
+def test_retry_skipped_when_no_more_space_for_reasoning(client):
+    client.session.post.return_value.json.return_value = {
+        "response": "", "thinking": "abc", "done_reason": "length",
+    }
+    assert client.generate("q" * 120, num_ctx=60, max_tokens=30) == ""
+    client.session.post.assert_called_once()

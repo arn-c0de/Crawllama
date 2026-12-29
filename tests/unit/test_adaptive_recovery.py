@@ -142,3 +142,37 @@ def test_failed_speculative_turn_restores_history(processor):
     assert disk.load()
     assert disk.conversation_history == before.conversation_history
     assert disk.last_search_results == before.last_search_results
+
+
+def test_legacy_checkpoint_restores_mutated_history_rows():
+    from core.agent.session_checkpoint import session_checkpoint
+
+    history = [{"query": "before", "metadata": {"source": "initial"}}]
+    agent = SimpleNamespace(session=SimpleNamespace(conversation_history=history))
+    rollback = session_checkpoint(agent)
+    history[0]["metadata"]["source"] = "temporary"
+    rollback()
+    assert history[0]["metadata"] == {"source": "initial"}
+
+
+def test_failed_final_retry_leaves_no_partial_session_on_disk(processor):
+    processor.max_escalation_attempts = 2
+    session = processor.agent.session
+    before = session.snapshot()
+
+    def search(query, use_tools):
+        session.record_history(query, "partial", 100)
+        session.set_search_results([{"url": "https://example.org/partial"}], "partial")
+        assert session.save()
+        if use_tools:
+            raise TimeoutError("interrupted")
+        return "short"
+
+    processor.agent.query.side_effect = search
+    result = processor.process_query("research", force_complexity="low")
+    assert result["metadata"]["attempts"] == 2
+    assert session.snapshot() == before
+    disk = SessionManager(session.session_file)
+    assert disk.load()
+    assert disk.conversation_history == before.conversation_history
+    assert disk.last_search_results == before.last_search_results

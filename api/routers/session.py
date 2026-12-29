@@ -9,13 +9,25 @@ from api.dependencies import (
     get_principal_id,
 )
 from api.errors import http_errors
+from utils.private_files import RevisionConflict
 
 router = APIRouter()
 
 
 async def _run_agent_session_op(method_name: str, principal_id: str):
     """Run an agent session method off the event loop, serialized with queries."""
-    return await runtime.run_agent_operation(getattr(runtime.agent, method_name), principal_id=principal_id)
+    def operation():
+        # Inspect the result while the principal's session is still attached.
+        agent = runtime.agent
+        result = getattr(agent, method_name)()
+        if method_name == "save_session" and not result and agent.session.save_conflict:
+            raise RevisionConflict("Session save conflict")
+        return result
+
+    try:
+        return await runtime.run_agent_operation(operation, principal_id=principal_id)
+    except RevisionConflict as exc:
+        raise HTTPException(status_code=409, detail="Check the current saved session before retrying") from exc
 
 
 @router.post("/cache/clear", dependencies=ADMIN_WRITE)

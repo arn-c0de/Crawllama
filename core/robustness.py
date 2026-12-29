@@ -3,6 +3,8 @@ import functools
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any
 
 logger = logging.getLogger("crawllama")
@@ -195,77 +197,58 @@ def sanitize_query(query: str) -> str:
     return query.strip()
 
 
+@dataclass
+class _RegisteredCheck:
+    """Each registration owns its cache and synchronizes only its own callers."""
+
+    func: Callable[[], bool]
+    cache_seconds: float
+    lock: Lock = field(default_factory=Lock)
+    expires_at: float = 0.0
+    result: bool = False
+
+    def run(self) -> bool:
+        with self.lock:
+            if time.monotonic() >= self.expires_at:
+                try:
+                    self.result = bool(self.func())
+                except Exception as exc:
+                    logger.warning("Health probe failed (%s)", type(exc).__name__)
+                    self.result = False
+                self.expires_at = time.monotonic() + self.cache_seconds
+            return self.result
+
+
 class HealthCheck:
-    """Health check utilities for monitoring system components."""
+    """Keep probes independent across components and agent replacements."""
 
     def __init__(self):
-        """Initialize health checker."""
-        self.checks = {}
-        self.last_check_time = {}
+        self._lock = Lock()
+        self._checks: dict[str, _RegisteredCheck] = {}
 
-    def register_check(
-        self,
-        name: str,
-        check_func: Callable[[], bool],
-        cache_seconds: int = 60
-    ):
-        """
-        Register a health check function.
+    def register_check(self, name: str, check_func: Callable[[], bool], cache_seconds: int = 60) -> None:
+        with self._lock:
+            self._checks[name] = _RegisteredCheck(check_func, cache_seconds)
 
-        Args:
-            name: Name of the component to check
-            check_func: Function that returns True if healthy
-            cache_seconds: Cache check result for this many seconds
-        """
-        self.checks[name] = {
-            'func': check_func,
-            'cache_seconds': cache_seconds
-        }
-        # The fresh entry has no cached result: a kept timestamp made
-        # is_healthy() serve the missing result as False ("check failed")
-        # whenever a new agent re-registered within cache_seconds.
-        self.last_check_time.pop(name, None)
+    def unregister_check(self, name: str, *, owner: object) -> None:
+        """A retired agent must never remove its successor's health check."""
+        with self._lock:
+            check = self._checks.get(name)
+            if check is not None and getattr(check.func, "__self__", None) is owner:
+                del self._checks[name]
 
     def is_healthy(self, name: str) -> bool:
-        """
-        Check if a component is healthy.
-
-        Args:
-            name: Name of the component
-
-        Returns:
-            True if healthy, False otherwise
-        """
-        if name not in self.checks:
-            logger.warning(f"Health check '{name}' not registered")
+        with self._lock:
+            check = self._checks.get(name)
+        if check is None:
+            logger.warning("Health check '%s' not registered", name)
             return False
+        return check.run()
 
-        # Check cache
-        now = time.time()
-        if name in self.last_check_time:
-            cache_seconds = self.checks[name]['cache_seconds']
-            if now - self.last_check_time[name] < cache_seconds:
-                # Use cached result
-                return self.checks[name].get('last_result', False)
-
-        # Run check
-        check_func = self.checks[name]['func']
-        success, result = safe_execute(check_func, default=False, log_error=True)
-
-        # Cache result
-        self.checks[name]['last_result'] = result if success else False
-        self.last_check_time[name] = now
-
-        return result if success else False
-
-    def get_status(self) -> dict:
-        """
-        Get health status of all registered components.
-
-        Returns:
-            Dictionary of component statuses
-        """
-        return {name: self.is_healthy(name) for name in self.checks}
+    def get_status(self) -> dict[str, bool]:
+        with self._lock:
+            checks = self._checks.copy()
+        return {name: check.run() for name, check in checks.items()}
 
 
 # Global health checker instance

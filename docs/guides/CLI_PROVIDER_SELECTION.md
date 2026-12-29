@@ -1,6 +1,6 @@
 # Cloud LLM Provider Selection in CLI Settings
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-29 | **Last Reviewed:** 2026-12-04
 
 ## Overview
 
@@ -46,7 +46,7 @@ Set GROQ_API_KEY in your .env file.
 
 ### 4. Select a model
 
-The CLI automatically suggests provider-specific models.
+When you switch providers, the CLI proposes the new provider’s default model. You can also enter a namespaced model such as `openai/gpt-oss-20b`.
 
 Ollama:
 
@@ -86,6 +86,14 @@ Restart agent to apply changes? (y/n) [y]: y
 [cyan]Reloading configuration...[/cyan]
 [cyan]Reinitializing agents...[/cyan]
 ```
+
+Declining the save prompt discards your edits. If saving fails, the current session keeps its settings and the CLI skips the restart.
+If new agents cannot start after a successful save, the running clients keep
+their previous configuration. The new settings remain on disk. Correct the
+configuration and run `/restart` to try again. If you request a session save
+before `/restart` and it fails, the CLI keeps the conversation open.
+
+The CLI applies your edits to the latest contents of the file selected with `--config`. A temporary `--model` selection stays local to the session when you save unrelated settings. Saving a different model through `/model` or `/settings` ends that override.
 
 ## API Key Setup
 

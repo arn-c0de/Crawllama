@@ -19,11 +19,12 @@ import secrets
 import subprocess  # nosec B404 - fixed argv lists, never shell=True
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 
 from arena import WORKER_PROTOCOL_VERSION
 from arena.config import config_hash, content_hash
 from arena.schema import Profile, RunManifest
+from utils.datetime_utils import utcnow
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -98,7 +99,7 @@ def build_manifest(
     from arena.scoring import policy_fingerprint
 
     sha, dirty = git_state(cwd)
-    created = (now or datetime.now(UTC)).isoformat()
+    created = (now or utcnow()).isoformat()
     return RunManifest(
         run_id=new_run_id(),
         created_at=created,

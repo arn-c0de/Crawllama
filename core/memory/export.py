@@ -3,16 +3,17 @@ Export/import mixin for the memory store.
 Handles JSON export, snapshot generation, and JSON import.
 """
 
-import json
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
 from utils.logger import Logger
-from utils.private_files import private_file_writer
+from utils.private_files import private_file_writer, read_private_json, regular_file_revision, reserve_export_paths
 
 from .constants import CATEGORIES
+from .operations import memory_summary
+from .persistence import serialized_update
 from .validation import entry_key, validate_memory_data
 
 logger = Logger.get(__name__)
@@ -34,11 +35,16 @@ class ExportImportMixin:
             True on success
         """
         try:
+            store = Path(self.memory_file).resolve()
+            protected = {store, Path(f"{store}.lock"), Path(f"{store}.commit.lock")}
+            if Path(filepath).resolve() in protected:
+                logger.warning("Cannot export over the active memory store or its locks")
+                return False
             self._write_data(filepath)
-            logger.info(f"Exported memory to {filepath}")
+            logger.info("Memory exported")
             return True
         except Exception as e:
-            logger.error(f"Error exporting memory: {e}")
+            logger.error("Memory export failed (%s)", type(e).__name__)
             return False
 
     def export_memory_snapshot(self, export_dir: str = "data/exports") -> dict:
@@ -56,21 +62,20 @@ class ExportImportMixin:
             export_path = Path(export_dir)
             export_path.mkdir(parents=True, exist_ok=True)
 
-            # Generate timestamp-based filename
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            json_file = export_path / f"memory_export_{timestamp}.json"
-            txt_file = export_path / f"memory_export_{timestamp}.txt"
+            created = datetime.now()
+            timestamp = created.strftime("%Y%m%d_%H%M%S")
+            base = export_path / f"memory_export_{timestamp}"
+            # Store commits replace self.data. Keep both files on one revision.
+            data = self.data
+            stats = memory_summary(data)
+            with reserve_export_paths(base, ".json", ".txt") as (json_file, txt_file):
+                self._write_data(json_file, data)
+                with private_file_writer(txt_file) as f:
+                    self._write_snapshot_header_and_summary(f, created, stats)
+                    for category, *section in self._snapshot_sections():
+                        self._write_snapshot_section(f, data[category], *section)
 
-            # Export JSON (complete data); both files hold PII -> owner-only
-            self._write_data(json_file)
-
-            # Export human-readable text
-            with private_file_writer(txt_file) as f:
-                stats = self._write_snapshot_header_and_summary(f)
-                for section in self._snapshot_sections():
-                    self._write_snapshot_section(f, *section)
-
-            logger.info(f"Memory snapshot exported to {export_dir}/memory_export_{timestamp}.*")
+            logger.info("Memory snapshot exported to %s", json_file)
             return {
                 'success': True,
                 'json_file': str(json_file),
@@ -87,14 +92,13 @@ class ExportImportMixin:
                 'error': str(e)
             }
 
-    def _write_snapshot_header_and_summary(self, f: TextIO) -> dict:
-        """Write the snapshot header and summary block; return the summary stats."""
+    @staticmethod
+    def _write_snapshot_header_and_summary(f: TextIO, created: datetime, stats: dict) -> None:
+        """Write the snapshot header and summary block."""
         f.write(f"{SNAPSHOT_DIVIDER}\n")
-        f.write(f"  CrawlLama Memory Export - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.write(f"  CrawlLama Memory Export - {created.strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write(f"{SNAPSHOT_DIVIDER}\n\n")
 
-        # Summary — BUG FIX: was self.get_stats(), now self.get_summary()
-        stats = self.get_summary()
         f.write("SUMMARY:\n")
         f.write(f"  Total Entries: {stats['total_entries']}\n")
         f.write(f"  Emails: {stats['emails']}\n")
@@ -103,7 +107,6 @@ class ExportImportMixin:
         f.write(f"  Usernames: {stats['usernames']}\n")
         f.write(f"  Domains: {stats['domains']}\n")
         f.write(f"  Notes: {stats['notes']}\n\n")
-        return stats
 
     def _snapshot_sections(self) -> list[tuple]:
         """(category, title, icon, label, details) for each snapshot section, in order."""
@@ -120,14 +123,13 @@ class ExportImportMixin:
     def _write_snapshot_section(
         self,
         f: TextIO,
-        category: str,
+        entries: list[dict],
         title: str,
         icon: str,
         label: Callable[[dict], str],
         details: Callable[[TextIO, dict], None],
     ) -> None:
         """Write one category: heading, then per entry its label, added date and details."""
-        entries = self.data.get(category)
         if not entries:
             return
 
@@ -161,6 +163,7 @@ class ExportImportMixin:
             f.write(f"       Leak Count: {vuln.get('leak_count', 0)}\n")
             f.write(f"       Sources: {', '.join(vuln.get('found_in', [])[:3])}\n")
 
+    @serialized_update
     def import_from_json(self, filepath: str, merge: bool = True) -> bool:
         """
         Import memory from a JSON file.
@@ -173,8 +176,12 @@ class ExportImportMixin:
             True on success
         """
         try:
-            with open(filepath, encoding='utf-8') as f:
-                imported_data = validate_memory_data(json.load(f))
+            source = Path(filepath).resolve(strict=True)
+            revision = regular_file_revision(source)
+            raw, opened = read_private_json(source, strict=True)
+            imported_data = validate_memory_data(raw)
+            if revision != opened or regular_file_revision(source) != opened:
+                raise OSError("Memory import changed during read")
 
             if merge:
                 candidate = self.data.copy()
@@ -192,12 +199,13 @@ class ExportImportMixin:
             else:
                 candidate = self._default_data() | imported_data
 
+            self._validate_import_quotas(candidate)
             if not self._commit_data(candidate):
                 return False
-            logger.info(f"Imported memory from {filepath}")
+            logger.info("Memory imported")
             return True
         except Exception as e:
-            logger.error(f"Error importing memory: {e}")
+            logger.error("Memory import failed (%s)", type(e).__name__)
             return False
 
 

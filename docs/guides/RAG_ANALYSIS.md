@@ -1,6 +1,6 @@
 # RAG Implementation - Complete Analysis
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-29 | **Last Reviewed:** 2026-12-04
 
 ---
 
@@ -169,46 +169,20 @@ Chunk 1: "This is the first sentence. And the second sentence."
 Chunk 2: "And the second sentence. Here comes the third."
 ```
 ### 2. Adding Documents
-**File:** `tools/rag.py:78-127`
+
+Web searches do not automatically add results to the local index. Use the agent to add documents explicitly.
+
 ```python
-def add_documents(texts: List[str],
- metadatas: Optional[List[dict]] = None,
- ids: Optional[List[str]] = None,
- use_batch: bool = True) -> None
+stored = agent.add_to_knowledge_base(
+    texts=["Document 1", "Document 2"],
+    metadatas=[{"source": "url1"}, {"source": "url2"}],
+)
 ```
-**Pipeline:**
-```
-INPUT: texts, metadatas, ids
- ↓
-1. ID GENERATION (if not provided)
- - HMAC-SHA3-256 hash of text (`hmac_sha256_hex`, defaults to `sha3_256`)
- - Prevents duplicates
- ↓
-2. METADATA PREPARATION
- - Default: {"source": "unknown"}
- - Customizable per document
- ↓
-3. BATCH PROCESSING
- - Threshold: 100 documents
- - Processes in batches
- - Progress logging
- ↓
-4. CHROMADB INDEXING
- - collection.add(documents=texts, metadatas=metadatas, ids=ids)
- - Automatic embedding with nomic-embed-text
- - Persistence to disk
- ↓
-OUTPUT: Documents indexed & searchable
-```
-**Important Note:**
-- **No automatic indexing** of web search results!
-- **Manual indexing required:**
- ```python
- agent.add_to_knowledge_base(
- texts=["Document 1", "Document 2"],
- metadatas=[{"source": "url1"}, {"source": "url2"}]
- )
- ```
+
+`RAGManager.add_documents` in `tools/rag.py` accepts optional IDs, metadata and a `use_batch` flag. It checks all document texts, IDs, list lengths and Chroma metadata before the first write. Each document needs nonblank text. Omitted metadata defaults to `{"source": "unknown"}`.
+
+The method keeps the first occurrence of each ID across the entire request, then writes batches of 100 by default. It returns `True` after all writes succeed. Invalid input returns `False` without writing. If the index fails during a later batch, earlier batches may already be on disk.
+
 ### 3. Deduplication
 **File:** `tools/rag.py`
 ```python
@@ -220,18 +194,10 @@ doc_id = hmac_sha256_hex(text)
 ---
 ## Retrieval Mechanisms
 ### 1. Standard Search
-**File:** `tools/rag.py:167-226`
-```python
-def search(query: str,
- top_k: int = 5,
- filter_metadata: Optional[dict] = None,
- min_relevance: float = 0.0) -> List[Dict]
-```
-**Process:**
-1. Query embedding with `nomic-embed-text`
-2. ChromaDB `.query()` with cosine similarity
-3. Conversion: `relevance = 1.0 - distance`
-4. Filtering: Only results >= `min_relevance`
+The collection embeds the query and returns cosine distances. `RAGManager.search` checks that document text, metadata, distances and IDs line up before filtering on `relevance = 1.0 - distance`. The default `min_relevance` is zero.
+
+By default, an index failure returns an empty list. Use `raise_on_error=True` to distinguish an unavailable or malformed index response from a successful search with no hits.
+
 **Return Format:**
 ```python
 {
@@ -243,21 +209,10 @@ def search(query: str,
 }
 ```
 ### 2. Multi-Query Search
-**File:** `tools/rag.py:227-279`
-```python
-def multi_query_search(queries: List[str],
- top_k: int = 5,
- filter_metadata: Optional[dict] = None,
- deduplicate: bool = True) -> List[Dict]
-```
-**Use Case:** Query expansion / reformulation
-**Process:**
-1. **Parallel execution** with `ThreadPoolExecutor` (max 4 workers)
-2. Each query searched separately
-3. **Deduplication** (if enabled):
- - Groups results by document ID
- - Keeps best relevance score per document
-4. **Sorting** by relevance (highest first)
+`RAGManager.multi_query_search` runs each distinct, trimmed query once, with up to four workers by default. Each lookup receives its own copy of the caller’s context. A failed variant leaves the other results available.
+
+By default the highest relevance score for each document ID wins. Ties follow input order. With `deduplicate=False`, repeated variants contribute their results again without another index lookup. The combined result is limited to `top_k`.
+
 **Example:**
 ```python
 queries = [

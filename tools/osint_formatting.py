@@ -1,4 +1,7 @@
 """Section formatters for osint_search text output (pure dict -> list[str])."""
+from collections.abc import Callable
+
+from core.osint import DomainIntelligence, IPIntelligence
 from core.osint.formatting import format_email_intelligence, format_phone_intelligence
 
 
@@ -7,29 +10,63 @@ def _format_email_section(email_data: dict) -> list[str]:
     return format_email_intelligence(email_data) + [""]
 
 
-def _format_email_batch_section(batch_data: dict) -> list[str]:
-    """Format batch email intelligence results."""
+def _format_batch_section(
+    noun: str,
+    batch_data: dict,
+    extra_summary: list[str],
+    error_label: Callable[[dict], str],
+    describe: Callable[[dict], str],
+) -> list[str]:
+    """Shared layout of the batch sections: summary block, then one numbered row per item."""
     summary = batch_data['summary']
     lines = [
-        "═══ Batch Email Intelligence ═══",
-        f"Total Emails Analyzed: {batch_data['analyzed']}/{batch_data['total']}",
+        f"═══ Batch {noun} Intelligence ═══",
+        f"Total {noun}s Analyzed: {batch_data['analyzed']}/{batch_data['total']}",
         "Summary:",
         f"  ✅ Valid: {summary['valid']}",
         f"  ❌ Invalid: {summary['invalid']}",
-        f"  🗑️  Disposable: {summary['disposable']}",
-        f"  📊 Total Variations: {summary['total_variations']}",
+        *extra_summary,
         "",
         "Individual Results:",
     ]
-    for i, email_result in enumerate(batch_data['results'], 1):
-        if 'error' in email_result:
-            lines.append(f"  {i}. ❌ {email_result['email']}: {email_result['error']}")
+    for i, item in enumerate(batch_data['results'], 1):
+        if 'error' in item:
+            lines.append(f"  {i}. ❌ {error_label(item)}: {item['error']}")
         else:
-            status = "✅" if email_result.get('valid') else "❌"
-            disp = "🗑️" if email_result.get('disposable') else ""
-            lines.append(f"  {i}. {status} {disp} {email_result['email']} - {email_result.get('domain', 'N/A')}")
+            lines.append(f"  {i}. {describe(item)}")
     lines.append("")
     return lines
+
+
+def _valid_mark(item: dict) -> str:
+    return "✅" if item.get('valid') else "❌"
+
+
+def _describe_batch_email(item: dict) -> str:
+    disp = "🗑️" if item.get('disposable') else ""
+    return f"{_valid_mark(item)} {disp} {item['email']} - {item.get('domain', 'N/A')}"
+
+
+def _describe_batch_phone(item: dict) -> str:
+    ptype = item.get('type', 'Unknown')
+    country = item.get('country', 'Unknown')
+    formatted = item.get('formatted', item.get('input', 'N/A'))
+    return f"{_valid_mark(item)} {formatted} - {country} ({ptype})"
+
+
+def _format_email_batch_section(batch_data: dict) -> list[str]:
+    """Format batch email intelligence results."""
+    summary = batch_data['summary']
+    return _format_batch_section(
+        "Email",
+        batch_data,
+        [
+            f"  🗑️  Disposable: {summary['disposable']}",
+            f"  📊 Total Variations: {summary['total_variations']}",
+        ],
+        error_label=lambda item: item['email'],
+        describe=_describe_batch_email,
+    )
 
 
 def _format_phone_section(phone_data: dict) -> list[str]:
@@ -40,37 +77,23 @@ def _format_phone_section(phone_data: dict) -> list[str]:
 def _format_phone_batch_section(batch_data: dict) -> list[str]:
     """Format batch phone intelligence results."""
     summary = batch_data['summary']
-    lines = [
-        "═══ Batch Phone Intelligence ═══",
-        f"Total Phones Analyzed: {batch_data['analyzed']}/{batch_data['total']}",
-        "Summary:",
-        f"  ✅ Valid: {summary['valid']}",
-        f"  ❌ Invalid: {summary['invalid']}",
-        f"  📱 Mobile: {summary['mobile']}",
-        f"  📞 Landline: {summary['landline']}",
-        f"  🌍 Countries: {', '.join(summary['countries'])}",
-        "",
-        "Individual Results:",
-    ]
-    for i, phone_result in enumerate(batch_data['results'], 1):
-        if 'error' in phone_result:
-            phone = phone_result.get('phone', phone_result.get('input', 'Unknown'))
-            lines.append(f"  {i}. ❌ {phone}: {phone_result['error']}")
-        else:
-            status = "✅" if phone_result.get('valid') else "❌"
-            ptype = phone_result.get('type', 'Unknown')
-            country = phone_result.get('country', 'Unknown')
-            formatted = phone_result.get('formatted', phone_result.get('input', 'N/A'))
-            lines.append(f"  {i}. {status} {formatted} - {country} ({ptype})")
-    lines.append("")
-    return lines
+    return _format_batch_section(
+        "Phone",
+        batch_data,
+        [
+            f"  📱 Mobile: {summary['mobile']}",
+            f"  📞 Landline: {summary['landline']}",
+            f"  🌍 Countries: {', '.join(summary['countries'])}",
+        ],
+        error_label=lambda item: item.get('phone', item.get('input', 'Unknown')),
+        describe=_describe_batch_phone,
+    )
 
 
 def _format_ip_section(ip_data: dict) -> list[str]:
     """Format IP intelligence results, delegating to IPIntelligence."""
     if 'error' in ip_data:
         return [f"❌ IP Analysis Error: {ip_data.get('error', 'Unknown error')}"]
-    from core.osint.ip_intel import IPIntelligence
     return [IPIntelligence().format_results(ip_data)]
 
 
@@ -128,26 +151,39 @@ def _format_suggestions_section(suggestions: dict) -> list[str]:
     return lines
 
 
+def _format_domain_section(domain_data: dict) -> list[str]:
+    """Format domain intelligence results, delegating to DomainIntelligence."""
+    return [DomainIntelligence().format_results(domain_data)]
+
+
+# Output order of the intelligence sections
+_INTELLIGENCE_SECTIONS = (
+    ('email', _format_email_section),
+    ('email_batch', _format_email_batch_section),
+    ('phone', _format_phone_section),
+    ('phone_batch', _format_phone_batch_section),
+    ('domain', _format_domain_section),
+    ('ip', _format_ip_section),
+    ('social', _format_social_section),
+)
+
+
 def _format_intelligence_sections(result: dict) -> list[str]:
     """Format every intelligence section present in a process_query result."""
     intelligence = result.get('intelligence', {})
     lines: list[str] = []
 
-    if 'email' in intelligence:
-        lines.extend(_format_email_section(intelligence['email']))
-    if 'email_batch' in intelligence:
-        lines.extend(_format_email_batch_section(intelligence['email_batch']))
-    if 'phone' in intelligence:
-        lines.extend(_format_phone_section(intelligence['phone']))
-    if 'phone_batch' in intelligence:
-        lines.extend(_format_phone_batch_section(intelligence['phone_batch']))
-    if 'domain' in intelligence:
-        from core.osint import DomainIntelligence
-        lines.append(DomainIntelligence().format_results(intelligence['domain']))
-    if 'ip' in intelligence:
-        lines.extend(_format_ip_section(intelligence['ip']))
-    if 'social' in intelligence:
-        lines.extend(_format_social_section(intelligence['social']))
+    for key, format_section in _INTELLIGENCE_SECTIONS:
+        if key in intelligence:
+            data = intelligence[key]
+            # A compliance denial ({'error', 'reason'}) has none of the fields
+            # the section formatters index, and must be shown, not hidden.
+            if isinstance(data, dict) and data.get('error') and 'reason' in data:
+                lines.append(f"═══ {key.replace('_', ' ').title()} ═══")
+                lines.append(f"✗ {data['error']}: {data.get('reason') or 'no reason given'}")
+                lines.append("")
+                continue
+            lines.extend(format_section(data))
     if result.get('suggestions'):
         lines.extend(_format_suggestions_section(result['suggestions']))
 

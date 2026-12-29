@@ -6,6 +6,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cache
+from threading import Lock
+
+from filelock import FileLock
+
+from utils.private_files import path_lock
 
 from .breach import BreachIntelMixin
 from .constants import DEFAULT_GLOBAL_LIMIT, DEFAULT_PER_USER_LIMIT
@@ -14,6 +19,8 @@ from .operations import OperationsMixin
 from .persistence import PersistenceMixin
 from .quotas import QuotaMixin
 from .sanitization import SanitizationMixin
+
+DEFAULT_MEMORY_FILE = "data/memory.json"
 
 
 class MemoryStore(
@@ -36,7 +43,7 @@ class MemoryStore(
 
     def __init__(
         self,
-        memory_file: str = "data/memory.json",
+        memory_file: str = DEFAULT_MEMORY_FILE,
         per_user_limit: int = DEFAULT_PER_USER_LIMIT,
         global_limit: int = DEFAULT_GLOBAL_LIMIT,
     ):
@@ -49,6 +56,10 @@ class MemoryStore(
             global_limit: Maximum total entries per category (default: 1000)
         """
         self.memory_file = memory_file
+        self._write_lock = path_lock(memory_file)
+        # API operations may already hold <path>.lock for the entire request.
+        # This separate reentrant lock also covers CLI and standalone writers.
+        self._commit_lock = FileLock(f"{memory_file}.commit.lock", timeout=5)
         self.per_user_limit = per_user_limit
         self.global_limit = global_limit
         self.data = self._default_data()
@@ -57,6 +68,7 @@ class MemoryStore(
 
 # Global instance
 _memory_store = None
+_singleton_lock = Lock()
 _scoped_store: ContextVar[Callable[[], MemoryStore] | None] = ContextVar("memory_store", default=None)
 
 
@@ -76,6 +88,7 @@ def get_memory_store() -> MemoryStore:
     factory = _scoped_store.get()
     if factory is not None:
         return factory()
-    if _memory_store is None:
-        _memory_store = MemoryStore()
-    return _memory_store
+    with _singleton_lock:
+        if _memory_store is None:
+            _memory_store = MemoryStore()
+        return _memory_store

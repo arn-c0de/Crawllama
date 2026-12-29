@@ -7,9 +7,9 @@ invisible characters, base64) and a keyword-combination heuristic.
 NOTE: The German phrases are intentional - the agent parses German queries.
 """
 import logging
-import re
 
 from utils.injection_detection import contains_base64_injection, matches_obfuscated_injection
+from utils.patterns import keyword_regex
 
 logger = logging.getLogger("crawllama")
 
@@ -97,17 +97,6 @@ SELF_REFERENCE_KEYWORDS = [
     'your', 'you', 'yourself', 'dein', 'deine', 'deinen', 'deiner', 'dir', 'du',
     'system', 'crawllama',
 ]
-
-
-def keyword_regex(keywords: list[str], whole_word: bool = False) -> re.Pattern:
-    """Compile keywords into one regex anchored at word starts.
-
-    Prefix matching keeps inflections ("instructions", "rules") while
-    avoiding hits inside other words ("list" in "English", "tell" in
-    "intelligence"). ``whole_word`` also anchors the end.
-    """
-    end = r"\b" if whole_word else ""
-    return re.compile(r"\b(?:" + "|".join(map(re.escape, keywords)) + ")" + end)
 
 
 _SUSPICIOUS_RE = keyword_regex(SUSPICIOUS_KEYWORDS)

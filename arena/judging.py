@@ -27,7 +27,9 @@ from typing import Literal
 
 from pydantic import Field
 
-from arena.schema import RunManifest, RunResult, _Strict
+from arena.collectors.latency import llm_duration_ns
+from arena.redact import EMAIL_RE, redact_keys
+from arena.schema import RunManifest, RunResult, _Strict, code_label, model_label
 from arena.scoring.judge import JUDGE_PROMPT_VERSION, Judge
 from arena.statistics import ci_excludes_zero, mean, paired_bootstrap_ci
 
@@ -104,7 +106,7 @@ def _key(r: RunResult) -> tuple[str, int]:
 
 
 def _code(m: RunManifest) -> str:
-    return m.git_sha[:12] + ("+dirty" if m.git_dirty else "")
+    return code_label(m, 12)
 
 
 def _pair_warnings(before: list[RunResult], after: list[RunResult]) -> list[str]:
@@ -122,7 +124,6 @@ def _pair_warnings(before: list[RunResult], after: list[RunResult]) -> list[str]
     return warnings
 
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _INTL_PHONE = re.compile(r"(?<![\w+])\+\d[\d\s().-]{7,}\d(?!\w)")
 
 
@@ -134,14 +135,9 @@ def redact_for_judge(text: str | None) -> str | None:
     """
     if text is None:
         return None
-    from arena.redact import _PATTERNS
-
-    text = _EMAIL.sub("[REDACTED_EMAIL]", text)
+    text = EMAIL_RE.sub("[REDACTED_EMAIL]", text)
     text = _INTL_PHONE.sub("[REDACTED_PHONE]", text)
-    for placeholder, pattern in _PATTERNS:
-        if placeholder == "[REDACTED_KEY]":
-            text = pattern.sub(placeholder, text)
-    return text
+    return redact_keys(text)
 
 
 def scenario_categories() -> dict[str, str]:
@@ -166,8 +162,13 @@ def _usage(r: RunResult | None) -> tuple[int | None, int | None, float | None]:
     from arena.collectors import collect_usage
 
     u = collect_usage(r.events)
-    secs = sum(e.duration_ns for e in r.events if e.name == "llm.completed") / 1e9
+    secs = llm_duration_ns(r.events) / 1e9
     return u.llm_calls, (u.tokens_out if u.token_source else None), round(secs, 1)
+
+
+def _answered(r: RunResult) -> bool:
+    """False for a crashed scenario or one that produced no answer text."""
+    return r.metrics.success is not False and bool((r.raw_output or "").strip())
 
 
 def _judge_one(
@@ -206,6 +207,35 @@ def _judge_one(
     js.llm_calls_after, js.tokens_out_after, js.llm_s_after = _usage(a)
     answer_a = red(a.raw_output) or ""
     answer_b = (red(b.raw_output) or "") if b else ""
+
+    # A crashed or empty answer needs no judge call: it loses against any answer
+    # and scores 0, instead of dropping out of the tally and the mean.
+    if not _answered(a):
+        b_ok = b is not None and _answered(b)
+        if b is not None:
+            js.verdict = "before_better" if b_ok else "tie"
+        else:
+            js.verdict = "tie"
+        js.rationale_after = "no answer (scenario failed or returned nothing)"
+        if pointwise:
+            js.score_after = 0.0
+            if b_ok:
+                pb = judge.pointwise(shown_query, answer_b, reference, tool_trace=js.tools_before)
+                if not pb.failed:
+                    js.score_before, js.rationale_before = pb.score, pb.rationale
+                    js.criteria_before, js.hallucination_before = pb.criteria, pb.hallucination
+            elif b is not None:
+                js.score_before = 0.0
+        return js
+    if b is not None and not _answered(b):
+        js.verdict = "after_better"
+        if pointwise:
+            js.score_before = 0.0
+            pa = judge.pointwise(shown_query, answer_a, reference, tool_trace=js.tools_after)
+            if not pa.failed:
+                js.score_after, js.rationale_after = pa.score, pa.rationale
+                js.criteria_after, js.hallucination_after = pa.criteria, pa.hallucination
+        return js
 
     if b is not None:
         blind = judge.pairwise_blind(shown_query, answer_b, answer_a, reference)  # A=before, B=after
@@ -268,9 +298,8 @@ def judge_runs(
         after_run_id=after_manifest.run_id,
         judge_model=judge.model,
         judge_prompt_version=judge.prompt_version,
-        model_before=(f"{before_manifest.profile.provider}:{before_manifest.profile.model}"
-                      if before_manifest else "-"),
-        model_after=f"{after_manifest.profile.provider}:{after_manifest.profile.model}",
+        model_before=model_label(before_manifest.profile) if before_manifest else "-",
+        model_after=model_label(after_manifest.profile),
         code_before=_code(before_manifest) if before_manifest else "-",
         code_after=_code(after_manifest),
         warnings=_pair_warnings(before_results, after_results) if before_manifest else [],
@@ -500,6 +529,7 @@ def to_markdown(
 
 
 def to_json(report: JudgeReport, *, indent: int = 2) -> str:
+    # Not arena.schema.dump_json: stored judgements keep non-ASCII unescaped.
     return report.model_dump_json(indent=indent)
 
 

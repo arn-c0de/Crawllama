@@ -2,10 +2,10 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
-def test_all():
+def check_all():
     """Run all robustness tests."""
     print("\n" + "=" * 60)
     print("  CrawlLama Robustness Test Suite")
@@ -110,22 +110,18 @@ def test_all():
     # Test 7: Agent with robustness
     print("\nTest 7: Agent with robustness improvements...")
     try:
-        import json
+        from unittest.mock import Mock
 
         from core.agent import SearchAgent
 
-        with open("config.json", encoding="utf-8") as f:
-            config = json.load(f)
-
-        agent = SearchAgent(config, enable_web=False, debug=False)
-
-        # Test invalid input
-        response = agent.query("")
-        assert "Ungültige" in response or "Invalid" in response, "Should reject empty input"
-
-        # Test sanitization
-        response = agent.query("  test   query  ")
-        assert response is not None and len(response) > 0, "Should handle whitespace"
+        # Exercise the actual input boundary without starting a model or
+        # reading and writing the developer's conversation history.
+        agent = SearchAgent.__new__(SearchAgent)
+        agent._run_query = Mock(return_value="answer")
+        assert agent.query("").startswith("Invalid input:")
+        agent._run_query.assert_not_called()
+        assert agent.query("  test   query  ") == "answer"
+        agent._run_query.assert_called_once_with("test query", True, False)
 
         print("  ✓ PASS: Agent robustness works correctly")
         passed += 1
@@ -152,5 +148,9 @@ def test_all():
         return 1
 
 
+def test_all():
+    assert check_all() == 0
+
+
 if __name__ == "__main__":
-    sys.exit(test_all())
+    sys.exit(check_all())

@@ -1,43 +1,38 @@
 """Plugin management and tool listing endpoints."""
 
-import asyncio
-
 from fastapi import APIRouter, Depends, status
 
-from api.dependencies import (
-    check_rate_limit,
-    verify_csrf_token,
-    verify_role,
-)
+from api.dependencies import ADMIN_WRITE, check_rate_limit
 from api.errors import http_errors
 from api.validation import validate_plugin_name
-from core.plugin_manager import get_plugin_manager
-from core.rbac_manager import Role
+from api.worker_queue import run_serialized
+from core.plugins import get_plugin_manager
 from core.unified_loader import get_unified_loader
 
 router = APIRouter()
+_PLUGIN_QUEUE = object()
+
+
+def _plugin_snapshot() -> dict:
+    manager = get_plugin_manager()
+    available = manager.discover_plugins()
+    info = manager.get_all_plugin_info()
+    return {
+        "available": available,
+        "loaded": list(info),
+        "plugins": info,
+        "count": {"available": len(available), "loaded": len(info)},
+    }
 
 
 @router.get("/plugins", dependencies=[Depends(check_rate_limit)])
 async def list_plugins():
     """List available plugins."""
     with http_errors("Failed to list plugins"):
-        manager = get_plugin_manager()
-        available = await asyncio.to_thread(manager.discover_plugins)
-        loaded = manager.get_loaded_plugins()
-
-        return {
-            "available": available,
-            "loaded": loaded,
-            "plugins": await asyncio.to_thread(manager.get_all_plugin_info),
-            "count": {
-                "available": len(available),
-                "loaded": len(loaded)
-            }
-        }
+        return await run_serialized(_PLUGIN_QUEUE, _plugin_snapshot)
 
 
-@router.post("/plugins/{plugin_name}/load", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.post("/plugins/{plugin_name}/load", dependencies=ADMIN_WRITE)
 async def load_plugin(plugin_name: str):
     """Load an allowlisted, SHA-256-verified plugin dynamically. (Admin only)"""
     with http_errors(
@@ -47,8 +42,7 @@ async def load_plugin(plugin_name: str):
         # Validate plugin name to prevent path traversal
         plugin_name = validate_plugin_name(plugin_name)
 
-        manager = get_plugin_manager()
-        plugin = await asyncio.to_thread(manager.load_plugin, plugin_name)
+        plugin = await run_serialized(_PLUGIN_QUEUE, lambda: get_plugin_manager().load_plugin(plugin_name))
         if plugin is None:
             raise ValueError(f"Plugin '{plugin_name}' was refused or failed verification")
 
@@ -59,7 +53,7 @@ async def load_plugin(plugin_name: str):
         }
 
 
-@router.post("/plugins/{plugin_name}/unload", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.post("/plugins/{plugin_name}/unload", dependencies=ADMIN_WRITE)
 async def unload_plugin(plugin_name: str):
     """Unload a plugin. (Admin only)"""
     with http_errors(
@@ -69,8 +63,7 @@ async def unload_plugin(plugin_name: str):
         # Validate plugin name to prevent path traversal
         plugin_name = validate_plugin_name(plugin_name)
 
-        manager = get_plugin_manager()
-        if not await asyncio.to_thread(manager.unload_plugin, plugin_name):
+        if not await run_serialized(_PLUGIN_QUEUE, lambda: get_plugin_manager().unload_plugin(plugin_name)):
             raise ValueError(f"Plugin '{plugin_name}' is not loaded")
 
         return {
@@ -80,7 +73,7 @@ async def unload_plugin(plugin_name: str):
         }
 
 
-@router.post("/plugins/{plugin_name}/reload", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.post("/plugins/{plugin_name}/reload", dependencies=ADMIN_WRITE)
 async def reload_plugin(plugin_name: str):
     """Re-read config.json and reload a plugin (new sha256 after an update). (Admin only)"""
     with http_errors(
@@ -89,8 +82,9 @@ async def reload_plugin(plugin_name: str):
     ):
         plugin_name = validate_plugin_name(plugin_name)
 
-        manager = get_plugin_manager()
-        plugin, failed = await asyncio.to_thread(manager.reload_plugin_with_result, plugin_name)
+        plugin, failed = await run_serialized(
+            _PLUGIN_QUEUE, lambda: get_plugin_manager().reload_plugin_with_result(plugin_name)
+        )
         if plugin is None:
             raise ValueError(f"Plugin '{plugin_name}' was refused or failed verification")
 
@@ -109,9 +103,9 @@ async def reload_plugin(plugin_name: str):
 async def list_tools():
     """List loaded tools."""
     with http_errors("Failed to list tools"):
-        loader = get_unified_loader()
-
-        loaded_tools = loader.get_loaded_tools()
+        loaded_tools = await run_serialized(
+            get_unified_loader, lambda: get_unified_loader().get_loaded_tools()
+        )
         return {
             "loaded": loaded_tools,
             "count": len(loaded_tools)

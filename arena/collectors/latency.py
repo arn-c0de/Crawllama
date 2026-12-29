@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from arena.schema import Event
 
+#: event emitted once per finished LLM call
+LLM_EVENT = "llm.completed"
 
-def llm_latency_ms(events: list[Event]) -> float:
-    """Total wall time spent in ``llm.completed`` events, in milliseconds."""
-    total_ns = sum(e.duration_ns for e in events if e.name == "llm.completed")
-    return total_ns / 1_000_000.0
+
+def llm_duration_ns(events: list[Event]) -> int:
+    """Total wall time spent in ``llm.completed`` events, in nanoseconds."""
+    return sum(e.duration_ns for e in events if e.name == LLM_EVENT)

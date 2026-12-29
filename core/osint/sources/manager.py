@@ -10,6 +10,7 @@ from utils.rate_limiter import RateLimiter
 from utils.secure_hash import hmac_sha256_hex
 from utils.validators import sanitize_for_logging
 
+from ..compliance import OSINT_LOG_DIR
 from .base import BreachSource, SourceHealth
 
 logger = logging.getLogger("crawllama")
@@ -135,7 +136,7 @@ class BreachManager:
 
     def _log_source_query(self, source_name: str, email: str, result_count: int, success: bool) -> None:
         try:
-            log_dir = Path("data/osint_logs")
+            log_dir = Path(OSINT_LOG_DIR)
             log_dir.mkdir(parents=True, exist_ok=True)
             email_hash = hmac_sha256_hex(email.lower())  # keyed: plain SHA-256 of an email is reversible
             log_entry = {

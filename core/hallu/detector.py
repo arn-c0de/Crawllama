@@ -38,6 +38,18 @@ logger = logging.getLogger("crawllama")
 class HallucinationDetector:
     """Main hallucination detection system."""
 
+    # Set from the config through _SETTING_KEYS
+    enabled: bool
+    detection_level: str
+    fact_checking_enabled: bool
+    context_analysis_enabled: bool
+    hallucination_threshold: float
+    context_alignment_threshold: float
+    fact_confidence_threshold: float
+    max_processing_time: float
+    cache_enabled: bool
+    batch_size: int
+
     def __init__(self, config: dict[str, Any] | None = None):
         """
         Initialize hallucination detector.
@@ -47,21 +59,9 @@ class HallucinationDetector:
         """
         self.config = config or {}
 
-        # Core settings
-        self.enabled = self.config.get("enabled", True)
-        self.detection_level = self.config.get("detection_level", "medium")  # low, medium, high
-        self.fact_checking_enabled = self.config.get("fact_checking_enabled", True)
-        self.context_analysis_enabled = self.config.get("context_analysis_enabled", True)
-
-        # Quality thresholds
-        self.hallucination_threshold = self.config.get("hallucination_threshold", 0.7)
-        self.context_alignment_threshold = self.config.get("context_alignment_threshold", 0.4)
-        self.fact_confidence_threshold = self.config.get("fact_confidence_threshold", 0.6)
-
-        # Performance settings
-        self.max_processing_time = self.config.get("max_processing_time", 10.0)  # seconds
-        self.cache_enabled = self.config.get("cache_enabled", True)
-        self.batch_size = self.config.get("batch_size", 5)
+        # Core settings, quality thresholds and performance settings
+        for key in _SETTING_KEYS:
+            setattr(self, key, self.config.get(key, DEFAULT_CONFIG[key]))
 
         # Initialize components
         self.fact_checker = FactChecker(self.config.get("fact_checker", {}))
@@ -382,22 +382,26 @@ class HallucinationDetector:
         """Update detector configuration."""
         self.config.update(config)
 
-        # Update core settings
-        self.enabled = self.config.get("enabled", self.enabled)
-        self.detection_level = self.config.get("detection_level", self.detection_level)
-        self.hallucination_threshold = self.config.get("hallucination_threshold", self.hallucination_threshold)
-        # The other settings read in __init__ were ignored by updates before
-        self.context_alignment_threshold = self.config.get(
-            "context_alignment_threshold", self.context_alignment_threshold)
-        self.fact_confidence_threshold = self.config.get("fact_confidence_threshold", self.fact_confidence_threshold)
-        self.fact_checking_enabled = self.config.get("fact_checking_enabled", self.fact_checking_enabled)
-        self.context_analysis_enabled = self.config.get("context_analysis_enabled", self.context_analysis_enabled)
-        self.max_processing_time = self.config.get("max_processing_time", self.max_processing_time)
-        self.cache_enabled = self.config.get("cache_enabled", self.cache_enabled)
-        self.batch_size = self.config.get("batch_size", self.batch_size)
+        for key in _SETTING_KEYS:
+            setattr(self, key, self.config.get(key, getattr(self, key)))
 
         logger.info("Hallucination detector configuration updated")
 
+
+# Settings mirrored as detector attributes (attribute name == config key).
+# detection_level: low, medium, high; max_processing_time: seconds.
+_SETTING_KEYS = (
+    "enabled",
+    "detection_level",
+    "fact_checking_enabled",
+    "context_analysis_enabled",
+    "hallucination_threshold",
+    "context_alignment_threshold",
+    "fact_confidence_threshold",
+    "max_processing_time",
+    "cache_enabled",
+    "batch_size",
+)
 
 # Default configuration
 DEFAULT_CONFIG = {

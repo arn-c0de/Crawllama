@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from core import telemetry
-from core.model_registry import DEFAULT_OLLAMA_BASE_URL, default_model_for, get_model_context_window
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, default_model_for, get_model_context_window, provider_name
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
 from utils.tor_mode import sdk_http_client
 
@@ -86,10 +86,6 @@ class BaseLLMClient(ABC):
         """Chat completion with message history."""
         pass
 
-    def _preflight_truncate(self, messages: list, system_prompt: str | None = None) -> list:
-        """Return messages shortened to the model's input budget (copy, never in place)."""
-        return fit_messages_to_budget(messages, self.context_window, self.max_tokens, system_prompt)
-
 
 class _CloudSDKClient(BaseLLMClient):
     """Shared setup for SDK-backed cloud providers.
@@ -104,6 +100,7 @@ class _CloudSDKClient(BaseLLMClient):
     sdk_module: str = ""        # importable package, e.g. "openai"
     sdk_class: str = ""         # client class inside that package
     default_model: str = ""
+    context_window: int = 0
 
     def __init__(
         self,
@@ -151,6 +148,22 @@ class _CloudSDKClient(BaseLLMClient):
             f"(context_window={self.context_window})"
         )
 
+    def close(self) -> None:
+        """Release the SDK's HTTP transport."""
+        self.client.close()
+
+    def _chat_request(
+        self, messages: list, options: dict[str, Any], system_prompt: str | None = None
+    ) -> dict[str, Any]:
+        """Reserve the same number of output tokens that the SDK will request."""
+        limit = options.get("max_tokens", self.max_tokens)
+        reserve = self.max_tokens if limit is None else limit
+        return {
+            "model": self.model,
+            "max_tokens": limit,
+            "messages": fit_messages_to_budget(messages, self.context_window, reserve, system_prompt),
+        }
+
 
 class _OpenAICompatibleClient(_CloudSDKClient):
     """Chat-completions API shared by OpenAI and Groq."""
@@ -166,15 +179,11 @@ class _OpenAICompatibleClient(_CloudSDKClient):
 
     def chat(self, messages: list, **kwargs) -> str:
         """Chat completion with message history."""
-        messages = self._preflight_truncate(messages)
+        request = self._chat_request(messages, kwargs)
+        request["temperature"] = kwargs.get("temperature", self.temperature)
         started_ns = time.monotonic_ns()
         try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=kwargs.get("temperature", self.temperature),
-                max_tokens=kwargs.get("max_tokens", self.max_tokens)
-            )
+            response = self.client.chat.completions.create(**request)
             _emit_openai_style_usage(response, self.provider, self.model, started_ns)
             # content is None for refusals/tool calls; callers .strip() the text.
             # Some compatible providers answer a filtered prompt with no choices.
@@ -182,7 +191,7 @@ class _OpenAICompatibleClient(_CloudSDKClient):
                 return ""
             return response.choices[0].message.content or ""
         except Exception as e:
-            logger.error(f"{self.display_name} API error: {e}")
+            logger.error("%s API error (%s)", self.display_name, type(e).__name__)
             raise
 
 
@@ -240,14 +249,8 @@ class AnthropicClient(_CloudSDKClient):
 
     def chat(self, messages: list, system_prompt: str | None = None, **kwargs) -> str:
         """Chat completion with message history."""
-        messages = self._preflight_truncate(messages, system_prompt)
-
+        request = self._chat_request(messages, kwargs, system_prompt)
         try:
-            request: dict = {
-                "model": self.model,
-                "messages": messages,
-                "max_tokens": kwargs.get("max_tokens", self.max_tokens),
-            }
             if system_prompt:
                 request["system"] = system_prompt
             if _accepts_sampling_params(self.model):
@@ -262,7 +265,7 @@ class AnthropicClient(_CloudSDKClient):
                 if getattr(block, "type", "text") == "text"
             )
         except Exception as e:
-            logger.error(f"{self.display_name} API error: {e}")
+            logger.error("%s API error (%s)", self.display_name, type(e).__name__)
             raise
 
 
@@ -281,7 +284,7 @@ def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:
         >>> client = get_llm_client('openai', model='gpt-4')
         >>> response = client.generate("Hello, world!")
     """
-    provider = provider.lower()
+    provider = provider_name(provider)
 
     if provider == "openai":
         return OpenAIClient(**kwargs)
@@ -312,11 +315,17 @@ def create_llm_client_from_config(
     The keyword arguments override the config values; agents use them to pass
     token budgets computed from the model registry.
     """
-    provider = llm_config.get("provider", "ollama").lower()
+    provider = provider_name(llm_config.get("provider", "ollama"))
     model = model or llm_config.get("model") or default_model_for(provider)
     temperature = llm_config.get("temperature", 0.7)
+    if context_window is None:
+        context_window = llm_config.get("context_window") or None
     if max_tokens is None:
         max_tokens = llm_config.get("max_tokens", 4096)
+        if context_window and max_tokens >= context_window:
+            _, max_tokens, _ = compute_token_budgets(
+                {**llm_config, "context_window": context_window}, provider, model
+            )
 
     if provider == "ollama":
         kwargs: dict[str, Any] = {

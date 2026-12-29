@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from tools.page_reader import sanitize_crawled_content_for_llm
 
 
-def test_prompt_injection_patterns():
+def check_prompt_injection_patterns():
     """Test that dangerous prompt injection patterns are filtered."""
     
     test_cases = [
@@ -82,7 +82,7 @@ def test_prompt_injection_patterns():
     return passed, failed
 
 
-def test_length_limiting():
+def check_length_limiting():
     """Test that content length is limited."""
     print("🧪 Testing Length Limiting...\n")
     
@@ -98,7 +98,7 @@ def test_length_limiting():
         return False
 
 
-def test_external_marking():
+def check_external_marking():
     """Test that content is marked as external."""
     print("🧪 Testing External Content Marking...\n")
     
@@ -114,7 +114,7 @@ def test_external_marking():
         return False
 
 
-def test_normal_content():
+def check_normal_content():
     """Test that normal content passes through safely."""
     print("🧪 Testing Normal Content...\n")
     
@@ -141,6 +141,23 @@ def test_normal_content():
         return False
 
 
+def test_prompt_injection_patterns():
+    passed, failed = check_prompt_injection_patterns()
+    assert failed == 0 and passed > 0
+
+
+def test_length_limiting():
+    assert check_length_limiting()
+
+
+def test_external_marking():
+    assert check_external_marking()
+
+
+def test_normal_content():
+    assert check_normal_content()
+
+
 if __name__ == "__main__":
     print("="*60)
     print("PROMPT INJECTION PROTECTION TEST SUITE")
@@ -148,10 +165,10 @@ if __name__ == "__main__":
     
     try:
         # Run tests
-        passed_injection, failed_injection = test_prompt_injection_patterns()
-        length_ok = test_length_limiting()
-        marking_ok = test_external_marking()
-        normal_ok = test_normal_content()
+        passed_injection, failed_injection = check_prompt_injection_patterns()
+        length_ok = check_length_limiting()
+        marking_ok = check_external_marking()
+        normal_ok = check_normal_content()
         
         # Summary
         print("="*60)

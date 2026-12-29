@@ -11,6 +11,7 @@ import re
 
 from core.osint._common import classify_severity, section_header
 from core.osint.sources import BreachManagerMixin, any_source_answered
+from core.osint.sources.local_db_source import BREACH_DIR, BREACH_INDEX_DB, first_matching_line
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -42,13 +43,6 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
 
     def __init__(self):
         """Initialize vulnerability intelligence."""
-        self.public_sources = [
-            "breach-parse lists",
-            "collection #1-5",
-            "combo lists",
-            "pastebin dumps",
-            "github leaks"
-        ]
         self._breach_manager = None
         logger.info("Email Vulnerability Intelligence initialized")
 
@@ -106,7 +100,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
             logger.info(f"Vulnerability check complete: {sanitize_for_logging(email, 'email')} - Vulnerable: {results['vulnerable']}")
 
         except Exception as e:
-            logger.error(f"Error checking vulnerability for {email}: {e}")
+            logger.error(f"Error checking vulnerability for {sanitize_for_logging(email, 'email')}: {type(e).__name__}")
             results['error'] = str(e)
             if not results['vulnerable']:
                 results['inconclusive'] = True
@@ -130,7 +124,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         # but skip lists already imported into the index: the importer
         # stores the file name as the row's source, so the same leak would
         # otherwise be counted twice.
-        if "local_db" in queried and os.path.isfile("data/breaches/breach_index.db"):
+        if "local_db" in queried and BREACH_INDEX_DB.is_file():
             indexed_files = {
                 breach.get('Name')
                 for breach in manager_results.get('breaches', [])
@@ -197,9 +191,9 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         found_in_lists = []
 
         # Check if local breach files exist
-        breach_dir = "data/breaches"
+        breach_dir = BREACH_DIR
 
-        if not os.path.exists(breach_dir):
+        if not breach_dir.exists():
             logger.info(f"Breach data directory not found: {breach_dir}")
             logger.info("To enable: Create ./data/breaches/ and add public breach lists")
             return found_in_lists, answered
@@ -221,21 +215,18 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
                 logger.debug(f"Scanning file: {filename}")
 
                 try:
-                    # Use efficient line-by-line reading for large files
-                    with open(file_path, encoding='utf-8', errors='ignore') as f:
-                        for line_num, line in enumerate(f, 1):
-                            # Check if email is in the line
-                            if email_re.search(line):
-                                found_in_lists.append({
-                                    'source': f'Local List: {filename}',
-                                    'file': filename,
-                                    'line': line_num,
-                                    'date': 'Unknown',
-                                    'type': 'credential_dump',
-                                    'description': f'Found in local breach file {filename}'
-                                })
-                                logger.warning(f"Email found in {filename} at line {line_num}")
-                                break  # Stop after first match per file
+                    # Only the first match per file counts
+                    line_num = first_matching_line(file_path, email_re.search)
+                    if line_num is not None:
+                        found_in_lists.append({
+                            'source': f'Local List: {filename}',
+                            'file': filename,
+                            'line': line_num,
+                            'date': 'Unknown',
+                            'type': 'credential_dump',
+                            'description': f'Found in local breach file {filename}'
+                        })
+                        logger.warning(f"Email found in {filename} at line {line_num}")
 
                     answered = True
                 except Exception as e:

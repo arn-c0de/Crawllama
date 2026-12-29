@@ -91,11 +91,11 @@ def test_alert_lookup_and_history_cap():
 
 
 def test_result_builder_times_from_start():
-    result = _result("X", HealthStatus.DEGRADED, "msg", time.time() - 0.5, details={"k": 1})
+    result = _result("X", HealthStatus.DEGRADED, "msg", time.perf_counter() - 0.5, details={"k": 1})
     assert (result.name, result.status, result.message, result.details) == (
         "X", HealthStatus.DEGRADED, "msg", {"k": 1})
     assert 400 <= result.response_time_ms < 5000
-    assert _result("X", HealthStatus.HEALTHY, "m", time.time()).details is None
+    assert _result("X", HealthStatus.HEALTHY, "m", time.perf_counter()).details is None
 
 
 @pytest.mark.parametrize("nested", [True, False])

@@ -156,17 +156,22 @@ def _collect_resource_stats() -> dict:
     return resource_stats
 
 
+def _collect_stats() -> tuple[dict, dict]:
+    """Collect disk-backed agent stats and monitoring snapshots in a worker."""
+    return (runtime.agent.get_stats() if runtime.agent else {}), _collect_resource_stats()
+
+
 @router.get("/stats", response_model=StatsResponse, dependencies=[Depends(check_rate_limit)])
 async def stats_endpoint(request: Request):
     """Get system statistics."""
     with http_errors("Failed to retrieve statistics"):
-        agent_stats = runtime.agent.get_stats() if runtime.agent else {}
-        start_time = getattr(request.app.state, "start_time", None)
+        agent_stats, resource_stats = await runtime.run_agent_operation(_collect_stats)
+        start_time = getattr(request.app.state, "started_monotonic", None)
 
         return StatsResponse(
             agent_stats=agent_stats,
-            resource_stats=_collect_resource_stats(),
-            uptime=time.time() - start_time if start_time is not None else 0
+            resource_stats=resource_stats,
+            uptime=time.monotonic() - start_time if start_time is not None else 0
         )
 
 
@@ -181,7 +186,7 @@ async def context_status():
                 "data": {
                     "max_tokens": context_mgr.max_tokens,
                     "model": context_mgr.model_name,
-                    "encoding": context_mgr.encoding.name if hasattr(context_mgr, 'encoding') else "unknown"
+                    "encoding": getattr(getattr(context_mgr, "encoding", None), "name", "unknown")
                 }
             }
         return {

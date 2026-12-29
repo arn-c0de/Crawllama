@@ -19,10 +19,17 @@ DEFAULT_MODELS = {
 }
 
 
+def provider_name(provider: str) -> str:
+    """Normalize provider identifiers consistently for startup and model lookup."""
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("Expected a non-empty provider name")
+    return provider.strip().lower()
+
+
 def default_model_for(provider: str) -> str:
     """Resolve the same default for CLI prompts, clients and token budgets."""
     try:
-        return DEFAULT_MODELS[provider.lower()]
+        return DEFAULT_MODELS[provider_name(provider)]
     except KeyError:
         raise ValueError(f"Unknown provider: {provider}") from None
 
@@ -117,7 +124,7 @@ def get_model_context_window(
     if best_prefix is not None:
         return MODEL_CONTEXT_WINDOWS[best_prefix]
 
-    default = PROVIDER_DEFAULTS.get(provider, 4096)
+    default = PROVIDER_DEFAULTS.get(provider_name(provider), 4096)
     logger.warning(
         "Unknown model '%s' (provider '%s'). "
         "Using default context window: %d. "

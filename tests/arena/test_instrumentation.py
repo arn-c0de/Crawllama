@@ -71,6 +71,9 @@ class _FakeResp:
     def raise_for_status(self):
         pass
 
+    def close(self):
+        self.closed = True
+
     def json(self):
         return self._payload
 
@@ -87,7 +90,6 @@ def _make_ollama_client():
     client.think = None
     client._thinking_capable = None
     client._wait_for_rate_limit = lambda: None
-    client._preflight_token_check = lambda prompt, system_prompt: prompt
     client._ensure_connection = lambda: None
     client._build_options = lambda **kw: {}
     return client
@@ -105,13 +107,15 @@ def test_ollama_captures_provider_usage(monkeypatch):
 
     class _Session:
         def post(self, *a, **k):
-            return _FakeResp(payload)
+            self.response = _FakeResp(payload)
+            return self.response
 
     client.session = _Session()
 
     with EventCollector("s") as coll:
         text = client.generate("hi")
 
+    assert client.session.response.closed
     assert text == "hello world"  # answer unchanged
     usage = collect_usage(coll.events)
     assert usage.llm_calls == 1

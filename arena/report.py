@@ -8,13 +8,12 @@ because output is Markdown/JSON only (plan §23).
 
 from __future__ import annotations
 
-import json
-
 from arena.compare import ComparisonReport
+from arena.schema import dump_json
 
 
 def to_json(report: ComparisonReport, *, indent: int = 2) -> str:
-    return json.dumps(report.model_dump(), indent=indent)
+    return dump_json(report, indent=indent)
 
 
 def _fmt_latency(delta: float | None) -> str:

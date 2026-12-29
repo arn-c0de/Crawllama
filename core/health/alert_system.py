@@ -6,11 +6,15 @@ This module provides:
 - Notification callbacks
 """
 
+import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
+
+logger = logging.getLogger(__name__)
 
 
 class AlertLevel(Enum):
@@ -55,6 +59,8 @@ class AlertRule:
         self.level = level
         self.cooldown = timedelta(minutes=cooldown_minutes)
         self.last_alert_time: datetime | None = None
+        self._last_fired: float | None = None
+        self._cooldown_lock = threading.RLock()
 
     def check(self, data: dict) -> str | None:
         """Check if alert should be triggered.
@@ -69,17 +75,20 @@ class AlertRule:
 
     def can_alert(self) -> bool:
         """Check if cooldown period has passed."""
-        if self.last_alert_time is None:
-            return True
-        
-        return datetime.now() - self.last_alert_time >= self.cooldown
+        with self._cooldown_lock:
+            return self._last_fired is None or time.monotonic() - self._last_fired >= self.cooldown.total_seconds()
 
     def _fire(self, condition: object, build_message: Callable[[], str]) -> str | None:
-        """Return the alert message and start the cooldown if *condition* holds."""
-        if condition and self.can_alert():
+        """Reserve the cooldown only after formatting a successful alert."""
+        if not condition:
+            return None
+        with self._cooldown_lock:
+            if not self.can_alert():
+                return None
+            message = build_message()
             self.last_alert_time = datetime.now()
-            return build_message()
-        return None
+            self._last_fired = time.monotonic()
+            return message
 
 
 class MetricThresholdRule(AlertRule):
@@ -250,7 +259,9 @@ class AlertSystem:
         # Tiered rules share a name (CPU 85 % WARNING / 95 % ERROR): at 97 %
         # both fired, two alerts for one condition. Keep the most severe.
         triggered: dict[str, tuple[AlertRule, str]] = {}
-        for rule in self.rules:
+        with self._lock:
+            rules = tuple(self.rules)
+        for rule in rules:
             try:
                 message = rule.check(data)
                 if message:
@@ -258,7 +269,7 @@ class AlertSystem:
                     if kept is None or _SEVERITY[rule.level] > _SEVERITY[kept[0].level]:
                         triggered[rule.name] = (rule, message)
             except Exception as e:
-                print(f"[AlertSystem] Error checking rule {rule.name}: {e}")
+                logger.warning("Alert rule failed (%s)", type(e).__name__)
         for rule, message in triggered.values():
             self._create_alert(level=rule.level, component=rule.name, message=message)
 
@@ -290,12 +301,14 @@ class AlertSystem:
             if len(self.alerts) > MAX_ALERT_HISTORY:
                 self.alerts = self.alerts[-MAX_ALERT_HISTORY:]
         
-        # Notify callbacks
-        for callback in self.callbacks:
+            callbacks = tuple(self.callbacks)
+
+        # Callbacks can register listeners and acknowledge alerts.
+        for callback in callbacks:
             try:
                 callback(alert)
             except Exception as e:
-                print(f"[AlertSystem] Error in callback: {e}")
+                logger.warning("Alert callback failed (%s)", type(e).__name__)
 
     def get_alerts(self, unacknowledged_only: bool = False,
                   level: AlertLevel | None = None) -> list[Alert]:

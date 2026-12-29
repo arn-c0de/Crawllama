@@ -7,8 +7,9 @@ from collections.abc import Iterable
 from urllib.parse import urlparse
 
 from core.osint.domain_intel import DomainIntelligence
-from tools.search_ranking import resolve_region_from_preferences
+from tools.search_ranking import DEFAULT_REGION, resolve_region_from_preferences
 from tools.web_search import search_with_fallback
+from utils.patterns import unique_by_url
 from utils.validators import host_matches_domain, url_host
 
 CORPORATE_SUFFIXES = {
@@ -54,15 +55,15 @@ _FILE_EXTENSIONS = {"html", "htm", "php", "asp", "aspx", "jsp", "pdf", "jpg", "j
 # Second-level labels under which the company name is one label further left
 _SECOND_LEVEL_LABELS = {"co", "com", "org", "net", "ac", "gov", "or", "ne"}
 
-COMPANY_KEYWORDS = {
-    "firma", "unternehmen", "company", "corporate", "konzern",
-    "vorstand", "management", "board", "ownership", "eigentum",
-    "subsidiary", "tochter", "holding", "struktur", "structure",
-}
+# Regex alternations shared by intent detection and company-name extraction
+_ACTION_VERBS = "analysiere|analyse|prüfe|recherchiere|suche|finde|investigate|analyze|research"
+_COMPANY_WORD_LIST = ("firma", "unternehmen", "company")
+_COMPANY_WORDS = "|".join(_COMPANY_WORD_LIST)
+_INLINE_OPERATORS = "country|region|lang"
 
 COMPANY_ACTION_PATTERNS = (
-    r"^(?:analysiere|analyse|prüfe|recherchiere|suche|finde|investigate|analyze|research)\s+(?:die\s+|das\s+|den\s+|the\s+)?(?:firma|unternehmen|company)\b",
-    r"^(?:firma|unternehmen|company)\s+",
+    rf"^(?:{_ACTION_VERBS})\s+(?:die\s+|das\s+|den\s+|the\s+)?(?:{_COMPANY_WORDS})\b",
+    rf"^(?:{_COMPANY_WORDS})\s+",
 )
 
 GENERIC_PLATFORM_DOMAINS = {
@@ -164,8 +165,14 @@ _REPORT_SOURCE_CATEGORIES = ("profile", "business", "leadership", "structure", "
 _MAX_REPORT_SOURCES = 10
 _MAX_LOW_VALUE_SOURCES = 3
 _REPORT_SNIPPET_CHARS = 180
+_LEADERSHIP_SNIPPET_CHARS = 180
 _NAME_PART_STRIP_CHARS = ".,&;"
 _MIN_NAME_PART_CHARS = 3
+
+
+def _alnum(text: str) -> str:
+    """*text* without everything but lower-case ASCII letters and digits."""
+    return re.sub(r"[^a-z0-9]", "", text)
 
 
 def _registrable_label(parts: list[str]) -> str:
@@ -201,7 +208,7 @@ class CompanyIntelligence:
             return True
 
         # Board/ownership structure words with an explicit company mention.
-        has_company_word = any(word in lower for word in {"company", "firma", "unternehmen"})
+        has_company_word = any(word in lower for word in _COMPANY_WORD_LIST)
         has_structure_word = any(word in lower for word in {"vorstand", "board", "ownership", "holding", "subsidiary", "struktur"})
         if has_company_word and has_structure_word:
             return True
@@ -215,7 +222,7 @@ class CompanyIntelligence:
             return ""
 
         text = re.sub(
-            r"^(?:analysiere|analyse|prüfe|recherchiere|suche|finde|investigate|analyze|research)\s+",
+            rf"^(?:{_ACTION_VERBS})\s+",
             "",
             text,
             flags=re.IGNORECASE,
@@ -232,8 +239,8 @@ class CompanyIntelligence:
         text = re.sub(
             r"^(?:firmen|unternehmens)\w+\s+(?:zu|über|von|für|zur|zum)\s+", "", text, flags=re.IGNORECASE
         )
-        text = re.sub(r"^(?:firma|unternehmen|company)\b\s*:?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\b(?:country|region|lang):[^\s]+", "", text, flags=re.IGNORECASE)
+        text = re.sub(rf"^(?:{_COMPANY_WORDS})\b\s*:?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(rf"\b(?:{_INLINE_OPERATORS}):[^\s]+", "", text, flags=re.IGNORECASE)
 
         split_pattern = (
             r"\b(vorstand|management|board|ownership|eigentum|struktur|structure|"
@@ -288,7 +295,7 @@ class CompanyIntelligence:
         return {
             "max_results": min(max(5, osint_config.get("context_max_results", 6)), 10),
             "region": resolve_region_from_preferences(
-                default_region=search_config.get("region", "de-de"),
+                default_region=search_config.get("region", DEFAULT_REGION),
                 region=self._extract_inline_operator(query, "region"),
                 country=self._extract_inline_operator(query, "country"),
                 lang=self._extract_inline_operator(query, "lang"),
@@ -327,14 +334,8 @@ class CompanyIntelligence:
 
         for category, search_query in discovery_queries.items():
             results = self._search(search_query, search_params)
-            category_results = []
-            seen_urls_in_category: set[str] = set()
-            for item in results:
-                source = self._build_relevant_source(category, item, name_parts, seen_urls_in_category)
-                if source is None:
-                    continue
-                category_results.append(source)
-                all_sources.append(source)
+            category_results = self._accept_sources(category, results, name_parts, set())
+            all_sources.extend(category_results)
             categorized_sources[category] = category_results
 
         return categorized_sources, all_sources
@@ -375,15 +376,26 @@ class CompanyIntelligence:
             fallback_query = self._build_domain_fallback_query(category, likely_domain, safe_company_name)
             fallback_results = self._search(fallback_query, search_params)
             seen_urls_in_category = {src.get("url", "") for src in categorized_sources.get(category, [])}
-            for item in fallback_results:
-                source = self._build_relevant_source(
-                    category, item, name_parts, seen_urls_in_category,
-                    required_domain=likely_domain,
-                )
-                if source is None:
-                    continue
-                categorized_sources.setdefault(category, []).append(source)
-                all_sources.append(source)
+            accepted = self._accept_sources(
+                category, fallback_results, name_parts, seen_urls_in_category,
+                required_domain=likely_domain,
+            )
+            if accepted:
+                categorized_sources.setdefault(category, []).extend(accepted)
+                all_sources.extend(accepted)
+
+    def _accept_sources(
+        self, category: str, results: list, name_parts, seen_urls: set[str], required_domain: str | None = None,
+    ) -> list[dict]:
+        """Relevant, not yet seen search results of a category as source dicts."""
+        sources = []
+        for item in results:
+            source = self._build_relevant_source(
+                category, item, name_parts, seen_urls, required_domain=required_domain,
+            )
+            if source is not None:
+                sources.append(source)
+        return sources
 
     def format_report(self, data: dict) -> str:
         if data.get("error"):
@@ -414,14 +426,9 @@ class CompanyIntelligence:
     def _format_source_lines(self, sources_by_category: dict) -> list[str]:
         """The report's "Sources" section: unique URLs across all categories."""
         # Aggregate sources from all categories, preserving insertion order.
-        all_sources: list = []
-        seen_urls: set = set()
-        for cat in _REPORT_SOURCE_CATEGORIES:
-            for src in sources_by_category.get(cat, []):
-                url = src.get("url", "")
-                if url and url not in seen_urls:
-                    seen_urls.add(url)
-                    all_sources.append(src)
+        all_sources = list(unique_by_url(
+            src for cat in _REPORT_SOURCE_CATEGORIES for src in sources_by_category.get(cat, [])
+        ))
         if not all_sources:
             return []
 
@@ -496,7 +503,7 @@ class CompanyIntelligence:
         if not domains:
             return ""
 
-        normalized_company = re.sub(r"[^a-z0-9]", "", company_name.lower())
+        normalized_company = _alnum(company_name.lower())
         best_domain = ""
         best_score = -1
 
@@ -506,9 +513,10 @@ class CompanyIntelligence:
             base = _registrable_label(parts)
             tld = parts[-1].lower()
             score = 0
-            if any(domain.endswith(d) for d in all_generic):
+            # host match, not a raw suffix test: "netflix.com" is not "x.com"
+            if self._host_in_set(domain, all_generic):
                 score -= 2
-            normalized_base = re.sub(r"[^a-z0-9]", "", base)
+            normalized_base = _alnum(base)
             # Short labels ("en", "de") are contained in many names by accident
             if normalized_company and len(normalized_base) >= 3 and normalized_base in normalized_company:
                 score += 4
@@ -545,7 +553,7 @@ class CompanyIntelligence:
                 continue
             # Prefer snippets that also contain a person name
             has_name = bool(_PERSON_NAME_RE.search(text))
-            matches.append((0 if has_name else 1, text[:180].strip()))
+            matches.append((0 if has_name else 1, text[:_LEADERSHIP_SNIPPET_CHARS].strip()))
         # Sort: entries with actual names first
         matches.sort(key=lambda x: x[0])
         return self._deduplicate_preserve_order([m[1] for m in matches])

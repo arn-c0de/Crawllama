@@ -15,6 +15,9 @@ logger = Logger.get(__name__)
 # robots.txt files beyond this size are not downloaded
 ROBOTS_MAX_SIZE_MB = 0.5
 
+# User-Agent the throttler sends for robots.txt and matches rules against
+_ROBOTS_USER_AGENT = "CrawlLama/1.0"
+
 
 class RateLimiter:
     """Rate limiter with per-domain tracking."""
@@ -67,45 +70,13 @@ class RateLimiter:
         parsed = urlparse(url)
         return parsed.netloc
 
-    def can_request(self, url: str) -> bool:
-        """
-        Check if request can be made now without waiting.
-
-        Args:
-            url: URL to check
-
-        Returns:
-            True if request can be made immediately
-        """
-        domain = self.get_domain(url)
-        with self.lock:
-            now = time.time()
-            last_time = self.last_request_time.get(domain, 0)
-            time_since_last = now - last_time
-            return time_since_last >= self.min_interval
-
-    def reset(self, domain: str | None = None):
-        """
-        Reset rate limiting for domain or all domains.
-
-        Args:
-            domain: Domain to reset (or None for all)
-        """
-        with self.lock:
-            if domain:
-                self.last_request_time.pop(domain, None)
-                logger.debug(f"Reset rate limit for {domain}")
-            else:
-                self.last_request_time.clear()
-                logger.debug("Reset all rate limits")
-
 
 class RobotsChecker:
     """Check robots.txt compliance for web scraping."""
 
     def __init__(
         self,
-        user_agent: str = "CrawlLama/1.0",
+        user_agent: str = _ROBOTS_USER_AGENT,
         fetch: Callable[[str], requests.Response | None] | None = None,
     ):
         """
@@ -120,6 +91,8 @@ class RobotsChecker:
         self.cache_ttl = 3600  # 1 hour
         self.last_fetch: dict[str, float] = {}
         self.lock = Lock()
+        # one lock per robots.txt URL, held only while that file is downloaded
+        self._fetch_locks: dict[str, Lock] = {}
 
     def _get_robots_url(self, url: str) -> str:
         """
@@ -170,8 +143,9 @@ class RobotsChecker:
             parser.disallow_all = True
             parser.allow_all = False
 
-        self.parsers[robots_url] = parser
-        self.last_fetch[robots_url] = time.time()
+        with self.lock:
+            self.parsers[robots_url] = parser
+            self.last_fetch[robots_url] = time.time()
         return parser
 
     def _fetch_with_defaults(self, url: str) -> requests.Response | None:
@@ -192,18 +166,33 @@ class RobotsChecker:
         """
         robots_url = self._get_robots_url(url)
 
+        parser = self._current_parser(robots_url)
+        can_fetch = parser.can_fetch(self.user_agent, url)
+        logger.debug(f"robots.txt check for {url}: {can_fetch}")
+        return can_fetch
+
+    def _cached_parser(self, robots_url: str) -> RobotFileParser | None:
         with self.lock:
-            parser = self._current_parser(robots_url)
-            can_fetch = parser.can_fetch(self.user_agent, url)
-            logger.debug(f"robots.txt check for {url}: {can_fetch}")
-            return can_fetch
+            parser = self.parsers.get(robots_url)
+            if parser is not None and time.time() - self.last_fetch.get(robots_url, 0) < self.cache_ttl:
+                return parser
+        return None
 
     def _current_parser(self, robots_url: str) -> RobotFileParser:
-        """Cached parser while it is fresh, else a newly fetched one (caller holds the lock)."""
-        parser = self.parsers.get(robots_url)
-        if parser is not None and time.time() - self.last_fetch.get(robots_url, 0) < self.cache_ttl:
+        """Cached parser while it is fresh, else a newly fetched one.
+
+        The download (DNS, retries, up to 10 s timeout each) runs outside the
+        shared lock: one slow robots.txt must not block the checks for every
+        other domain. A lock per robots URL still prevents duplicate fetches.
+        """
+        parser = self._cached_parser(robots_url)
+        if parser is not None:
             return parser
-        return self._fetch_robots(robots_url)
+        with self.lock:
+            fetch_lock = self._fetch_locks.setdefault(robots_url, Lock())
+        with fetch_lock:
+            # another thread may have fetched it while this one waited
+            return self._cached_parser(robots_url) or self._fetch_robots(robots_url)
 
     def get_crawl_delay(self, url: str) -> float | None:
         """
@@ -217,9 +206,8 @@ class RobotsChecker:
         """
         robots_url = self._get_robots_url(url)
 
-        with self.lock:
-            delay = self._current_parser(robots_url).crawl_delay(self.user_agent)
-            return float(delay) if delay else None
+        delay = self._current_parser(robots_url).crawl_delay(self.user_agent)
+        return float(delay) if delay else None
 
     def clear_cache(self, domain: str | None = None):
         """
@@ -251,7 +239,7 @@ class RequestThrottler:
     def __init__(
         self,
         requests_per_second: float = 1.0,
-        user_agent: str = "CrawlLama/1.0",
+        user_agent: str = _ROBOTS_USER_AGENT,
         respect_robots: bool = True,
         robots_fetch: Callable[[str], requests.Response | None] | None = None,
     ):
@@ -301,44 +289,3 @@ class RequestThrottler:
                 logger.debug(f"Using crawl delay from robots.txt: {crawl_delay}s")
 
         self.rate_limiter.wait(domain, min_interval=crawl_delay)
-
-    def throttled_request(
-        self,
-        url: str,
-        method: str = "GET",
-        **kwargs
-    ) -> requests.Response:
-        """
-        Make a throttled HTTP request.
-
-        Args:
-            url: URL to fetch
-            method: HTTP method
-            **kwargs: Additional arguments for requests
-
-        Returns:
-            Response object
-
-        Raises:
-            ValueError: If URL is disallowed by robots.txt
-            requests.RequestException: If request fails
-        """
-        # Check robots.txt
-        if not self.can_fetch(url):
-            raise ValueError(f"URL disallowed by robots.txt: {url}")
-
-        # Wait for rate limiting
-        self.wait_if_needed(url)
-
-        # Make request
-        logger.debug(f"Making {method} request to {url}")
-        response = requests.request(method, url, **kwargs)
-        return response
-
-
-# Global throttler instance
-throttler = RequestThrottler(
-    requests_per_second=1.0,
-    user_agent="CrawlLama/1.0 (AI Research Tool)",
-    respect_robots=True
-)

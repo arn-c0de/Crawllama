@@ -71,7 +71,7 @@ curl -H "X-API-Key: your-secret-key-here" http://localhost:8000/stats
 Outside `CRAWLLAMA_DEV_MODE=true`, every state-changing request (`POST`/`PATCH`/`DELETE` such as `/memory/remember`, `/memory/forget`, `/cache/clear`, `/session/*`, `/plugins/{name}/load`, `/plugins/{name}/unload`, `/config`, and `/admin/*` write routes) requires a CSRF token. Fetch one from `POST /csrf-token` and send it in the `X-CSRF-Token` header; missing or invalid tokens return `403`. The curl examples below omit this header for brevity and assume `DEV_MODE`.
 
 Role requirements enforced via RBAC (`core/rbac_manager.py`):
-- **`admin` role required:** `GET /config`, `PATCH /config`, `POST /plugins/{name}/load`, `POST /plugins/{name}/unload`, `POST /admin/roles/assign`, `GET /admin/roles/list`, `DELETE /admin/roles/revoke`, `GET /admin/roles/stats`, `GET /admin/audit/logs`, `GET /admin/audit/stats`, `POST /admin/api-keys/generate`.
+- **`admin` role required:** `GET /config`, `PATCH /config`, `POST /plugins/{name}/load`, `POST /plugins/{name}/unload`, `POST /plugins/{name}/reload`, `POST /admin/roles/assign`, `GET /admin/roles/list`, `DELETE /admin/roles/revoke`, `GET /admin/roles/stats`, `GET /admin/audit/logs`, `GET /admin/audit/stats`, `POST /admin/api-keys/generate`.
 - **`user` role (or higher) required:** `POST /memory/remember`, `DELETE /memory/forget`, `POST /cache/clear`, `POST /session/clear`, `POST /session/save`, `POST /session/load`.
 - **Per-principal sessions:** Each authenticated API principal gets its own isolated conversation session (history, search results, loaded pages). Clients cannot view or continue another principal's session, and follow-up answers are not shared across principals via the response cache.
 - **Managed API keys:** Keys generated via `/admin/api-keys/generate` act on behalf of the principal (`user_id`) they were issued to — roles, key listing, and revocation follow the owner.
@@ -162,6 +162,10 @@ curl http://localhost:8000/health
 curl -H "X-API-Key: your-key" http://localhost:8000/stats
 ```
 
+The response includes uptime in seconds, agent statistics and available resource metrics.
+Statistics share the agent queue with queries, so a long query can delay this endpoint.
+Use `GET /health` for a lightweight availability check.
+
 #### `GET /security-info` - Security Configuration
 ```bash
 curl -H "X-API-Key: your-key" http://localhost:8000/security-info
@@ -170,6 +174,13 @@ curl -H "X-API-Key: your-key" http://localhost:8000/security-info
 ---
 
 ### Query Endpoints
+
+Requests sharing an agent run in sequence within each API process. Memory operations
+for a different user can proceed independently. If the server cancels a queued task,
+the pending operation is skipped. A synchronous operation that has already started
+can still finish and save changes. Check the current state before retrying a write
+after a timeout. During graceful shutdown the API waits for dispatched workers
+before closing shared services.
 
 #### `POST /query` - Submit Query
 
@@ -367,6 +378,11 @@ curl -X POST http://localhost:8000/cache/clear \
 
 ### Session Management
 
+A save or clear returns HTTP 409 if the saved session changes during the operation
+or its write lock is busy. Check the latest session before retrying a clear.
+Loading a missing or unreadable session also returns HTTP 409. Other write failures
+return HTTP 500.
+
 #### `POST /session/save` - Save Session
 ```bash
 curl -X POST http://localhost:8000/session/save \
@@ -436,6 +452,10 @@ curl -H "X-API-Key: your-key" \
 ---
 
 ### Plugins & Tools
+
+Plugin listing, loading, unloading and reloading share a queue within each API process.
+The `loaded` list, plugin details and loaded count come from the same snapshot.
+The `available` list describes plugin files discovered on disk.
 
 #### `GET /plugins` - List Plugins
 ```bash

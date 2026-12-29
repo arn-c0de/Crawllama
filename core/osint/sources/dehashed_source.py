@@ -1,17 +1,13 @@
 """DeHashed breach source."""
 from __future__ import annotations
 
-import logging
 import os
 import re
-import time
 from urllib.parse import quote
 
-import requests
+from utils.patterns import HTML_PARSER
 
-from .base import BreachResult, BreachSource, SourceType
-
-logger = logging.getLogger("crawllama")
+from .base import BreachResult, BreachSource, SourceType, guarded_query
 
 
 class DeHashedBreachSource(BreachSource):
@@ -35,88 +31,62 @@ class DeHashedBreachSource(BreachSource):
             return self._query_api(email, username, api_key)
         return self._query_free(email)
 
+    @guarded_query("DeHashed API query")
     def _query_api(self, email: str, username: str, api_key: str) -> list[BreachResult]:
-        try:
-            # URL-encode the email inside the DeHashed query expression.
-            url = f"https://api.dehashed.com/search?query=email:{quote(email, safe='')}"
-            response = requests.get(url, auth=(username, api_key), timeout=15)
-            time.sleep(self.rate_limit_delay)
-
-            if not self._response_ok(response):
-                return []
-
-            data = response.json()
-            entries = data.get("entries", [])
-            if not entries:
-                return []
-
-            breaches = []
-            for entry in entries[:20]:
-                breaches.append(
-                    BreachResult(
-                        name=entry.get("database_name", "DeHashed"),
-                        title=entry.get("database_name", "DeHashed"),
-                        breach_date=entry.get("date", "Unknown"),
-                        description="Email appears in DeHashed database (API access).",
-                        data_classes=["Email addresses"],
-                        is_verified=True,
-                        is_sensitive=True,
-                        source="DeHashed"
-                    )
-                )
-            return breaches
-        except Exception as exc:
-            self._record_failure(exc)
-            logger.debug(f"DeHashed API query failed: {exc}")
+        # URL-encode the email inside the DeHashed query expression.
+        url = f"https://api.dehashed.com/search?query=email:{quote(email, safe='')}"
+        response = self._request("get", url, auth=(username, api_key), timeout=15)
+        if response is None:
             return []
 
+        entries = response.json().get("entries", [])
+        return [
+            BreachResult.email_hit(
+                entry.get("database_name", "DeHashed"),
+                source="DeHashed",
+                description="Email appears in DeHashed database (API access).",
+                breach_date=entry.get("date", "Unknown"),
+                is_verified=True,
+            )
+            for entry in (entries or [])[:20]
+        ]
+
+    @guarded_query("DeHashed free query")
     def _query_free(self, email: str) -> list[BreachResult]:
         try:
             from bs4 import BeautifulSoup
         except Exception:
             return []
 
-        try:
-            url = f"https://www.dehashed.com/search?query={quote(email, safe='')}"
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-            response = requests.get(url, headers=headers, timeout=10)
-            time.sleep(self.rate_limit_delay)
+        url = f"https://www.dehashed.com/search?query={quote(email, safe='')}"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        response = self._request("get", url, headers=headers, timeout=10)
+        if response is None:
+            return []
 
-            if not self._response_ok(response):
-                return []
+        soup = BeautifulSoup(response.text, HTML_PARSER)
+        results_text = response.text.lower()
+        results_match = re.search(r"(\d+)\s+results?\s+found", results_text)
 
-            soup = BeautifulSoup(response.text, "html.parser")
-            results_text = response.text.lower()
-            results_match = re.search(r"(\d+)\s+results?\s+found", results_text)
+        # Only an explicit, positive count is a hit: "0 results found" and
+        # "No results found" both mean the address is not in the index.
+        if not results_match or int(results_match.group(1)) == 0:
+            return []
 
-            if results_match and int(results_match.group(1)) == 0:
-                return []  # "0 results found" is not a breach
-            if results_match or "results found" in results_text:
-                result_count = results_match.group(1) if results_match else "multiple"
-                has_password_data = bool(soup.find_all(string=re.compile(r"password", re.I)))
+        result_count = results_match.group(1)
+        metadata = {"requires_login": True}
+        if soup.find_all(string=re.compile(r"password", re.I)):
+            metadata["has_password_data"] = True
 
-                metadata = {"requires_login": True}
-                if has_password_data:
-                    metadata["has_password_data"] = True
-
-                return [
-                    BreachResult(
-                        name="DeHashed",
-                        title=f"DeHashed search results ({result_count})",
-                        breach_date="Unknown",
-                        description=(
-                            f"Email appears in DeHashed database ({result_count} entries). "
-                            "Login required for full details."
-                        ),
-                        data_classes=["Email addresses"],
-                        is_verified=False,
-                        is_sensitive=True,
-                        source="DeHashed",
-                        metadata=metadata
-                    )
-                ]
-        except Exception as exc:
-            self._record_failure(exc)
-            logger.debug(f"DeHashed free query failed: {exc}")
-
-        return []
+        return [
+            BreachResult.email_hit(
+                "DeHashed",
+                source="DeHashed",
+                title=f"DeHashed search results ({result_count})",
+                description=(
+                    f"Email appears in DeHashed database ({result_count} entries). "
+                    "Login required for full details."
+                ),
+                metadata=metadata,
+            )
+        ]

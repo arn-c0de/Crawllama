@@ -14,13 +14,13 @@ from core.agent.constants import (
     mentions_local_documents,
 )
 from core.agent.intents import is_memory_query
+from core.agent.search_query import CURRENT_INFO as _CURRENT_INFO
 from core.agent.search_query import (
-    CURRENT_INFO as _CURRENT_INFO,
     extract_explicit_search_query,
     is_explicit_web_search_intent,
     normalize_extracted_query,
-    with_current_year as _with_current_year,
 )
+from core.agent.search_query import with_current_year as _with_current_year
 from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
 from core.plugins.tools import PluginTool
 from core.robustness import safe_execute

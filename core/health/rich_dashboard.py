@@ -8,6 +8,7 @@ This module provides a beautiful terminal-based dashboard with:
 - Context usage tracking
 """
 
+import logging
 import threading
 import time
 from datetime import datetime
@@ -21,10 +22,13 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .alert_system import AlertLevel, AlertSystem
+from core.health.palette import threshold_color
+from core.memory.store import DEFAULT_MEMORY_FILE
+
+from .alert_system import AlertLevel
 from .component_checker import ComponentHealthChecker, HealthStatus
-from .context_usage import estimate_context_usage
-from .performance_tracker import PerformanceTracker
+from .context_usage import ContextUsageReader
+from .integration import get_alert_system, get_performance_tracker
 from .system_monitor import SystemMetrics, SystemMonitor
 
 # Usage percentages (CPU, memory, disk, GPU, token rows) from which a value is shown yellow / red.
@@ -77,15 +81,6 @@ _MEMORY_STORE_ROWS = (
 )
 
 
-def threshold_color(value: float, warn: float, crit: float) -> str:
-    """Traffic-light color: green below *warn*, yellow below *crit*, else red."""
-    if value < warn:
-        return "green"
-    if value < crit:
-        return "yellow"
-    return "red"
-
-
 def _plain_table(show_header: bool = False) -> Table:
     """Borderless table used inside the dashboard panels."""
     return Table(show_header=show_header, box=None, padding=(0, 1))
@@ -106,20 +101,20 @@ class RichHealthDashboard:
 
         # Initialize components
         self.console = Console()
-        self.system_monitor = SystemMonitor(update_interval=1.0)
+        self.system_monitor = SystemMonitor(update_interval=1.0, memory_file=str(project_root / DEFAULT_MEMORY_FILE))
         self.component_checker = ComponentHealthChecker(project_root)
-        self.performance_tracker = PerformanceTracker()
-        self.alert_system = AlertSystem()
+        self.performance_tracker = get_performance_tracker()
+        self.alert_system = get_alert_system()
 
         # State
         self.is_running = False
         self._update_thread: threading.Thread | None = None
-        self._last_component_check = 0
+        self._stop = threading.Event()
+        self._last_component_check: float | None = None
         self._component_check_interval = COMPONENT_CHECK_INTERVAL_SECONDS
 
         # Context tracking
-        self.session_file = project_root / "data" / "session.json"
-        self.config_file = project_root / "config.json"
+        self._context_reader = ContextUsageReader(project_root / "config.json")
         self._context_data = None
 
     def start(self):
@@ -130,25 +125,22 @@ class RichHealthDashboard:
         self.console.print("Press Ctrl+C to exit\n")
 
         # Start system monitor
+        self._stop = threading.Event()
+        self._last_component_check = None
         self.system_monitor.start()
 
         # Start dashboard
         self.is_running = True
 
         try:
+            self._load_context_data()
             with Live(self._generate_layout(), refresh_per_second=1,
                      console=self.console, screen=False) as live:
                 while self.is_running:
-                    # Check components periodically
-                    if time.time() - self._last_component_check > self._component_check_interval:
-                        self._check_components()
-
-                    # Load context data on every update to reflect config changes
+                    self._schedule_component_check()
                     self._load_context_data()
-
-                    # Update display
                     live.update(self._generate_layout())
-                    time.sleep(self.update_interval)
+                    self._stop.wait(self.update_interval)
         except KeyboardInterrupt:
             self.console.print("\n[yellow]Dashboard stopped by user[/yellow]")
         finally:
@@ -157,26 +149,34 @@ class RichHealthDashboard:
     def stop(self):
         """Stop the dashboard."""
         self.is_running = False
+        self._stop.set()
         self.system_monitor.stop()
 
-    def _check_components(self):
-        """Check component health in background."""
+    def _schedule_component_check(self) -> None:
+        """Keep rendering while a slow probe is running. Never overlap scans."""
+        if self._stop.is_set() or (self._update_thread and self._update_thread.is_alive()):
+            return
+        now = time.monotonic()
+        if self._last_component_check is not None and now - self._last_component_check < self._component_check_interval:
+            return
+        self._last_component_check = now
+        self._update_thread = threading.Thread(
+            target=self._check_components, args=(self._stop,), name="dashboard-health", daemon=True
+        )
+        self._update_thread.start()
+
+    def _check_components(self, stop: threading.Event) -> None:
         try:
             health = self.component_checker.check_all()
-
-            # Load context data
-            self._load_context_data()
-
-            # Check for alerts
+            if stop.is_set():
+                return
             self.alert_system.check_alerts({
-                'component_health': health,
-                'system_metrics': self.system_monitor.get_latest_metrics(),
-                'performance_stats': self.performance_tracker.get_all_stats()
+                "component_health": health,
+                "system_metrics": self.system_monitor.get_latest_metrics(),
+                "performance_stats": self.performance_tracker.get_all_stats(),
             })
-
-            self._last_component_check = time.time()
-        except Exception as e:
-            self.console.print(f"[red]Error checking components: {e}[/red]")
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Component scan failed (%s)", type(exc).__name__)
 
     def _generate_layout(self) -> Layout:
         """Generate the dashboard layout."""
@@ -336,7 +336,7 @@ class RichHealthDashboard:
             p95_color = "green" if op_stats.p95_duration_ms < PERF_P95_OK_MS else "yellow"
 
             table.add_row(
-                op_name[:15],
+                Text(op_name[:15]),
                 f"[{avg_color}]{op_stats.avg_duration_ms:.0f}ms[/{avg_color}]",
                 f"[{p95_color}]{op_stats.p95_duration_ms:.0f}ms[/{p95_color}]",
                 f"[dim]{op_stats.count}[/dim]"
@@ -363,7 +363,7 @@ class RichHealthDashboard:
 
             table.add_row(
                 f"[{level_color}]{level_icon}[/{level_color}]",
-                f"[{level_color}]{alert.message}[/{level_color}]"
+                Text(alert.message, style=level_color)
             )
 
         return Panel(table, title=f"🚨 Alerts ({len(alerts)})",
@@ -410,7 +410,7 @@ class RichHealthDashboard:
 
     def _load_context_data(self):
         """Load context usage data from the session file."""
-        self._context_data = estimate_context_usage(self.session_file, self.config_file)
+        self._context_data = self._context_reader.read()
 
     def _add_token_row(self, table: Table, label: str, tokens: int, max_tokens: int,
                        percent: float | None = None, bold: bool = False) -> None:
@@ -423,10 +423,6 @@ class RichHealthDashboard:
 
     def _create_context_panel(self) -> Panel:
         """Create context usage panel."""
-        if not self._context_data:
-            # Try to load on first call
-            self._load_context_data()
-
         if not self._context_data:
             return Panel("No session data available", title="🧠 Context Usage",
                         border_style="magenta")
@@ -444,7 +440,7 @@ class RichHealthDashboard:
         self._add_token_row(table, "[bold]Total Used[/bold]", data['total_tokens'], max_tokens,
                             percent=data['usage_percent'], bold=True)
         table.add_row("[green]Available[/green]", f"[green]{data['available_tokens']:,}[/green]", "")
-        table.add_row("[dim]Maximum[/dim]", f"[dim]{max_tokens:,}[/dim]", "")
+        table.add_row("[dim]Prompt budget[/dim]", f"[dim]{max_tokens:,}[/dim]", "")
 
         # Session info
         table.add_row("", "", "")

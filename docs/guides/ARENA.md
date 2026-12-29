@@ -354,12 +354,31 @@ data/arena/
 ```
 
 - `run_id` is a sortable ULID-like id; comparison identity is a separate hash set.
-- Writes go to a `.partial/` dir, fsync + atomic rename, then a `COMPLETE` marker;
-  `arena doctor` finds crashed/incomplete directories, `arena retention` prunes
-  and rebuilds the index.
+- Each writer prepares a private directory ending in `.partial`, writes the
+  `COMPLETE` marker last and publishes the directory with one rename.
+  Duplicate run IDs are refused. `arena doctor` lists abandoned directories.
+- Publication, baseline updates, deletion and index rebuilds share a file lock.
+  An index reader sees the rows present when it starts iterating. If appending
+  to the index fails after publication, the completed run remains available.
+  Use `uv run python -m arena retention --rebuild-index` to restore the overview.
+- History snapshots use calendar dates in `YYYY-MM-DD` format. New directories
+  encode special characters in target names. The history reader also matches
+  snapshots in older directories using the target saved in the file.
 - **Events** use OpenTelemetry GenAI attribute names (`gen_ai.provider.name`,
   `gen_ai.request.model`, `gen_ai.usage.input_tokens`, …). Raw prompts, tool
   arguments and outputs are **not** stored as attributes by default (PII).
+
+### Dataset exports
+
+`export_sft` and `export_dpo` accept iterables and process one record at a time.
+The destination is replaced only after the entire export succeeds. The caller
+must supply boolean eligibility fields. Passing `force=True` allows evaluation
+cases while keeping all eligibility and redaction checks active.
+
+Each row is checked for residual patterns in content and lineage, including
+metadata keys. Matching keys receive numbered placeholders when necessary.
+Preference pairs with identical sanitized answers are omitted. Pattern detection
+has limits, so review the data before approving it for training.
 
 ---
 

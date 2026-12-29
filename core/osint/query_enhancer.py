@@ -117,7 +117,9 @@ Now for: "{query}"
             for line in response.split('\n'):
                 line = line.strip()
                 # Remove numbering (1., 2., -, etc.)
-                line = line.lstrip('0123456789.-) ')
+                # only a list marker ("1.", "2)", "-"), not leading digits that
+                # belong to the query ("3M company history", "2024 earnings")
+                line = re.sub(r'^\s*(?:\d+[.)]|[-*•])\s+', '', line)
                 if line and line != query:
                     variations.append(line)
 

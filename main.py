@@ -42,8 +42,10 @@ from cli.bootstrap import (
 )
 from cli.commands import (
     _handle_interactive_command,
+    _has_session_conflict,
     _print_interactive_banner,
     _report_unknown_command,
+    _show_session_conflict,
 )
 from cli.errors import CrawllamaException
 from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
@@ -52,6 +54,8 @@ from cli.ui import console
 from core.agent import SearchAgent
 from core.agent.constants import has_osint_operators
 from core.agent.intents import session_route
+from core.agent.session import SessionManager
+from core.agent_runtime import release_agents
 from utils.cli_input import read_user_input
 from utils.patterns import strip_control_chars
 
@@ -235,6 +239,9 @@ def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: st
         # Display response with metadata. Answers quote web/OSINT content:
         # strip terminal escapes before Rich prints them raw.
         console.print(Markdown(strip_control_chars(result["answer"])))
+
+        if _has_session_conflict(agent):
+            _show_session_conflict()
 
         # Show adaptive metadata (if enabled in config)
         if agent.enable_web and agent.config.get("ui", {}).get("show_adaptive_report", True):
@@ -494,7 +501,11 @@ def _initialize_routing(config: dict, agent: SearchAgent, *, restart: bool = Fal
         return None, None
     multihop_agent = _create_multihop_agent(config)
     initialize = _restart_adaptive_processor if restart else _create_adaptive_processor
-    return multihop_agent, initialize(config, agent, multihop_agent)
+    try:
+        return multihop_agent, initialize(config, agent, multihop_agent)
+    except BaseException:
+        release_agents(None, multihop_agent)
+        raise
 
 
 def _load_runtime_config(args: argparse.Namespace) -> dict:
@@ -510,7 +521,10 @@ def _load_runtime_config(args: argparse.Namespace) -> dict:
     return config
 
 
-def _reinitialize_agents(config: dict, args: argparse.Namespace, require_adaptive: bool = False) -> tuple:
+def _reinitialize_agents(
+    config: dict, args: argparse.Namespace, require_adaptive: bool = False,
+    *, previous_session: SessionManager | None = None,
+) -> tuple:
     """
     Re-create all agents after a settings change.
 
@@ -520,43 +534,55 @@ def _reinitialize_agents(config: dict, args: argparse.Namespace, require_adaptiv
     keeps the old agents instead of exiting.
     """
     agent = _new_search_agent(config, args, defer_activation=True)
-    multihop_agent, adaptive_processor = _initialize_routing(config, agent, restart=True)
-    if require_adaptive and agent.enable_web and adaptive_processor is None:
-        raise RuntimeError("Adaptive System could not be restarted")
-
-    agent.activate_runtime()
-    console.print("[green][OK] SearchAgent restarted[/green]")
+    multihop_agent = adaptive_processor = None
+    try:
+        multihop_agent, adaptive_processor = _initialize_routing(config, agent, restart=True)
+        if require_adaptive and agent.enable_web and adaptive_processor is None:
+            raise RuntimeError("Adaptive System could not be restarted")
+        if isinstance(previous_session, SessionManager):
+            agent.session.inherit_export_text(previous_session)
+        agent.activate_runtime()
+    except BaseException:
+        release_agents(agent, multihop_agent, adaptive_processor)
+        raise
     return agent, multihop_agent, adaptive_processor
 
 
 def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
                                   multihop_agent, adaptive_processor) -> None:
-    """Run interactive mode, restarting the agents when requested."""
-    while True:
-        result = interactive_mode(agent, adaptive_processor, multihop_agent)
+    """Own the active clients until exit and retire each replaced group once."""
+    try:
+        while True:
+            running_config = agent.config
+            if interactive_mode(agent, adaptive_processor, multihop_agent) != "RESTART":
+                return
 
-        if result != "RESTART":
-            # Normal exit
-            break
+            try:
+                console.print("[cyan]Reloading configuration...[/cyan]")
+                config = _load_runtime_config(args)
+                console.print("[cyan]Reinitializing agents...[/cyan]")
+                replacement = _reinitialize_agents(
+                    config, args, require_adaptive=adaptive_processor is not None,
+                    previous_session=agent.session,
+                )
+            except Exception as exc:
+                # The settings command may already have published a new config.
+                # The clients still use the old one until a restart succeeds.
+                agent.config = running_config
+                console.print(f"[red]Error restarting ({type(exc).__name__})[/red]")
+                console.print("[yellow]Continuing with old agents. Saved settings remain on disk.[/yellow]\n")
+                continue
 
-        try:
-            console.print("[cyan]Reloading configuration...[/cyan]")
-            config = _load_runtime_config(args)
-            console.print("[cyan]Reinitializing agents...[/cyan]")
-            agent, multihop_agent, adaptive_processor = _reinitialize_agents(
-                config, args, require_adaptive=adaptive_processor is not None
-            )
-        except Exception as e:
-            console.print(f"[red]Error restarting: {e}[/red]")
-            console.print("[yellow]Continuing with old agents...[/yellow]\n")
-            continue
-
-        try:
-            restart_cli_plugins()
-        except Exception as e:
-            console.print(f"[yellow]Agents restarted, but plugin reload failed: {e}[/yellow]")
-        else:
-            console.print("[green][OK] All agents successfully restarted![/green]\n")
+            release_agents(agent, multihop_agent, adaptive_processor, replacement=replacement)
+            agent, multihop_agent, adaptive_processor = replacement
+            try:
+                restart_cli_plugins()
+            except Exception as exc:
+                console.print(f"[yellow]Agents restarted, but plugin reload failed ({type(exc).__name__})[/yellow]")
+            else:
+                console.print("[green][OK] All agents successfully restarted![/green]\n")
+    finally:
+        release_agents(agent, multihop_agent, adaptive_processor)
 
 
 def _run_startup_checks(config: dict, config_path: str) -> None:
@@ -573,7 +599,7 @@ def _run_startup_checks(config: dict, config_path: str) -> None:
         ollama_unavailable = not _handle_unavailable_ollama(config, config_path)
 
     if configured_provider(config) == "ollama" and not ollama_unavailable:
-        _verify_ollama_model_installed(config, config_path)
+        _verify_ollama_model_installed(config, config_path, startup_results.get("ollama", {}).get("models"))
 
 
 def main():
@@ -613,27 +639,35 @@ def main():
     _clean_cache_on_startup(config)
 
     agent = _create_search_agent(config, args)
-    if args.stats:
-        stats = agent.get_stats()
-        console.print("\n[bold]Agent Statistics:[/bold]")
-        console.print(json.dumps(stats, indent=2, ensure_ascii=False))
-        return
-
-    multihop_agent, adaptive_processor = _initialize_routing(config, agent)
-
-    # Plugins enabled in config.json (their tools join the agent's tool router)
-    load_cli_plugins(args.config)
+    multihop_agent = adaptive_processor = None
+    interactive_owns_agents = False
     try:
-        # Run in appropriate mode
-        if args.query:
-            # Direct query mode
-            query = " ".join(args.query)
-            direct_query_mode(agent, query, adaptive_processor)
-        else:
-            # Interactive mode with restart support
-            _run_interactive_with_restart(args, agent, multihop_agent, adaptive_processor)
+        if args.stats:
+            stats = agent.get_stats()
+            console.print("\n[bold]Agent Statistics:[/bold]")
+            console.print(json.dumps(stats, indent=2, ensure_ascii=False))
+            return
+
+        multihop_agent, adaptive_processor = _initialize_routing(config, agent)
+        try:
+            load_cli_plugins(args.config)
+            if args.query:
+                direct_query_mode(agent, " ".join(args.query), adaptive_processor)
+            else:
+                interactive_owns_agents = True
+                _run_interactive_with_restart(args, agent, multihop_agent, adaptive_processor)
+        finally:
+            shutdown_cli_plugins()
     finally:
-        shutdown_cli_plugins()
+        if not interactive_owns_agents:
+            release_agents(agent, multihop_agent, adaptive_processor)
+        if agent.enable_web and not args.stats:
+            from core.health import shutdown_monitoring
+
+            try:
+                shutdown_monitoring()
+            except Exception as exc:
+                logger.warning("Monitoring shutdown failed (%s)", type(exc).__name__)
 
 
 if __name__ == "__main__":

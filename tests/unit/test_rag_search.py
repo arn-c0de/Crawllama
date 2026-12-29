@@ -95,3 +95,33 @@ def test_empty_queries_and_nonpositive_limits_skip_index(manager):
     assert manager.hybrid_search("query", top_k=-1) == []
     assert manager.search("query", top_k=0) == []
     manager.collection.query.assert_not_called()
+
+
+@pytest.mark.parametrize(("field", "bad"), [
+    ("distances", float("nan")), ("distances", float("-inf")), ("distances", True),
+    ("metadatas", []), ("documents", None), ("ids", None),
+])
+def test_bad_index_row_is_an_error_not_an_empty_search(manager, field, bad):
+    reply = {"documents": [["text"]], "ids": [["a"]], "metadatas": [[None]], "distances": [[0.1]]}
+    reply[field][0][0] = bad
+    manager.collection.query.return_value = reply
+    with pytest.raises(RuntimeError, match="Local index query failed"):
+        manager.search("query", raise_on_error=True)
+    assert manager.search("query") == []
+
+
+def test_parallel_variants_keep_request_context_isolated(manager):
+    from contextvars import ContextVar
+
+    scope = ContextVar("scope", default="missing")
+    scope.set("request")
+
+    def lookup(query, limit, filters):
+        label = scope.get()
+        scope.set(query)
+        return [{"id": query, "scope": label, "relevance": 1.0}]
+
+    manager.search = lookup
+    rows = manager.multi_query_search(["first", "second", "third"])
+    assert [row["scope"] for row in rows] == ["request"] * 3
+    assert scope.get() == "request"

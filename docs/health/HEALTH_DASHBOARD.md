@@ -63,7 +63,10 @@ uv run python health-dashboard.py --tests
 ./health-dashboard.sh      # Windows: health-dashboard.bat
 ```
 
-This opens the Health Dashboard GUI. Errors and timeouts during test runs are counted as failures.
+The dashboard counts setup errors and timeouts as failures. A partial report cannot
+override an unsuccessful pytest exit. If a JSON report is missing or malformed, the
+runner reads the pytest text summary. The status cards group expected failures
+with skipped tests and non-strict unexpected passes with passed tests.
 
 ### Controls
 
@@ -88,7 +91,7 @@ This opens the Health Dashboard GUI. Errors and timeouts during test runs are co
 #### 3. **Control Buttons**
 - ** Run All Tests** - Run all tests
 - ** Run Selected** - Run selected test
-- ** Stop** - Stop running tests
+- **Stop** prevents new files from starting. Active pytest processes finish or reach their per-file timeout.
 - ** Refresh** - Reload test list
 - ** Clear** - Clear results
 - ** Export** - Export results
@@ -114,11 +117,21 @@ Shows detailed error information:
 
 ### Export Functions
 
+JSON, HTML and text log exports use a temporary file in the destination
+directory. A successful export replaces the selected file atomically with
+owner-only permissions on POSIX. If writing fails, the previous file remains
+intact. Logs and JSON reports can contain captured test data. Review them
+before sharing.
+
+Test durations include setup, execution and teardown when pytest reports
+individual phases. A collection failure or timeout without an individual
+test result appears in the failure list at file level.
+
 #### JSON Export
 ```
 File → Export Results (JSON)
 ```
-Exports complete test results in JSON format:
+The export contains the full results. This abbreviated example omits the individual rows.
 ```json
 {
  "summary": {
@@ -129,9 +142,9 @@ Exports complete test results in JSON format:
  "pass_rate": 80.0,
  "duration": 15.8
  },
- "results": [...],
- "failed_tests": [...],
- "category_summary": {...}
+ "results": [],
+ "failed_tests": [],
+ "category_summary": {}
 }
 ```
 

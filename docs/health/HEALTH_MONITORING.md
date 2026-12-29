@@ -19,12 +19,26 @@ The integrated health monitoring system provides comprehensive monitoring and di
 - **Network Traffic**: Upload/download rates
 
 ### Component Health Checks
-- **LLM Client**: Connection and configuration
-- **Cache System**: Functionality and statistics
-- **RAG System**: Embeddings and document count
-- **Search Tools**: Web search and wiki lookup
-- **File System**: Critical directories and storage space
-- **Configuration**: Config validation
+
+Each scan reads one configuration snapshot and runs the probes off the event loop.
+Async callers can use `await checker.check_all_async()`. The terminal dashboard
+continues rendering during a scan and schedules at most one scan at a time.
+
+- **LLM Client** initializes the configured client and closes its transport. A healthy
+  result confirms local initialization only. The probe sends no model request.
+- **Cache System** writes to a temporary directory inside the configured cache
+  and verifies the persisted value using a fresh reader. Statistics exclude the probe.
+- **RAG System** counts documents in the existing ChromaDB collection. An empty
+  collection is healthy, a missing index is degraded, and a failed count is unhealthy.
+- **Search Tools** verifies that the web and wiki functions are callable.
+- **File System** checks critical directories and available disk space.
+- **Configuration** checks the provider, model and Ollama endpoint where applicable.
+
+The context panel estimates tokens for saved conversation entries and search
+results at roughly four characters per token. Its denominator is the model
+context window minus the response reserve. The estimate excludes the system
+prompt and the next question. The panel follows `paths.session_file` and refreshes
+when either the session or configuration file changes.
 
 ### Performance Tracking
 - **Response Times**: Average, Min, Max
@@ -92,21 +106,21 @@ Tkinter-based GUI for test management:
 ### System Monitor
 
 ```python
-from pathlib import Path
+import time
 from core.health import SystemMonitor
 
-# Initialize
 monitor = SystemMonitor(update_interval=1.0)
 monitor.start()
-
-# Get metrics
-metrics = monitor.get_latest_metrics()
-print(f"CPU: {metrics.cpu_percent}%")
-print(f"Memory: {metrics.memory_used_gb}/{metrics.memory_total_gb} GB")
-print(f"Disk: {metrics.disk_percent}%")
-
-# Stop
-monitor.stop()
+try:
+    for _ in range(50):
+        metrics = monitor.get_latest_metrics()
+        if metrics is not None:
+            print(f"CPU usage {metrics.cpu_percent}%")
+            print(f"Memory used {metrics.memory_used_gb}/{metrics.memory_total_gb} GB")
+            break
+        time.sleep(0.1)
+finally:
+    monitor.stop()
 ```
 
 ### Component Health Checker
@@ -195,20 +209,15 @@ dashboard.start() # Blocks until Ctrl+C
 
 ```python
 from core.llm_client import OllamaClient
-from core.health import PerformanceTracker
+from core.health import PerformanceTimer, get_performance_tracker
 
-tracker = PerformanceTracker()
+tracker = get_performance_tracker()
 client = OllamaClient(base_url="http://127.0.0.1:11434", model="qwen3:8b")
 
 # Wrapper function
 def tracked_query(prompt: str):
- with PerformanceTimer(tracker, "llm_query") as timer:
- try:
- response = client.generate(prompt)
- return response
- except Exception as e:
- timer.mark_failure()
- raise
+    with PerformanceTimer(tracker, "llm_query"):
+        return client.generate(prompt)
 
 # Use
 response = tracked_query("What is AI?")
@@ -222,13 +231,13 @@ print(f"Average response time: {stats.avg_duration_ms:.2f}ms")
 
 ```python
 from tools.web_search import web_search
-from core.health import PerformanceTracker
+from core.health import PerformanceTimer, get_performance_tracker
 
-tracker = PerformanceTracker()
+tracker = get_performance_tracker()
 
 def monitored_search(query: str):
- with PerformanceTimer(tracker, "web_search"):
- return web_search(query)
+    with PerformanceTimer(tracker, "web_search"):
+        return web_search(query)
 
 # Use
 results = monitored_search("Python tutorials")
@@ -252,24 +261,21 @@ results = monitored_search("Python tutorials")
 ### Custom Alert Rules
 
 ```python
-from core.health import AlertRule, AlertLevel
+from core.health import AlertRule, AlertLevel, get_alert_system
 
-class CustomAlertRule(AlertRule):
- def __init__(self):
- super().__init__(
- name="Custom Rule",
- level=AlertLevel.WARNING,
- cooldown_minutes=10
- )
 
- def check(self, data: dict) -> str | None:
- # Your custom logic
- if some_condition:
- return "Custom alert message"
- return None
+class QueueAlert(AlertRule):
+    def __init__(self):
+        super().__init__("Queue depth", AlertLevel.WARNING, cooldown_minutes=10)
 
-# Add rule
-alerts.add_rule(CustomAlertRule())
+    def check(self, data: dict) -> str | None:
+        depth = data.get("queue_depth", 0)
+        return self._fire(depth > 100, lambda: f"{depth} waiting tasks")
+
+
+alerts = get_alert_system()
+alerts.add_rule(QueueAlert())
+alerts.check_alerts({"queue_depth": 120})
 ```
 
 ## Recommended Thresholds

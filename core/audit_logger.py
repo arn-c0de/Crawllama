@@ -36,6 +36,7 @@ from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger, SecureRotatingFileHandler
 from utils.sanitize import redact_urls_in_text
 from utils.singleton import lazy_singleton
+from utils.units import BYTES_PER_MB
 
 # Kept under the old private name for existing imports.
 _SecureRotatingFileHandler = SecureRotatingFileHandler
@@ -54,8 +55,16 @@ _SENSITIVE_KEY_RE = re.compile(
 # Inline `key=value` / `key: value` secrets embedded in free-text (e.g. error strings).
 _INLINE_SECRET_RE = re.compile(
     r"(?i)\b(pass(?:word|wd|phrase)?|secret|token|api[_-]?key|apikey|"
-    r"authorization|credential|private[_-]?key)\b[^\S\r\n]*[=:][^\S\r\n]*"
+    # an optional quote after the name covers JSON: {"api_key": "..."}
+    r"authorization|credential|private[_-]?key)\b[\"']?[^\S\r\n]*[=:][^\S\r\n]*"
     r"(?:(?:Bearer|Basic)[ \t]+)?(?:\"[^\"\r\n]*(?:\"|$)|'[^'\r\n]*(?:'|$)|\S+)"
+)
+
+
+# Bare credentials without a "key=" in front ("invalid key sk-proj-...").
+_BARE_SECRET_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{16,})"
 )
 
 
@@ -75,7 +84,8 @@ def _redact_sensitive(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_redact_sensitive(v) for v in value]
     if isinstance(value, str):
-        return _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", redact_urls_in_text(value))
+        text = _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", redact_urls_in_text(value))
+        return _BARE_SECRET_RE.sub(_REDACTED, text)
     return value
 
 
@@ -159,7 +169,7 @@ class AuditLogger:
         self,
         log_dir: str = "logs",
         log_file: str = "audit.json",
-        max_bytes: int = 10 * 1024 * 1024,  # 10MB
+        max_bytes: int = 10 * BYTES_PER_MB,  # 10MB
         backup_count: int = 10
     ):
         """Initialize audit logger.

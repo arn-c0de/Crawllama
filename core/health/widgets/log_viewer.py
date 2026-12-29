@@ -76,12 +76,7 @@ class LogViewer(ttk.Frame):
             height=12,
             font=('Courier', 9),
             wrap=tk.WORD,
-            bg=DarkTheme.BG_DARK,
-            fg=DarkTheme.TEXT_PRIMARY,
-            insertbackground=DarkTheme.TEXT_PRIMARY,
-            selectbackground=DarkTheme.TREEVIEW_SELECT,
-            selectforeground=DarkTheme.TEXT_PRIMARY,
-            relief=tk.FLAT
+            **DarkTheme.text_colors(bg=DarkTheme.BG_DARK)
         )
         self.text.pack(fill=tk.BOTH, expand=True)
 
@@ -177,7 +172,7 @@ class LogViewer(ttk.Frame):
 
         # Failed tests details
         for detail in result.get('details', []):
-            if detail.get('outcome') == 'failed':
+            if detail.get('outcome') in ('failed', 'error'):
                 self._add_failed_test_detail(detail)
 
         # General error if present
@@ -205,65 +200,6 @@ class LogViewer(ttk.Frame):
         self.text.insert(tk.END, "  └─ Duration: ", 'dim')
         self.text.insert(tk.END, f"{duration:.2f}s\n\n", 'line')
 
-    def show_detail(self, result: dict[str, Any], test_name: str | None = None):
-        """
-        Show detailed error for a specific test or file.
-
-        Args:
-            result: Test result dictionary
-            test_name: Optional specific test name to show
-        """
-        self.text.config(state=tk.NORMAL)
-        self.text.delete('1.0', tk.END)
-
-        self.current_error = result
-
-        # Header
-        filename = result['test_file']['filename']
-        self.text.insert(tk.END, "=" * 80 + "\n", 'dim')
-        self.text.insert(tk.END, f"📁 {filename}\n", 'file')
-        self.text.insert(tk.END, "=" * 80 + "\n\n", 'dim')
-
-        if test_name:
-            # Show specific test
-            for detail in result.get('details', []):
-                if detail['name'] == test_name:
-                    self._show_detailed_error(detail)
-                    break
-        else:
-            # Show all failed tests
-            failed_tests = [d for d in result.get('details', [])
-                          if d.get('outcome') == 'failed']
-
-            if failed_tests:
-                for detail in failed_tests:
-                    self._show_detailed_error(detail)
-                    self.text.insert(tk.END, "\n" + "-" * 80 + "\n\n")
-            else:
-                # Show general error
-                error = result.get('error', 'No error details available')
-                self.text.insert(tk.END, error, 'message')
-
-        self.text.config(state=tk.DISABLED)
-        self.text.see('1.0')
-
-    def _show_detailed_error(self, detail: dict[str, Any]):
-        """Show detailed error information."""
-        test_name = detail['name']
-
-        self.text.insert(tk.END, f"Test: {test_name}\n", 'test')
-        self.text.insert(tk.END, f"Duration: {detail.get('duration', 0):.2f}s\n\n", 'line')
-
-        # Error message
-        error_msg = detail.get('error_message', 'Unknown error')
-        self.text.insert(tk.END, "Error Message:\n", 'error')
-        self.text.insert(tk.END, f"{error_msg}\n\n", 'message')
-
-        # Traceback if available
-        if detail.get('traceback'):
-            self.text.insert(tk.END, "Traceback:\n", 'dim')
-            self.text.insert(tk.END, f"{detail['traceback']}\n", 'message')
-
     def copy_to_clipboard(self):
         """Copy current error to clipboard."""
         if not PYPERCLIP_AVAILABLE:
@@ -281,6 +217,8 @@ class LogViewer(ttk.Frame):
         """Export errors to file."""
         from tkinter import filedialog
 
+        from utils.private_files import private_file_writer
+
         try:
             filepath = filedialog.asksaveasfilename(
                 defaultextension=".txt",
@@ -289,7 +227,7 @@ class LogViewer(ttk.Frame):
 
             if filepath:
                 content = self.text.get('1.0', tk.END)
-                with open(filepath, 'w', encoding='utf-8') as f:
+                with private_file_writer(filepath) as f:
                     f.write(content)
                 self._show_status(f"✅ Exported to {filepath}")
         except Exception as e:

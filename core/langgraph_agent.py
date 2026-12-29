@@ -7,12 +7,11 @@ from langgraph.graph import END, StateGraph
 
 from core.agent.answers import is_usable_answer, multihop_failure
 from core.agent.multihop_search import followup_query, search_evidence, web_search_refusal
+from core.agent_runtime import close_clients
 from core.cloud_llm_client import create_budgeted_llm_client
-from core.decision_markers import (
-    marker_line as _marker_line,
-    parse_marker_flag as _parse_marker_flag,
-    parse_marker_score as _parse_marker_score,
-)
+from core.decision_markers import marker_line as _marker_line
+from core.decision_markers import parse_marker_flag as _parse_marker_flag
+from core.decision_markers import parse_marker_score as _parse_marker_score
 from core.plugins.routing import consult_plugin_tools
 from core.robustness import normalize_query_text
 from tools.tool_registry import ToolRegistry
@@ -102,16 +101,18 @@ class MultiHopReasoningAgent:
         self.llm, self.provider, model_name, self.context_window, self._response_reserve = (
             create_budgeted_llm_client(config.get("llm", {}))
         )
-        self.text_cleaner = get_text_cleaner(model_name)
-
-        rag_config = config.get("rag", {})
-        self.tool_registry = ToolRegistry(
-            rag_enabled=rag_config.get("enabled", True),
-            config=config
-        )
-
-        self.graph = self._build_graph()
-        self.max_context_tokens = self._compute_context_budget()
+        try:
+            self.text_cleaner = get_text_cleaner(model_name)
+            rag_config = config.get("rag", {})
+            self.tool_registry = ToolRegistry(
+                rag_enabled=rag_config.get("enabled", True),
+                config=config,
+            )
+            self.graph = self._build_graph()
+            self.max_context_tokens = self._compute_context_budget()
+        except BaseException:
+            close_clients(self.llm)
+            raise
 
         logger.info("Multi-hop agent initialized (max_hops=%s, critique=%s)", max_hops, enable_critique)  # lgtm[py/log-injection] - parameterized logging; false positive
 

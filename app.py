@@ -40,8 +40,10 @@ logger = logging.getLogger("crawllama")
 async def lifespan(app_: FastAPI):
     """Run startup/shutdown logic (modern replacement for on_event hooks)."""
     await startup(app_)
-    yield
-    await shutdown()
+    try:
+        yield
+    finally:
+        await shutdown()
 
 
 app = FastAPI(

@@ -15,7 +15,9 @@ from utils.tor_mode import is_tor_enabled
 __all__ = [
     "DEFAULT_BROWSER_HEADERS",
     "DEFAULT_USER_AGENTS",
+    "DNS_TIMEOUT",
     "EMAIL_SYNTAX_RE",
+    "IP_API_URL",
     "classify_severity",
     "ip_api_geo",
     "reverse_dns",
@@ -48,8 +50,14 @@ DEFAULT_BROWSER_HEADERS = {
 EMAIL_SYNTAX_RE = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
 
 
+# Seconds a local DNS query may take (resolver timeout and lifetime)
+DNS_TIMEOUT = 5.0
+
+# ip-api.com free tier (non-commercial use, 45 requests/minute)
+IP_API_URL = "http://ip-api.com/json/{ip}"
+
 # Our geolocation keys -> ip-api.com response fields (shared by domain_intel
-# and ip_intel, which both query http://ip-api.com/json/<ip>).
+# and ip_intel, which both query IP_API_URL).
 _IP_API_GEO_FIELDS = {
     'country': 'country',
     'country_code': 'countryCode',

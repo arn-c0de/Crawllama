@@ -6,7 +6,6 @@ logging or displaying to users.
 """
 
 import re
-from typing import Any
 
 
 def redact_coordinates(lat: float, lon: float, precision: int = 2) -> tuple[str, str]:
@@ -105,58 +104,3 @@ def redact_phone_number(phone: str) -> str:
             return f"{match.group(1)}-***-***-****"
     
     return "***-***-****"
-
-
-def sanitize_for_logging(data: Any, redact_geo: bool = True) -> Any:
-    """Sanitize data structure for safe logging.
-    
-    Recursively processes dictionaries and lists to redact sensitive fields.
-    
-    Args:
-        data: Data to sanitize (dict, list, or primitive)
-        redact_geo: If True, redact geolocation data
-        
-    Returns:
-        Sanitized copy of data
-    """
-    if isinstance(data, dict):
-        sanitized = {}
-        for key, value in data.items():
-            key_lower = key.lower()
-            
-            # Redact sensitive fields
-            if any(sensitive in key_lower for sensitive in 
-                   ['password', 'token', 'secret', 'key', 'credential', 'auth']):
-                sanitized[key] = "***REDACTED***"
-            elif redact_geo and key_lower in ['latitude', 'lat'] or redact_geo and key_lower in ['longitude', 'lon', 'lng']:
-                if isinstance(value, (int, float)):
-                    sanitized[key] = f"{value:.2f}*"
-                else:
-                    sanitized[key] = value
-            elif key_lower in ['email', 'e_mail']:
-                if isinstance(value, str) and '@' in value:
-                    sanitized[key] = redact_email(value)
-                else:
-                    sanitized[key] = value
-            elif key_lower in ['phone', 'telephone', 'mobile']:
-                if isinstance(value, str):
-                    sanitized[key] = redact_phone_number(value)
-                else:
-                    sanitized[key] = value
-            elif key_lower in ['ip', 'ip_address', 'ipaddress']:
-                if isinstance(value, str):
-                    sanitized[key] = redact_ip_address(value)
-                else:
-                    sanitized[key] = value
-            else:
-                # Recursively sanitize nested structures
-                sanitized[key] = sanitize_for_logging(value, redact_geo)
-                
-        return sanitized
-        
-    elif isinstance(data, list):
-        return [sanitize_for_logging(item, redact_geo) for item in data]
-    
-    else:
-        # Primitive types - return as-is
-        return data

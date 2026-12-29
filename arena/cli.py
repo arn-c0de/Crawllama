@@ -28,10 +28,9 @@ from typing import Any
 from arena.drivers import known_drivers
 from arena.loader import ScenarioError, validate_all
 from arena.runner import ArenaRunner
-from arena.schema import Profile
+from arena.schema import Profile, code_label, dump_json
 from arena.scoring.backends import DEFAULT_JUDGE_URL
-from arena.statistics import mean
-from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, _write_secure
+from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, write_secure
 
 # Built-in profiles usable by id without a file.
 _BUILTIN_PROFILES: dict[str, Profile] = {
@@ -75,10 +74,23 @@ def _log_stderr(message: str) -> None:
 def _runs_complete(store: ArenaStore, *run_ids: str) -> bool:
     """True if every run exists and is complete; otherwise report the first gap."""
     for run_id in run_ids:
-        if not store.is_complete(run_id):
-            print(f"run {run_id!r} not found or incomplete", file=sys.stderr)
+        try:
+            store.require_complete(run_id)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
             return False
     return True
+
+
+def _fail(exc: Exception, label: str = "ERROR") -> int:
+    """Report *exc* on stderr; the exit code for a command that could not run."""
+    print(f"{label}: {exc}", file=sys.stderr)
+    return 2
+
+
+def _gate_exit(args: argparse.Namespace, regressed: bool) -> int:
+    """Exit 1 only if ``--gate`` is set and the check it guards failed."""
+    return 1 if (args.gate and regressed) else 0
 
 
 def _cmd_validate(_args: argparse.Namespace) -> int:
@@ -108,11 +120,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
             args.suite, profile, seed=args.seed, persist=not args.no_store
         )
     except ScenarioError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc)
 
     if args.json:
-        print(json.dumps(summary.model_dump(), indent=2))
+        print(dump_json(summary))
     else:
         _print_table(manifest.run_id, results)
         status = "PASS" if summary.failed == 0 else "FAIL"
@@ -172,7 +183,7 @@ def _emit_report(report, args: argparse.Namespace) -> int:
     from arena.report import to_json, to_markdown
 
     _print_report(report, args, to_json, to_markdown)
-    return 1 if (args.gate and report.regression) else 0
+    return _gate_exit(args, report.regression)
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
@@ -187,8 +198,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             store, args.before, args.after, varying=args.varying, allow_mismatch=set(args.allow_mismatch or [])
         )
     except ComparabilityError as exc:
-        print(f"REFUSED: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc, "REFUSED")
 
     return _emit_report(report, args)
 
@@ -208,11 +218,9 @@ def _cmd_compare_sha(args: argparse.Namespace) -> int:
             allow_mismatch=set(args.allow_mismatch or []),
         )
     except CoordinatorError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc)
     except ComparabilityError as exc:
-        print(f"REFUSED: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc, "REFUSED")
 
     return _emit_report(report, args)
 
@@ -247,7 +255,7 @@ def _eval_options(args: argparse.Namespace, **overrides: Any):
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.eval import CLOUD_JUDGES, _answers, build_judge, judgements_dir, volatile_scenarios
+    from arena.eval import _answers, build_judge, judgements_dir, volatile_scenarios
     from arena.judging import judge_runs, to_json, to_markdown
     from arena.scoring.backends import JudgeBackendError
 
@@ -257,30 +265,28 @@ def _cmd_judge(args: argparse.Namespace) -> int:
     opts = _eval_options(args)
     try:
         judge, stats = build_judge(opts, store)
-        before_results, after_results = store.read_results(args.before), store.read_results(args.after)
+        before_manifest, before_results = store.read_run(args.before)
+        after_manifest, after_results = store.read_run(args.after)
         report = judge_runs(
-            store.read_manifest(args.before), before_results,
-            store.read_manifest(args.after), after_results,
-            judge,
+            before_manifest, before_results, after_manifest, after_results, judge,
             pointwise=opts.pointwise, min_margin=opts.min_margin, workers=opts.workers,
-            redact=opts.judge in CLOUD_JUDGES, volatile=volatile_scenarios(),
+            redact=opts.redact_answers, volatile=volatile_scenarios(),
         )
     except JudgeBackendError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc)
     report.judge_stats = stats.as_dict()
     if not report.scenarios:
         print("no comparable scenarios (judge needs runs of a live suite, e.g. 'answers')", file=sys.stderr)
         return 2
 
     out_path = judgements_dir(store) / f"{args.before}__{args.after}.json"
-    _write_secure(out_path, to_json(report))
+    write_secure(out_path, to_json(report))
     if args.format == "json":
         print(to_json(report))
     else:
         print(to_markdown(report, _answers(before_results), _answers(after_results)))
     print(f"stored: {out_path}", file=sys.stderr)
-    return 1 if (args.gate and report.regression) else 0
+    return _gate_exit(args, report.regression)
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -303,15 +309,17 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         outcome = run_eval(profile, opts, store, log=_log_stderr)
     except (JudgeBackendError, ScenarioError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+        return _fail(exc)
     if args.format == "json":
         from arena.judging import to_json
 
         print(to_json(outcome.report))
     else:
         print("\n".join(summary_lines(outcome)))
-    return 1 if (args.gate and outcome.regression) else 0
+    if args.gate and outcome.regression:
+        return 1
+    # a gate must not pass on a report in which (almost) nothing was judged
+    return 2 if (args.gate and outcome.inconclusive) else 0
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
@@ -361,7 +369,7 @@ def _cmd_evals(args: argparse.Namespace) -> int:
     for created, m, rep in rows:
         score = rep.get("mean_score_after")
         wtl = f"{rep.get('win', 0)}/{rep.get('tie', 0)}/{rep.get('loss', 0)}" if rep.get("before_run_id") else "-"
-        code = m.git_sha[:10] + ("+" if m.git_dirty else "")
+        code = code_label(m, 10, dirty="+")
         print(f"{created[:19]:<20} {m.run_id:<28} {m.profile.model[:22]:<22} {code:<14} "
               f"{_f(score):>5}  {wtl:<7} {rep.get('before_run_id') or '-'}"
               + ("  REGRESSION" if rep.get("regression") else ""))
@@ -374,7 +382,7 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     Every profile is graded pointwise on the same rubric (no baseline), so the
     scores are directly comparable across models and parameter variants.
     """
-    from arena.eval import CLOUD_JUDGES, build_judge
+    from arena.eval import build_judge, volatile_scenarios
     from arena.judging import judge_runs
     from arena.scoring.backends import JudgeBackendError
 
@@ -387,17 +395,17 @@ def _cmd_tune(args: argparse.Namespace) -> int:
         profile = _resolve_profile(spec)
         log(f"running {args.suite!r} with {profile.id}")
         try:
-            manifest, results, _ = ArenaRunner(store).run_suite(
+            manifest, results, summary = ArenaRunner(store).run_suite(
                 args.suite, profile, seed=args.seed, categories=opts.areas, repeats=opts.repeats)
-            judge, stats = build_judge(opts, store)
+            judge, _stats = build_judge(opts, store)
             rep = judge_runs(None, None, manifest, results, judge, workers=opts.workers,
-                             redact=opts.judge in CLOUD_JUDGES)
+                             pointwise=opts.pointwise, min_margin=opts.min_margin, seed=opts.seed,
+                             redact=opts.redact_answers, volatile=volatile_scenarios())
         except (JudgeBackendError, ScenarioError) as exc:
             print(f"ERROR ({spec}): {exc}", file=sys.stderr)
             return 2
-        lat = (mean(r.metrics.latency_ms for r in results) or 0.0) / 1000
-        gates = sum(r.score.passed for r in results)
-        rows.append((profile.id, manifest.run_id, rep, lat, gates, len(results)))
+        rows.append((profile.id, manifest.run_id, rep, summary.mean_latency_ms / 1000,
+                     summary.passed, summary.scenario_count))
         log(f"{profile.id}: score {rep.mean_score_after}")
 
     _print_tune_table(args.suite, rows)
@@ -424,7 +432,7 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
 
     report = coverage_report()
     _print_report(report, args, to_json, to_markdown)
-    return 1 if (args.gate and not report.complete) else 0
+    return _gate_exit(args, not report.complete)
 
 
 def _cmd_tournament(args: argparse.Namespace) -> int:
@@ -435,7 +443,11 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
     runs_by_profile: dict = {}
     for spec in _split_csv(args.profiles):
         profile = _resolve_profile(spec)
-        manifest, results, _ = runner.run_suite(args.suite, profile, seed=args.seed, persist=not args.no_store)
+        try:
+            manifest, results, _ = runner.run_suite(args.suite, profile, seed=args.seed, persist=not args.no_store)
+        except ScenarioError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
         runs_by_profile[profile.id] = (manifest, results)
 
     report = run_tournament(args.suite, runs_by_profile)

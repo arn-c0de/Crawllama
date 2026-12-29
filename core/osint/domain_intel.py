@@ -14,12 +14,20 @@ import logging
 import re
 import socket
 from collections.abc import Callable
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from urllib.parse import quote
 
 import requests
 
-from core.osint._common import ip_api_geo, reverse_dns, tor_blocks_local_lookup, weighted_confidence
+from core.osint._common import (
+    DNS_TIMEOUT,
+    IP_API_URL,
+    ip_api_geo,
+    reverse_dns,
+    tor_blocks_local_lookup,
+    weighted_confidence,
+)
 from utils.validators import ascii_hostname, ip_block_reason, sanitize_for_logging, validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
@@ -29,13 +37,12 @@ _DOMAIN_SYNTAX_RE = re.compile(
     re.IGNORECASE
 )
 
-# ip-api.com free tier (non-commercial use, 45 requests/minute)
 _GEO_API_URL = (
-    "http://ip-api.com/json/{ip}"
-    "?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as"
+    IP_API_URL
+    + "?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as"
 )
 _GEO_API_TIMEOUT = 5
-_DNS_TIMEOUT = 5.0
+_DNS_TIMEOUT = DNS_TIMEOUT
 _SSL_PORT = 443
 _SSL_CONNECT_TIMEOUT = 2
 
@@ -236,15 +243,24 @@ class DomainIntelligence:
         return bool(_DOMAIN_SYNTAX_RE.match(domain))
 
     @staticmethod
-    @contextmanager
-    def _socket_timeout(seconds: float = _DNS_TIMEOUT):
-        """Temporarily set the global socket timeout, restoring it afterwards."""
-        old_timeout = socket.getdefaulttimeout()
-        socket.setdefaulttimeout(seconds)
+    def _getaddrinfo_bounded(domain: str, family: int, seconds: float = _DNS_TIMEOUT) -> list:
+        """getaddrinfo with a time limit.
+
+        socket.setdefaulttimeout() does not bound getaddrinfo and changes the
+        default for every socket other threads open meanwhile (two overlapping
+        lookups could even leave it changed for good), so the lookup runs in a
+        worker thread instead. Raises TimeoutError when it takes too long.
+        """
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dns-lookup")
         try:
-            yield
+            future = pool.submit(socket.getaddrinfo, domain, None, family)
+            try:
+                return future.result(timeout=seconds)
+            except FutureTimeoutError:
+                raise TimeoutError(f"DNS lookup exceeded {seconds}s") from None
         finally:
-            socket.setdefaulttimeout(old_timeout)
+            # do not wait for a hung resolver call
+            pool.shutdown(wait=False)
 
     def _resolve_address_records(self, domain: str, family: int, label: str) -> list[str]:
         """Resolve A (IPv4) or AAAA (IPv6) records via getaddrinfo."""
@@ -253,19 +269,20 @@ class DomainIntelligence:
         if tor_blocks_local_lookup(f"local {label} record lookup"):
             return []
         try:
-            with self._socket_timeout(_DNS_TIMEOUT):
-                result = socket.getaddrinfo(domain, None, family)
-                ips = list({r[4][0] for r in result})
-                logger.debug(f"Resolved {label} records for {domain}: {ips}")
-                return ips
+            result = self._getaddrinfo_bounded(domain, family)
+            ips = list({r[4][0] for r in result})
+            logger.debug(f"Resolved {label} records for {sanitize_for_logging(domain, 'domain')}: {len(ips)}")
+            return ips
         except socket.gaierror as e:
-            logger.debug(f"Failed to resolve {label} records for {domain}: {e}")
+            logger.debug(f"Failed to resolve {label} records for {sanitize_for_logging(domain, 'domain')}: {e}")
             return []
         except TimeoutError:
             logger.warning(f"Timeout resolving {label} records for {sanitize_for_logging(domain, 'domain')}")
             return []
         except Exception as e:
-            logger.error(f"Error resolving {label} records for {domain}: {e}")
+            logger.error(
+                f"Error resolving {label} records for {sanitize_for_logging(domain, 'domain')}: {type(e).__name__}"
+            )
             return []
 
     def _resolve_a_records(self, domain: str) -> list[str]:

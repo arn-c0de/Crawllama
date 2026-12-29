@@ -4,6 +4,7 @@
 to ``None`` (degraded mode) on failure. Security misconfigurations that would
 expose the admin surface abort startup instead (fail closed).
 """
+import asyncio
 import logging
 import os
 import time
@@ -17,17 +18,22 @@ from api.security_config import (
     RATE_LIMIT_SECRET_EPHEMERAL,
     _is_loopback_host,
     derive_key_identity,
+    env_true,
     is_dev_mode,
 )
-from api.sessions import PrincipalSessions
+from api.sessions import DEFAULT_SESSIONS_DIR, PrincipalSessions
+from api.worker_queue import drain_workers
 from core.agent import SearchAgent
+from core.agent_runtime import release_agents
 from core.bootstrap import build_adaptive_system, get_health_monitoring
 from core.health import print_health_summary, shutdown_monitoring
 from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
 from core.memory_store import MemoryStore, get_memory_store
 from core.plugins import get_plugin_manager
+from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import RedisRateLimiter
+from utils.redis_utils import DEFAULT_REDIS_URL
 from utils.tor_mode import TorError, initialize_tor_mode
 
 logger = logging.getLogger("crawllama")
@@ -91,7 +97,7 @@ def validate_security_configuration():
         logger.info("✅ Security configuration validation passed")
 
     # In production strict mode, block startup on issues
-    strict_mode = os.getenv("SECURITY_STRICT_MODE", "false").lower() == "true"
+    strict_mode = env_true("SECURITY_STRICT_MODE")
     if strict_mode and issues:
         logger.critical("SECURITY_STRICT_MODE enabled - Blocking startup due to security issues")
         raise RuntimeError("Security configuration validation failed in strict mode")
@@ -160,7 +166,7 @@ def _grant_bootstrap_admin_role() -> None:
 def _create_redis_rate_limiter() -> RedisRateLimiter | None:
     """Initialize the Redis rate limiter; return None to fall back to in-memory limiting."""
     try:
-        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+        redis_url = os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
         limiter = RedisRateLimiter(redis_url=redis_url)
         logger.info("Redis rate limiter initialized")
         return limiter
@@ -250,16 +256,24 @@ async def startup(app: FastAPI):
         _grant_bootstrap_admin_role()
 
     # Store startup time for uptime calculation
-    app.state.start_time = time.time()
+    app.state.started_monotonic = time.monotonic()
 
-    # Initialize components (each falls back to None/degraded mode on failure)
+    try:
+        _initialize_components()
+    except BaseException:
+        await shutdown()
+        raise
+
+
+def _initialize_components() -> None:
+    """Publish runtime components after startup preflight has passed."""
     runtime.redis_rate_limiter = _create_redis_rate_limiter()
     runtime.system_monitor, runtime.performance_tracker = _create_health_monitoring()
     runtime.memory_store = _create_memory_store()
     runtime.agent = _create_standard_agent()
     # One conversation session per principal (API clients never share history)
     runtime.sessions = PrincipalSessions(
-        base_dir=config.get("paths", {}).get("sessions_dir", "data/sessions")
+        base_dir=config.get("paths", {}).get("sessions_dir", DEFAULT_SESSIONS_DIR)
     )
     runtime.multihop_agent = _create_multihop_agent()
 
@@ -277,38 +291,39 @@ async def startup(app: FastAPI):
 
 def _load_enabled_plugins() -> None:
     """Load plugins allowlisted in config.json; a broken plugin never blocks startup."""
-    try:
-        manager = get_plugin_manager()
-        manager.reload_config()
-        results = manager.load_all_enabled_plugins()
-    except Exception as e:
-        logger.error(f"Plugin startup failed: {e}")
-        return
-    failed = sorted(name for name, loaded in results.items() if not loaded)
+    failed = load_enabled_plugins(get_plugin_manager, logger, lambda manager: manager.reload_config())
     if failed:
         logger.warning(f"Plugins not loaded (see log for reasons): {failed}")
 
 
-async def shutdown():
-    """Cleanup on shutdown."""
-    logger.info("Shutting down CrawlLama API...")
+def _shutdown_components() -> None:
+    """Keep cleanup independent even if a component is already broken."""
+    steps = []
+    if runtime.redis_rate_limiter is not None:
+        steps.append(("Redis rate limiter", runtime.redis_rate_limiter.close))
+    if runtime.system_monitor is not None and runtime.performance_tracker is not None:
+        steps.append(("final health summary", print_health_summary))
+    steps.append(("monitoring", shutdown_monitoring))
+    steps.append(("plugins", lambda: shutdown_plugins(get_plugin_manager, logger)))
+    steps.append(("model clients", lambda: release_agents(
+        runtime.agent, runtime.multihop_agent, runtime.adaptive_query_processor
+    )))
 
-    if runtime.redis_rate_limiter:
+    for name, cleanup in steps:
         try:
-            runtime.redis_rate_limiter.close()
-            logger.info("Redis rate limiter closed")
-        except Exception as e:
-            logger.error(f"Error closing Redis rate limiter: {e}")
+            cleanup()
+        except Exception as exc:
+            logger.error("Shutdown failed for %s (%s)", name, type(exc).__name__)
 
-    if runtime.system_monitor and runtime.performance_tracker:
-        logger.info("Final health summary:")
-        print_health_summary()
+    runtime.agent = runtime.multihop_agent = None
+    runtime.adaptive_query_processor = runtime.adaptive_manager = None
+    runtime.redis_rate_limiter = runtime.system_monitor = runtime.performance_tracker = None
+    runtime.sessions = runtime.memory_store = None
 
-    shutdown_monitoring()
 
-    try:
-        get_plugin_manager().shutdown_all()
-    except Exception as e:
-        logger.error(f"Error shutting down plugins: {e}")
-
+async def shutdown() -> None:
+    """Finish in-flight operations before closing their shared resources."""
+    logger.info("Shutting down CrawlLama API...")
+    await drain_workers()
+    await asyncio.to_thread(_shutdown_components)
     logger.info("CrawlLama API shutdown complete")

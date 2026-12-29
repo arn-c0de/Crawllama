@@ -21,9 +21,11 @@ from typing import Any
 import aiohttp
 from bs4 import BeautifulSoup
 
-from core.osint._common import DEFAULT_USER_AGENTS, ip_api_geo, reverse_dns
+from core.osint._common import DEFAULT_USER_AGENTS, IP_API_URL, ip_api_geo, reverse_dns
 from utils import tor_mode
+from utils.patterns import HTML_PARSER
 from utils.privacy import redact_coordinates
+from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,11 @@ _CLOUD_HOSTING_PREFIXES = ('54.', '52.', '3.', '18.', '35.', '34.')
 
 # Reverse-DNS hostname fragments that hint at an anonymizing service
 _VPN_HOSTNAME_INDICATORS = ('vpn', 'proxy', 'tor', 'relay')
+# Whole name parts only ("vpn3.example.net", "tor-exit.example.org"): a substring
+# test also flags "storage-01", "monitor" or "operator".
+_VPN_HOSTNAME_RE = re.compile(
+    r'(?:^|[.\-_])(?:' + '|'.join(_VPN_HOSTNAME_INDICATORS) + r')\d*(?=$|[.\-_])'
+)
 
 # Our geolocation keys -> response fields of the other lookup services
 # (ip-api.com is mapped by core.osint._common.ip_api_geo)
@@ -123,40 +130,16 @@ class IPIntelligence:
         self.lookup_services = {
             'ipinfo': {
                 'url': 'https://ipinfo.io/{ip}',
-                'type': 'json',
-                'fields': ['ip', 'city', 'region', 'country', 'loc', 'org', 'timezone']
+                'type': 'json'
             },
             'ip_api': {
-                'url': 'http://ip-api.com/json/{ip}',
-                'type': 'json',
-                'fields': ['query', 'status', 'country', 'countryCode', 'region', 'regionName', 'city', 'zip', 'lat', 'lon', 'timezone', 'isp', 'org', 'as']
+                'url': IP_API_URL,
+                'type': 'json'
             },
             'ipwhois': {
                 'url': 'https://ipwhois.app/json/{ip}',
-                'type': 'json',
-                'fields': ['ip', 'success', 'type', 'continent', 'continent_code', 'country', 'country_code', 'region', 'region_code', 'city', 'latitude', 'longitude', 'is_eu', 'postal', 'calling_code', 'capital', 'borders', 'flag', 'connection']
+                'type': 'json'
             },
-        }
-
-        # Security and reputation services
-        self.security_services = {
-            'abuseipdb_check': 'https://www.abuseipdb.com/check/{ip}',
-            'virustotal': 'https://www.virustotal.com/vtapi/v2/ip-address/report?apikey=public&ip={ip}',
-            'shodan': 'https://www.shodan.io/host/{ip}',
-            'censys': 'https://censys.io/ipv4/{ip}',
-            'threatminer': 'https://www.threatminer.org/host.php?q={ip}',
-            'hybrid_analysis': 'https://www.hybrid-analysis.com/search?query={ip}',
-            'urlvoid': 'https://www.urlvoid.com/ip/{ip}/'
-        }
-
-        # WHOIS servers for different regions
-        self.whois_servers = {
-            'default': 'whois.iana.org',
-            'ARIN': 'whois.arin.net',  # North America
-            'RIPE': 'whois.ripe.net',   # Europe, Middle East, Central Asia
-            'APNIC': 'whois.apnic.net', # Asia Pacific
-            'LACNIC': 'whois.lacnic.net', # Latin America
-            'AFRINIC': 'whois.afrinic.net' # Africa
         }
 
         # Common user agents for web scraping
@@ -219,7 +202,7 @@ class IPIntelligence:
         Returns:
             Dictionary with comprehensive IP information
         """
-        logger.info(f"Starting IP intelligence lookup for: {ip}")
+        logger.info(f"Starting IP intelligence lookup for: {sanitize_for_logging(ip)}")
 
         # Validate IP address
         is_valid, ip_type, normalized_ip = self.validate_ip(ip)
@@ -265,7 +248,7 @@ class IPIntelligence:
         self._apply_reverse_dns_vpn_hint(result)
         result = self._aggregate_results(result)
 
-        logger.info(f"IP lookup completed for {normalized_ip}")
+        logger.info(f"IP lookup completed for {sanitize_for_logging(normalized_ip)}")
         return result
 
     async def _run_lookups(self, ip: str) -> list:
@@ -338,7 +321,7 @@ class IPIntelligence:
                     return {'whois': whois_data}
 
         except Exception as e:
-            logger.error(f"WHOIS lookup failed for {ip}: {e}")
+            logger.error(f"WHOIS lookup failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
 
         return {'whois': {}}
 
@@ -368,13 +351,13 @@ class IPIntelligence:
             return {'security': security_info}
 
         except Exception as e:
-            logger.error(f"Security checks failed for {ip}: {e}")
+            logger.error(f"Security checks failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
             return {'security': security_info}
 
     def _parse_whois_html(self, html: str) -> dict:
         """Parse WHOIS information from HTML."""
         try:
-            soup = BeautifulSoup(html, 'html.parser')
+            soup = BeautifulSoup(html, HTML_PARSER)
             whois_data = {}
 
             text_content = soup.get_text()
@@ -412,7 +395,7 @@ class IPIntelligence:
     def _apply_reverse_dns_vpn_hint(result: dict) -> None:
         """Flag a possible VPN/proxy when the reverse-DNS hostname suggests one."""
         hostname = (result.get('reverse_dns') or {}).get('hostname') or ''
-        if any(indicator in hostname.lower() for indicator in _VPN_HOSTNAME_INDICATORS):
+        if _VPN_HOSTNAME_RE.search(hostname.lower()):
             result.setdefault('security_info', {})['is_vpn'] = True
 
     def _aggregate_results(self, result: dict) -> dict:
@@ -562,17 +545,3 @@ class IPIntelligence:
                 status = "❌ Poor"
             lines.append(f"  Reputation: {status} ({score}/100)")
         return lines
-
-# Async context manager usage
-async def analyze_ip(ip: str) -> dict[str, Any]:
-    """
-    Analyze IP address with comprehensive intelligence.
-    
-    Args:
-        ip: IP address to analyze
-        
-    Returns:
-        Analysis results dictionary
-    """
-    async with IPIntelligence() as intel:
-        return await intel.lookup_ip(ip)

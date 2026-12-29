@@ -15,19 +15,22 @@ from pathlib import Path
 # own rule set, not secret material — the name avoids "secret" so static
 # analysis does not classify the regex strings themselves as sensitive data.
 DETECTION_PATTERNS = [
-    r'sk-[a-zA-Z0-9]{20,}',  # OpenAI API Keys
+    # OpenAI / Anthropic API keys: classic sk-..., and the prefixed forms
+    # (sk-proj-..., sk-ant-api03-...) whose body also contains "-" and "_"
+    r'\bsk-(?:(?:ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[a-zA-Z0-9]{20,})',
     r'pk_[a-zA-Z0-9]{20,}',  # Stripe Keys
-    r'api_key\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # API Keys
-    r'secret_key\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Secret Keys
-    r'access_token\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Access Tokens
-    r'private_key\s*[=:]\s*["\']?[a-zA-Z0-9_/-]{20,}["\']?',  # Private Keys
-    r'client_secret\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Client Secrets
-    r'bearer_token\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Bearer Tokens
+    r'api_key["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # API Keys
+    r'secret_key["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Secret Keys
+    r'access_token["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Access Tokens
+    r'private_key["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_/-]{20,}["\']?',  # Private Keys
+    r'client_secret["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Client Secrets
+    r'bearer_token["\']?\s*[=:]\s*["\']?[a-zA-Z0-9_-]{10,}["\']?',  # Bearer Tokens
     r'AKIA[0-9A-Z]{16}',  # AWS Access Keys
     r'AIza[0-9A-Za-z_-]{35}',  # Google API Keys
-    r'ghp_[A-Za-z0-9]{36}',  # GitHub Personal Access Tokens
+    r'gh[pousr]_[A-Za-z0-9]{36,}',  # GitHub tokens (personal, OAuth, user, server, refresh)
+    r'github_pat_[A-Za-z0-9_]{22,}',  # GitHub fine-grained tokens
     r'xox[baprs]-[A-Za-z0-9-]{10,}',  # Slack Tokens
-    r'-----BEGIN (PRIVATE|RSA) KEY-----',  # Private Key Headers
+    r'-----BEGIN [A-Z ]*PRIVATE KEY-----',  # Private Key Headers (RSA, EC, OPENSSH, ...)
 ]
 
 # File extensions to scan
@@ -59,6 +62,16 @@ def redact(value: str) -> str:
     return f"<redacted len={len(value)} sha256:{digest}>"
 
 
+# Finding fields in output order: (label, finding key, console prefix)
+_FINDING_FIELDS = (
+    ("File", "file", "📁 "),
+    ("Line", "line", "📍 "),
+    ("Pattern", "pattern", "🔍 "),
+    ("Match", "redacted", "⚠️  "),
+    ("Context", "context", "📝 "),
+)
+
+
 class SecretScanner:
     def __init__(self, project_root: str):
         self.project_root = Path(project_root)
@@ -71,7 +84,9 @@ class SecretScanner:
     
     def is_scannable_file(self, path: Path) -> bool:
         """Check if a file should be scanned."""
-        return path.suffix.lower() in SCAN_EXTENSIONS
+        # Dotfiles have no suffix: ".env" and ".env.local" are matched by name.
+        name = path.name.lower()
+        return path.suffix.lower() in SCAN_EXTENSIONS or name == ".env" or name.startswith(".env.")
     
     def is_placeholder_value(self, match: str) -> bool:
         """Check if a match is just a placeholder."""
@@ -144,11 +159,8 @@ class SecretScanner:
         print("=" * 60)
         
         for finding in findings:
-            print(f"📁 File: {finding['file']}")
-            print(f"📍 Line: {finding['line']}")
-            print(f"🔍 Pattern: {finding['pattern']}")
-            print(f"⚠️  Match: {finding['redacted']}")
-            print(f"📝 Context: {finding['context']}")
+            for label, key, icon in _FINDING_FIELDS:
+                print(f"{icon}{label}: {finding[key]}")
             print("-" * 40)
 
     def generate_report(self, findings: list[dict[str, str]], output_file: str | None = None):
@@ -162,11 +174,8 @@ class SecretScanner:
                 f.write("=" * 60 + "\n\n")
 
                 for finding in findings:
-                    f.write(f"File: {finding['file']}\n")
-                    f.write(f"Line: {finding['line']}\n")
-                    f.write(f"Pattern: {finding['pattern']}\n")
-                    f.write(f"Match: {finding['redacted']}\n")
-                    f.write(f"Context: {finding['context']}\n")
+                    for label, key, _icon in _FINDING_FIELDS:
+                        f.write(f"{label}: {finding[key]}\n")
                     f.write("-" * 40 + "\n")
 
             print(f"📄 Report saved: {output_file}")

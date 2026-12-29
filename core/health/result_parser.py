@@ -1,27 +1,34 @@
 """Result Parser - Parses and aggregates test results."""
 
 import html
+from copy import deepcopy
 from datetime import datetime
+from heapq import nlargest
 from typing import Any
+
+try:
+    from .palette import INDICATOR_FAILED, INDICATOR_PASSED, INDICATOR_SKIPPED
+except ImportError:  # imported as a top-level module by a widget run as a script
+    from palette import INDICATOR_FAILED, INDICATOR_PASSED, INDICATOR_SKIPPED
 
 # Colors used for the status badge in the HTML report.
 STATUS_COLORS = {
-    'passed': '#10b981',
-    'failed': '#ef4444',
-    'skipped': '#6b7280',
+    'passed': INDICATOR_PASSED,
+    'failed': INDICATOR_FAILED,
+    'skipped': INDICATOR_SKIPPED,
     'timeout': '#f59e0b',
     'error': '#dc2626'
 }
 
-DEFAULT_STATUS_COLOR = '#6b7280'
+DEFAULT_STATUS_COLOR = INDICATOR_SKIPPED
 
 # File-level statuses where the run itself broke (no per-test verdicts), and
 # every status that counts as a failure.
 CRASHED_STATUSES = ('error', 'timeout')
 FAILED_STATUSES = ('failed', *CRASHED_STATUSES)
 
-# CSS for the HTML report. `{status_color}` is filled in via str.format,
-# so all literal CSS braces are doubled.
+# CSS for the HTML report. `{status_color}` and the three outcome colors are
+# filled in via str.format, so all literal CSS braces are doubled.
 REPORT_CSS_TEMPLATE = """\
         body {{
             font-family: Arial, sans-serif;
@@ -83,17 +90,20 @@ REPORT_CSS_TEMPLATE = """\
         .test-item:last-child {{
             border-bottom: none;
         }}
-        .passed {{ color: #10b981; }}
-        .failed {{ color: #ef4444; }}
-        .skipped {{ color: #6b7280; }}"""
+        .passed {{ color: {passed}; }}
+        .failed {{ color: {failed}; }}
+        .skipped {{ color: {skipped}; }}"""
 
 
 def _failed_count(result: dict[str, Any]) -> int:
     """Failed tests of a file result; an error/timeout without explicit
     failures counts the whole file (at least 1) as failed."""
-    failed = result.get('failed', 0)
+    failed = result.get('failed', 0) + result.get('test_errors', 0)
     if result.get('status') in CRASHED_STATUSES and failed == 0:
-        return result.get('total', 1) or 1
+        total = result.get('total', 1) or 1
+        # tests that did pass or were skipped are not failures (partial setup error)
+        done = result.get('passed', 0) + result.get('skipped', 0)
+        return max(1, total - done)
     return failed
 
 
@@ -193,19 +203,24 @@ class ResultParser:
             List of failed test results
         """
         failed = []
-
         for result in self.results:
-            if result.get('status') == 'failed' or result.get('failed', 0) > 0:
-                # Extract failed test details
-                for detail in result.get('details', []):
-                    if detail.get('outcome') == 'failed':
-                        failed.append({
-                            'file': result['test_file']['filename'],
-                            'test': detail['name'],
-                            'error': detail.get('error_message', 'Unknown error'),
-                            'duration': detail.get('duration', 0)
-                        })
-
+            if result.get("status") not in FAILED_STATUSES and not _failed_count(result):
+                continue
+            filename = result["test_file"]["filename"]
+            failures = [
+                detail for detail in result.get("details", [])
+                if detail.get("outcome") in FAILED_STATUSES
+            ]
+            if not failures:
+                # A timeout or collection failure can have no test-level verdict.
+                failures = [{"name": "(file)", "duration": result.get("duration", 0)}]
+            for detail in failures:
+                failed.append({
+                    "file": filename,
+                    "test": detail["name"],
+                    "error": detail.get("error_message") or result.get("error") or result.get("status"),
+                    "duration": detail.get("duration", 0),
+                })
         return failed
 
     def get_category_summary(self) -> dict[str, dict[str, int]]:
@@ -240,21 +255,19 @@ class ResultParser:
         Returns:
             List of slowest tests
         """
-        all_tests = []
-
-        for result in self.results:
-            for detail in result.get('details', []):
-                all_tests.append({
-                    'file': result['test_file']['filename'],
-                    'test': detail['name'],
-                    'duration': detail.get('duration', 0),
-                    'status': detail.get('outcome', 'unknown')
-                })
-
-        # Sort by duration
-        all_tests.sort(key=lambda x: x['duration'], reverse=True)
-
-        return all_tests[:limit]
+        if limit <= 0:
+            return []
+        rows = (
+            {
+                "file": result["test_file"]["filename"],
+                "test": detail["name"],
+                "duration": detail.get("duration", 0),
+                "status": detail.get("outcome", "unknown"),
+            }
+            for result in self.results
+            for detail in result.get("details", [])
+        )
+        return nlargest(limit, rows, key=lambda row: row["duration"])
 
     def export_json(self) -> dict[str, Any]:
         """
@@ -265,7 +278,7 @@ class ResultParser:
         """
         return {
             'summary': self.get_summary(),
-            'results': self.results,
+            'results': deepcopy(self.results),
             'failed_tests': self.get_failed_tests(),
             'category_summary': self.get_category_summary(),
             'slowest_tests': self.get_slowest_tests(),
@@ -293,11 +306,17 @@ class ResultParser:
     @staticmethod
     def _render_html_head(status_color: str) -> str:
         """Render the HTML document head including the stylesheet."""
-        css = REPORT_CSS_TEMPLATE.format(status_color=status_color)
+        css = REPORT_CSS_TEMPLATE.format(
+            status_color=status_color,
+            passed=INDICATOR_PASSED,
+            failed=INDICATOR_FAILED,
+            skipped=INDICATOR_SKIPPED,
+        )
         return f"""
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="utf-8">
     <title>CrawlLama Test Report</title>
     <style>
 {css}
@@ -367,7 +386,8 @@ class ResultParser:
         status = result.get('status', 'unknown')
         filename = html.escape(str(result['test_file']['filename']))
         passed = result.get('passed', 0)
-        failed = result.get('failed', 0)
+        failed = _failed_count(result)
+        label = html.escape(str(status).upper())
         skipped = result.get('skipped', 0)
         duration = result.get('duration', 0)
 
@@ -378,7 +398,7 @@ class ResultParser:
         return f"""
         <div class="test-item">
             <strong class="{status_class}">{filename}</strong> -
-            Passed: {passed}, Failed: {failed}, Skipped: {skipped}
+            {label} · Passed: {passed}, Failed: {failed}, Skipped: {skipped}
             ({duration:.2f}s)
         </div>
 """

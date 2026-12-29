@@ -7,7 +7,6 @@ keep working.
 import ipaddress
 import logging
 import socket
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -15,24 +14,18 @@ from urllib.parse import urlparse
 
 import idna
 
+from utils.singleton import lazy_singleton
+
 logger = logging.getLogger("crawllama")
 
 # Shared worker pool for DNS lookups with timeout. A per-call pool would not
 # only be wasteful (URL validation runs on every fetch, twice with the
 # rebinding re-check) — its `with` block also joins the worker on exit, so a
 # hung getaddrinfo would block the caller despite the future timeout.
-_dns_executor: ThreadPoolExecutor | None = None
-_dns_executor_lock = threading.Lock()
-
-
+@lazy_singleton
 def _get_dns_executor() -> ThreadPoolExecutor:
     """Lazily create the shared DNS resolution worker pool."""
-    global _dns_executor
-    if _dns_executor is None:
-        with _dns_executor_lock:
-            if _dns_executor is None:
-                _dns_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ssrf-dns")
-    return _dns_executor
+    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="ssrf-dns")
 
 # Allowed URL schemes
 ALLOWED_SCHEMES = ["http", "https"]

@@ -11,10 +11,9 @@ from datetime import datetime
 from typing import Any
 
 from core.agent.constants import EMAIL_PATTERN
-from core.agent.injection_guard import keyword_regex
 from core.memory.breach import breach_name
 from core.memory_store import get_memory_store
-from utils.patterns import has_min_phone_digits
+from utils.patterns import has_min_phone_digits, keyword_regex
 
 logger = logging.getLogger("crawllama")
 
@@ -30,6 +29,11 @@ INTEL_REFERENCE_WORDS = ['email', 'phone', 'nummer', 'adresse', 'address']
 # Whole words: as substrings "die"/"the"/"all" occur in nearly every sentence
 # ("Studie", "other", "small"), which stored the whole previous answer.
 _CONTEXT_REFERENCE_RE = keyword_regex(CONTEXT_REFERENCE_KEYWORDS, whole_word=True)
+# Plain articles are too common to act as a reference on their own
+_WEAK_CONTEXT_REFERENCES = frozenset({'das', 'die', 'the', 'that'})
+_STRONG_CONTEXT_REFERENCE_RE = keyword_regex(
+    [w for w in CONTEXT_REFERENCE_KEYWORDS if w not in _WEAK_CONTEXT_REFERENCES], whole_word=True
+)
 
 # Phone number extraction patterns. The context variant additionally allows
 # "/" as separator in local numbers (e.g. "04321/99 00 000").
@@ -126,15 +130,27 @@ class MemoryIntelFlow:
         """Check if the user wants to store intel from the previous answer."""
         query_lower = query.lower()
 
-        # Reference words like "alle", "diese", "those" point at previous output
-        if _CONTEXT_REFERENCE_RE.search(query_lower):
+        # A value in the query is what the user wants stored ("remember the
+        # email max@firma.de"): the previous answer must not be swept as well.
+        if EMAIL_PATTERN.findall(query) or LOOSE_PHONE_PATTERN.findall(query):
+            return False
+
+        # "merke die email" / "remember the phone" without an actual value
+        # indicates the user wants to store from context
+        if any(word in query_lower for word in INTEL_REFERENCE_WORDS):
             return True
 
-        # "merke die email" / "remember the phone" without an actual value also
-        # indicates the user wants to store from context
-        has_reference_words = any(word in query_lower for word in INTEL_REFERENCE_WORDS)
-        has_actual_value = bool(EMAIL_PATTERN.findall(query)) or bool(LOOSE_PHONE_PATTERN.findall(query))
-        return has_reference_words and not has_actual_value
+        # Pronouns like "alle", "diese", "those" point at previous output
+        if _STRONG_CONTEXT_REFERENCE_RE.search(query_lower):
+            return True
+
+        # Articles ("das", "die", "the", "that") occur in ordinary questions
+        # that merely start with a store verb ("Remember when the Berlin wall
+        # fell?", "Speicher im Handy erweitern, wie geht das?"). They only
+        # refer to the previous answer when they end a short command:
+        # "merke dir das", "remember that".
+        words = re.findall(r"\w+", query_lower)
+        return len(words) <= 4 and bool(words) and words[-1] in _WEAK_CONTEXT_REFERENCES
 
     def _store_intel_from_text(
         self,

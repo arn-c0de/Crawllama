@@ -2,8 +2,13 @@
 # CodeQL Scan Script for Crawllama
 
 # Get script directory and change to root
+# Stop at the first failing step: a failed scan must not report "complete"
+# and leave a stale SARIF file behind for check_issues.py.
+set -euo pipefail
+
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR/.."
+mkdir -p reports
 
 echo "Starting CodeQL scan for Crawllama..."
 

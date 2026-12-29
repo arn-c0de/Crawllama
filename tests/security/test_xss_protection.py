@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from tools.page_reader import sanitize_for_output
 
 
-def test_html_entity_escaping():
+def check_html_entity_escaping():
     """Test that HTML entities are properly escaped."""
     print("🧪 Testing HTML Entity Escaping...\n")
     
@@ -87,7 +87,7 @@ def test_html_entity_escaping():
     return passed, failed
 
 
-def test_dangerous_url_protocols():
+def check_dangerous_url_protocols():
     """Test that dangerous URL protocols are blocked."""
     print("🧪 Testing Dangerous URL Protocols...\n")
     
@@ -123,7 +123,7 @@ def test_dangerous_url_protocols():
     return passed, failed
 
 
-def test_normal_content_preservation():
+def check_normal_content_preservation():
     """Test that normal content passes through safely."""
     print("🧪 Testing Normal Content Preservation...\n")
     
@@ -164,7 +164,7 @@ def test_normal_content_preservation():
     return passed, failed
 
 
-def test_xss_attack_vectors():
+def check_xss_attack_vectors():
     """Test against common XSS attack vectors."""
     print("\n🧪 Testing XSS Attack Vectors...\n")
     
@@ -200,7 +200,7 @@ def test_xss_attack_vectors():
     return passed, failed
 
 
-def test_empty_and_none():
+def check_empty_and_none():
     """Test edge cases with empty and None inputs."""
     print("\n🧪 Testing Empty and None Inputs...\n")
     
@@ -228,6 +228,31 @@ def test_empty_and_none():
     return passed, failed
 
 
+def test_html_entity_escaping():
+    passed, failed = check_html_entity_escaping()
+    assert failed == 0 and passed > 0
+
+
+def test_dangerous_url_protocols():
+    passed, failed = check_dangerous_url_protocols()
+    assert failed == 0 and passed > 0
+
+
+def test_normal_content_preservation():
+    passed, failed = check_normal_content_preservation()
+    assert failed == 0 and passed > 0
+
+
+def test_xss_attack_vectors():
+    passed, failed = check_xss_attack_vectors()
+    assert failed == 0 and passed > 0
+
+
+def test_empty_and_none():
+    passed, failed = check_empty_and_none()
+    assert failed == 0 and passed > 0
+
+
 if __name__ == "__main__":
     print("="*60)
     print("XSS PROTECTION TEST SUITE")
@@ -235,11 +260,11 @@ if __name__ == "__main__":
     
     try:
         # Run all tests
-        escape_pass, escape_fail = test_html_entity_escaping()
-        protocol_pass, protocol_fail = test_dangerous_url_protocols()
-        normal_pass, normal_fail = test_normal_content_preservation()
-        xss_pass, xss_fail = test_xss_attack_vectors()
-        edge_pass, edge_fail = test_empty_and_none()
+        escape_pass, escape_fail = check_html_entity_escaping()
+        protocol_pass, protocol_fail = check_dangerous_url_protocols()
+        normal_pass, normal_fail = check_normal_content_preservation()
+        xss_pass, xss_fail = check_xss_attack_vectors()
+        edge_pass, edge_fail = check_empty_and_none()
         
         # Calculate totals
         total_pass = escape_pass + protocol_pass + normal_pass + xss_pass + edge_pass

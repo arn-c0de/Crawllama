@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
 - `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
 - `orjson` (transitive) is capped at `<3.12`: 3.12.0-3.13.0 carry an additional `dumps()` heap overflow (GHSA-gxwc-9pfr-x84p). Dependabot alerts #168-#170 stay open until upstream ships a patched release; the locked version is unchanged (3.11.9).
+- GitHub workflows reference every action by full commit SHA instead of a movable version tag (`actions/checkout`, `actions/configure-pages`, `actions/jekyll-build-pages`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `astral-sh/setup-uv`); the versions are the ones the tags pointed to, so the runs do not change.
 - **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
   - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
   - `utils.safe_fetch.ResponseTooLargeError` (a `ValueError`) replaces matching on the error text for oversized responses.
@@ -48,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Notable helpers: `arena.compare.compare_stored_runs`, shared JSONL read/write in `arena/store.py`, `ComponentHealth` result factory in `core/health/component_checker.py`, `cli.providers.configured_provider`, `_bad_request` in `api/validation.py`.
   - Health widgets import the theme relatively (`from ..theme import ...`); importing them as a package no longer puts `core/health` on `sys.path`.
   - `scripts/check_issues.py` no longer runs on import and lists an error finding without a location instead of crashing.
+- **Refactoring pass, round 3** (output, stored formats, API and CLI surface unchanged): more shared helpers and single definitions instead of copies.
+  - New shared modules: `utils/content_sanitizer.py` (crawled-content sanitizers, moved out of `tools/page_reader.py`, which re-exports them), `core/agent/intents.py`, `core/plugins/lifecycle.py` (plugin startup/shutdown for API and CLI), `core/health/palette.py`.
+  - New shared helpers: `unique_by_url`, `keyword_regex`, `truncate_at_word`, `chmod_quietly`/`create_owner_only`, `security_store_errors`, `create_budgeted_llm_client`, `default_response_reserve`, route guard sets (`ADMIN_WRITE`, `USER_WRITE`, ...) and `DEFAULT_REGION`/`DEFAULT_RANKING_PROFILE`/`DEFAULT_USER_AGENT`.
+  - OSINT breach sources share the request, failure guard and result factory; arena shares the secure-write primitive, judge retry loop and run labels; health singletons use `lazy_singleton`.
+  - Removed code without any caller, e.g. `utils/resource_monitor.py`, `web_search_news`, `wiki_search`, `safe_post`, deprecated `text_cleaner` wrappers and the unused loader shims in `core/unified_loader.py`.
 
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.

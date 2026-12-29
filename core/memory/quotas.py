@@ -3,9 +3,11 @@ Quota management mixin for the memory store.
 Enforces per-user and global entry limits.
 """
 
+from collections import Counter
+
 from utils.logger import Logger
 
-from .constants import CATEGORIES
+from .constants import CATEGORIES, DEFAULT_USER_ID
 
 logger = Logger.get(__name__)
 
@@ -37,7 +39,17 @@ class QuotaMixin:
 
     def _count_user_entries(self, category: str, user_id: str) -> int:
         """Number of entries *user_id* owns in *category*."""
-        return sum(1 for entry in self.data.get(category, []) if entry.get('user_id') == user_id)
+        return sum(1 for entry in self.data.get(category, []) if entry.get('user_id', DEFAULT_USER_ID) == user_id)
+
+    def _validate_import_quotas(self, candidate: dict) -> None:
+        """Check the final counts after merging duplicates, including legacy rows."""
+        for category in CATEGORIES:
+            entries = candidate[category]
+            if len(entries) > self.global_limit:
+                raise ValueError(f"Global quota exceeded for {category}")
+            owners = Counter(entry.get("user_id", DEFAULT_USER_ID) for entry in entries)
+            if any(count > self.per_user_limit for count in owners.values()):
+                raise ValueError(f"Per-user quota exceeded for {category}")
 
     def _enforce_quotas(self, category: str, user_id: str) -> None:
         """Raise ``ValueError`` if *user_id* or the store is full for *category*."""
@@ -90,7 +102,7 @@ class QuotaMixin:
                 'used': used,
                 'limit': self.per_user_limit,
                 'remaining': max(0, self.per_user_limit - used),
-                'percentage': int((used / self.per_user_limit) * 100)
+                'percentage': int(used * 100 / self.per_user_limit) if self.per_user_limit > 0 else 100
             }
 
         return status

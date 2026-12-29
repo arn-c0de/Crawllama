@@ -1,7 +1,11 @@
 """Local search settings, query execution and ranking without ChromaDB."""
 import logging
+import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from heapq import nlargest
+from numbers import Real
 
 logger = logging.getLogger("crawllama")
 
@@ -30,6 +34,29 @@ def configured_top_k(config: dict) -> int:
     return DEFAULT_TOP_K
 
 
+def index_hits(reply: dict, min_relevance: float) -> list[dict]:
+    """Decode a single Chroma query, rejecting incomplete or misaligned rows."""
+    columns = [reply[key] for key in ("documents", "metadatas", "distances", "ids")]
+    if any(len(column) != 1 for column in columns):
+        raise ValueError("Expected a single query result")
+
+    hits = []
+    for text, metadata, distance, doc_id in zip(*(column[0] for column in columns), strict=True):
+        if not isinstance(text, str) or not isinstance(doc_id, str) or not doc_id.strip():
+            raise ValueError("Invalid document or ID")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("Invalid document metadata")
+        if isinstance(distance, bool) or not isinstance(distance, Real) or not math.isfinite(distance):
+            raise ValueError("Invalid document distance")
+        relevance = 1.0 - distance
+        if relevance >= min_relevance:
+            hits.append({
+                "text": text, "metadata": metadata or {}, "distance": distance,
+                "relevance": relevance, "id": doc_id,
+            })
+    return hits
+
+
 def search_variants(
     queries: list[str], search: Callable[[str], list[dict]], *,
     top_k: int, max_workers: int, deduplicate: bool,
@@ -48,10 +75,12 @@ def search_variants(
             return []
 
     if len(unique) == 1 or max_workers <= 1:
-        groups = {q: lookup(q) for q in unique}
+        groups = {q: copy_context().run(lookup, q) for q in unique}
     else:
         with ThreadPoolExecutor(max_workers=min(len(unique), max_workers)) as pool:
-            groups = dict(zip(unique, pool.map(lookup, unique), strict=True))
+            # Separate contexts prevent worker reuse from leaking query-local state.
+            tasks = {q: pool.submit(copy_context().run, lookup, q) for q in unique}
+            groups = {q: task.result() for q, task in tasks.items()}
 
     if deduplicate:
         best = {}
@@ -60,11 +89,10 @@ def search_variants(
                 previous = best.get(row["id"])
                 if previous is None or row.get("relevance", 0) > previous.get("relevance", 0):
                     best[row["id"]] = row
-        results = list(best.values())
+        results = best.values()
     else:
-        results = [row for q in variants for row in groups[q]]
-    results.sort(key=lambda row: row.get("relevance", 0), reverse=True)
-    return results[:top_k]
+        results = (row for q in variants for row in groups[q])
+    return nlargest(top_k, results, key=lambda row: row.get("relevance", 0))
 
 
 def rank_hybrid(query: str, candidates: list[dict], top_k: int, semantic_weight: float) -> list[dict]:

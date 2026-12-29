@@ -1,5 +1,4 @@
 """Verify Redis outages and misses never fall back to stale security state."""
-import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,9 +11,8 @@ from utils.redis_utils import SecurityStoreUnavailable
 
 
 @pytest.fixture
-def redis_store(monkeypatch):
-    server = fakeredis.FakeServer()
-    redis = fakeredis.FakeStrictRedis(server=server, decode_responses=True)
+def redis_store(monkeypatch, fake_redis_server, fake_redis):
+    server, redis = fake_redis_server, fake_redis
     monkeypatch.setattr(csrf_manager, "connect_redis", lambda *args, **kwargs: redis)
     monkeypatch.setattr(rbac_manager, "connect_redis", lambda *args, **kwargs: redis)
     return server, redis

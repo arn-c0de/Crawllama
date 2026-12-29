@@ -26,13 +26,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from arena.judging import JudgeReport, _f, _judge_stats_text, judge_runs, to_json, to_markdown
-from arena.loader import ScenarioError, load_all_scenarios, resolve_suite
+from arena.loader import ScenarioError, resolve_suite, scenario_index
 from arena.runner import ArenaRunner
-from arena.schema import Profile, RunManifest, RunResult
+from arena.schema import Profile, RunManifest, RunResult, model_label
 from arena.scoring.backends import DEFAULT_JUDGE_URL, JudgeStats, cached_completion, make_judge_completion
 from arena.scoring.judge import Judge
 from arena.statistics import mean
-from arena.store import ArenaStore, _secure_mkdir, _write_secure
+from arena.store import ArenaStore, secure_mkdir, write_secure
 
 #: judge backends whose requests leave the machine; answers are redacted for them
 CLOUD_JUDGES = {"claude-cli", "anthropic"}
@@ -60,12 +60,11 @@ class BaselineRegistry:
         return run_id if run_id and self.store.is_complete(run_id) else None
 
     def set(self, suite_id: str, profile_id: str, run_id: str) -> None:
-        if not self.store.is_complete(run_id):
-            raise ValueError(f"run {run_id!r} not found or incomplete")
-        data = self._load()
-        data.setdefault(suite_id, {})[profile_id] = run_id
-        _secure_mkdir(self.store.root)
-        _write_secure(self.path, json.dumps(data, indent=2, sort_keys=True))
+        with self.store.mutation():
+            self.store.require_complete(run_id)
+            data = self._load()
+            data.setdefault(suite_id, {})[profile_id] = run_id
+            write_secure(self.path, json.dumps(data, indent=2, sort_keys=True))
 
     def all(self) -> dict[str, dict[str, str]]:
         return self._load()
@@ -93,6 +92,11 @@ class EvalOptions:
     use_cache: bool = True
     seed: int = 0
 
+    @property
+    def redact_answers(self) -> bool:
+        """True when the judge backend is a cloud service, so answers must be masked first."""
+        return self.judge in CLOUD_JUDGES
+
 
 @dataclass
 class EvalOutcome:
@@ -103,6 +107,8 @@ class EvalOutcome:
     report_json: Path
     promoted: bool = False
     notes: list[str] = field(default_factory=list)
+    #: nothing (or too little) was actually judged: the result proves nothing
+    inconclusive: bool = False
 
     @property
     def regression(self) -> bool:
@@ -115,7 +121,8 @@ def build_judge(opts: EvalOptions, store: ArenaStore) -> tuple[Judge, JudgeStats
         opts.judge, model=opts.judge_model, url=opts.judge_url, effort=opts.effort, stats=stats
     )
     if opts.use_cache:
-        complete = cached_completion(complete, store.root / "judge_cache", model=label, stats=stats)
+        complete = cached_completion(complete, store.root / "judge_cache", model=label, stats=stats,
+                                     effort=opts.effort)
     return Judge(complete, model=label), stats
 
 
@@ -125,11 +132,7 @@ def _answers(results: list[RunResult]) -> dict[tuple[str, int], str]:
 
 def volatile_scenarios() -> set[str]:
     """Ids of scenarios tagged ``volatile`` (live-web facts that drift over time)."""
-    return {sid for sid, sc in load_all_scenarios().items() if "volatile" in sc.tags}
-
-
-def _categories() -> dict[str, str]:
-    return {sid: sc.category for sid, sc in load_all_scenarios().items()}
+    return scenario_index()[1]
 
 
 def _is_partial(suite_id: str, results: list[RunResult]) -> bool:
@@ -144,7 +147,7 @@ def _is_partial(suite_id: str, results: list[RunResult]) -> bool:
 def judgements_dir(store: ArenaStore) -> Path:
     """Where judge reports are stored (created owner-only on first use)."""
     path = store.root / "judgements"
-    _secure_mkdir(path)
+    secure_mkdir(path)
     return path
 
 
@@ -153,13 +156,12 @@ def _candidate_run(
 ) -> tuple[RunManifest, list[RunResult]]:
     """Run the suite, or load the existing run named by ``opts.run_id``."""
     if opts.run_id:
-        if not store.is_complete(opts.run_id):
-            raise ValueError(f"run {opts.run_id!r} not found or incomplete")
-        manifest, results = store.read_manifest(opts.run_id), store.read_results(opts.run_id)
+        store.require_complete(opts.run_id)
+        manifest, results = store.read_run(opts.run_id)
         log(f"judging existing run {opts.run_id}")
         return manifest, results
 
-    log(f"running suite {opts.suite!r} with {profile.provider}:{profile.model}"
+    log(f"running suite {opts.suite!r} with {model_label(profile)}"
         + (f" (areas: {', '.join(sorted(opts.areas))})" if opts.areas else ""))
 
     def progress(done: int, total: int, r: RunResult) -> None:
@@ -179,20 +181,46 @@ def _persist_report(
     before_results: list[RunResult], after_results: list[RunResult],
 ) -> tuple[Path, Path]:
     """Write ``<stem>.md`` / ``<stem>.json`` plus ``latest-eval.md``; returns both report paths."""
-    out_dir = judgements_dir(store)
     md = to_markdown(report, _answers(before_results), _answers(after_results))
-    md_path, json_path = out_dir / f"{stem}.md", out_dir / f"{stem}.json"
-    _write_secure(md_path, md)
-    _write_secure(json_path, to_json(report))
-    _write_secure(store.root / "latest-eval.md", md)
+    with store.mutation():
+        store.require_complete(report.after_run_id)
+        if report.before_run_id:
+            store.require_complete(report.before_run_id)
+        out_dir = judgements_dir(store)
+        md_path, json_path = out_dir / f"{stem}.md", out_dir / f"{stem}.json"
+        write_secure(md_path, md)
+        write_secure(json_path, to_json(report))
+        write_secure(store.root / "latest-eval.md", md)
     return md_path, json_path
+
+
+#: share of scenarios without a usable verdict above which a report proves nothing
+_MAX_UNJUDGED_SHARE = 0.2
+
+
+def _inconclusive(report: JudgeReport, *, pointwise: bool, has_baseline: bool) -> str:
+    """Reason why *report* cannot back a gate/promotion decision ("" if it can)."""
+    total = len(report.scenarios)
+    if not total:
+        return "no scenario was judged (the run has no answers with a query)"
+    unusable = sum(
+        1 for s in report.scenarios
+        if (has_baseline and s.verdict == "failed") or (pointwise and s.score_after is None)
+    )
+    if unusable > total * _MAX_UNJUDGED_SHARE:
+        return f"the judge gave no usable verdict for {unusable} of {total} scenarios"
+    return ""
 
 
 def _promote(
     registry: BaselineRegistry, manifest: RunManifest, *,
     requested: bool, partial: bool, regression: bool, has_baseline: bool, notes: list[str],
+    inconclusive: str = "",
 ) -> bool:
     """Make the run the baseline when allowed; the reason goes into *notes*."""
+    if inconclusive:
+        notes.append(f"not promoted: {inconclusive}")
+        return False
     if requested:
         if partial:
             notes.append("not promoted: partial run (--area); promote only full-suite runs")
@@ -222,6 +250,10 @@ def run_eval(
     registry = BaselineRegistry(store)
     notes: list[str] = []
 
+    # a mistyped --baseline must fail before the (long) live suite runs
+    if opts.baseline and not store.is_complete(opts.baseline):
+        raise ValueError(f"baseline run {opts.baseline!r} not found or incomplete")
+
     after_manifest, after_results = _candidate_run(profile, opts, store, log)
 
     baseline_id = opts.baseline or registry.get(after_manifest.suite_id, after_manifest.profile.id)
@@ -230,8 +262,7 @@ def run_eval(
     if baseline_id == after_manifest.run_id:
         baseline_id = None
     if baseline_id:
-        before_manifest = store.read_manifest(baseline_id)
-        before_results = store.read_results(baseline_id)
+        before_manifest, before_results = store.read_run(baseline_id)
         log(f"baseline {baseline_id} ({before_manifest.git_sha[:10]})")
     else:
         notes.append("no baseline yet - answers are graded pointwise only")
@@ -241,11 +272,12 @@ def run_eval(
     if judge is None:
         judge, stats = build_judge(opts, store)
     log(f"judging with {opts.judge}:{judge.model} ({opts.workers} workers)")
+    categories, volatile = scenario_index()
     report = judge_runs(
         before_manifest, before_results, after_manifest, after_results, judge,
         pointwise=opts.pointwise, seed=opts.seed, min_margin=opts.min_margin,
-        workers=opts.workers, redact=opts.judge in CLOUD_JUDGES,
-        categories=_categories(), volatile=volatile_scenarios(),
+        workers=opts.workers, redact=opts.redact_answers,
+        categories=categories, volatile=volatile,
     )
     if stats is not None:
         report.judge_stats = stats.as_dict()
@@ -256,14 +288,19 @@ def run_eval(
 
     # a run judged via --run may itself have been made with --area
     partial = bool(opts.areas) or _is_partial(after_manifest.suite_id, after_results)
+    inconclusive = _inconclusive(report, pointwise=opts.pointwise, has_baseline=baseline_id is not None)
+    if inconclusive:
+        notes.append(f"inconclusive: {inconclusive}")
     promoted = _promote(
         registry, after_manifest, requested=opts.promote, partial=partial,
         regression=report.regression, has_baseline=baseline_id is not None, notes=notes,
+        inconclusive=inconclusive,
     )
 
     return EvalOutcome(
         run_id=after_manifest.run_id, baseline_id=baseline_id, report=report,
         report_md=md_path, report_json=json_path, promoted=promoted, notes=notes,
+        inconclusive=bool(inconclusive),
     )
 
 

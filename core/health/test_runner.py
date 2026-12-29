@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -142,24 +142,26 @@ class TestRunner:
                 callback(result)
 
         if parallel:
+            remaining = iter(test_files)
+            pending = {}
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                future_to_test = {
-                    executor.submit(self._run_test_file, test): test
-                    for test in test_files
-                }
-
-                for future in as_completed(future_to_test):
-                    if self.stop_requested:
-                        # drop the queued files: leaving the "with" block would
-                        # otherwise still run every one of them
-                        executor.shutdown(wait=False, cancel_futures=True)
+                while True:
+                    while not self.stop_requested and len(pending) < self.max_workers:
+                        test = next(remaining, None)
+                        if test is None:
+                            break
+                        pending[executor.submit(self._run_test_file, test)] = test
+                    if not pending:
                         break
-
-                    test = future_to_test[future]
-                    try:
-                        deliver(future.result())
-                    except Exception as e:
-                        deliver(self._create_error_result(test, str(e)))
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        test = pending.pop(future)
+                        try:
+                            result = future.result()
+                        except Exception as exc:
+                            result = self._create_error_result(test, str(exc))
+                        # Progress errors belong to the UI, never to pytest.
+                        deliver(result)
         else:
             for test in test_files:
                 if self.stop_requested:
@@ -183,6 +185,9 @@ class TestRunner:
         Returns:
             Test result dictionary
         """
+        self.stop_requested = False
+        if test_function:
+            test_file = {**test_file, "function_count": 1}
         result = self._run_test_file(test_file, test_function)
 
         if callback:
@@ -204,46 +209,30 @@ class TestRunner:
         """
         filepath = test_file['file']
 
-        # Mark as running
         with self.lock:
-            self.running_tests[filepath] = True
+            self.running_tests[filepath] = self.running_tests.get(filepath, 0) + 1
 
-        # Create temporary file for JSON report
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json',
-                                        delete=False) as tmp:
-            json_file = tmp.name
-
-        if test_function and '::' not in test_function:
-            # a method of a test class is only runnable as "Class::test"
-            for func in test_file.get('functions', []):
-                if func.get('name') == test_function and func.get('node_id'):
-                    test_function = func['node_id']
-                    break
-        cmd = self._build_pytest_command(filepath, json_file, test_function)
-        print(f"[TestRunner] Running command: {' '.join(cmd)}")
-
-        start_time = time.time()
-
+        start = time.monotonic()
+        json_file = ""
         try:
+            if self.use_json_report:
+                with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as report:
+                    json_file = report.name
+
+            if test_function and "::" not in test_function:
+                for func in test_file.get("functions", []):
+                    if func.get("name") == test_function and func.get("node_id"):
+                        test_function = func["node_id"]
+                        break
+            cmd = self._build_pytest_command(filepath, json_file, test_function)
             result = self._execute_pytest(cmd, filepath)
-            duration = time.time() - start_time
-            test_result = self._parse_run_result(
-                test_file, result, duration, json_file, cmd
-            )
-
+            return self._parse_run_result(test_file, result, time.monotonic() - start, json_file, cmd)
         except subprocess.TimeoutExpired:
-            duration = time.time() - start_time
-            print(f"[TestRunner] Test timeout after {duration:.2f}s for {filepath}")
-            test_result = self._create_timeout_result(test_file, duration)
-
-        except Exception as e:
-            duration = time.time() - start_time
-            test_result = self._create_error_result(test_file, str(e), duration)
-
+            return self._create_timeout_result(test_file, time.monotonic() - start)
+        except Exception as exc:
+            return self._create_error_result(test_file, str(exc), time.monotonic() - start)
         finally:
             self._cleanup_after_run(filepath, json_file)
-
-        return test_result
 
     def _execute_pytest(self, cmd: list[str],
                         filepath: str) -> subprocess.CompletedProcess:
@@ -263,7 +252,7 @@ class TestRunner:
                               test_function: str | None) -> list[str]:
         """Build the pytest command line for a test file."""
         cmd = [
-            self.venv_python if self.venv_python else "python",
+            self.venv_python or sys.executable,
             "-m", "pytest",
             filepath,
             "-v",
@@ -303,16 +292,12 @@ class TestRunner:
                 with open(json_file, encoding='utf-8') as f:
                     json_data = json.load(f)
 
-                os.unlink(json_file)
-
                 return self._parse_json_report(
                     test_file, json_data, duration, result.returncode
                 )
-            except json.JSONDecodeError as e:
-                print(f"[TestRunner] JSON parsing failed: {e}")
-                # JSON parsing failed, use text fallback
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
                 test_result = parse_text()
-                test_result['error'] = f"JSON parsing failed: {e}"
+                test_result["error"] = f"JSON report unavailable ({type(exc).__name__})"
                 return test_result
 
         # JSON file missing or empty - parse text and attach diagnostics
@@ -370,9 +355,13 @@ class TestRunner:
     def _cleanup_after_run(self, filepath: str, json_file: str):
         """Unregister the running test and remove the temp JSON report."""
         with self.lock:
-            self.running_tests.pop(filepath, None)
+            active = self.running_tests.get(filepath, 0)
+            if active > 1:
+                self.running_tests[filepath] = active - 1
+            else:
+                self.running_tests.pop(filepath, None)
 
-        if os.path.exists(json_file):
+        if json_file:
             with contextlib.suppress(OSError):
                 os.unlink(json_file)
 
@@ -381,58 +370,65 @@ class TestRunner:
                           duration: float,
                           returncode: int) -> dict[str, Any]:
         """Parse pytest JSON report."""
-        summary = json_data.get('summary', {})
-        tests = json_data.get('tests', [])
+        summary = json_data.get("summary")
+        if not isinstance(summary, dict) or not summary:
+            raise ValueError("Missing summary")
+        for field in ("passed", "failed", "error", "skipped", "xfailed", "xpassed", "total"):
+            value = summary.get(field, 0)
+            if type(value) is not int or value < 0:
+                raise ValueError("Invalid outcome count")
+        tests = json_data.get("tests", [])
+        passed, failed, skipped, errors = self._display_counts(summary)
+        status = self._determine_status(returncode, passed, failed, errors, skipped)
 
-        # Determine overall status
-        if summary.get('failed', 0) > 0:
-            status = 'failed'
-        elif summary.get('error', 0) > 0:
-            status = 'error'  # setup/collection errors must not read as passed
-        elif summary.get('passed', 0) > 0:
-            status = 'passed'
-        elif summary.get('skipped', 0) > 0:
-            status = 'skipped'
-        else:
-            status = 'error'
-
-        # Parse individual test details
-        details = []
-        for test in tests:
-            test_detail = {
-                'name': test.get('nodeid', '').split('::')[-1],
-                'outcome': test.get('outcome', 'unknown'),
-                'duration': test.get('duration', 0),
-                'call': test.get('call', {}),
-            }
-
-            # Add failure info if available
-            if test_detail['outcome'] == 'failed':
-                call = test.get('call', {})
-                test_detail['error_message'] = call.get('longrepr', 'Unknown error')
-                test_detail['traceback'] = call.get('crash', {}).get('message', '')
-
-            details.append(test_detail)
+        details = [self._json_detail(test) for test in tests]
 
         return {
             'test_file': test_file,
             'status': status,
             'duration': duration,
-            'passed': summary.get('passed', 0),
-            'failed': summary.get('failed', 0),
-            'skipped': summary.get('skipped', 0),
-            'total': summary.get('total', 0),
+            'passed': passed,
+            'failed': failed,
+            'test_errors': errors,
+            'skipped': skipped,
+            'total': summary.get('total', passed + failed + skipped + errors),
             'details': details
         }
+
+    @staticmethod
+    def _json_detail(test: dict[str, Any]) -> dict[str, Any]:
+        """pytest-json-report stores durations and diagnostics on individual phases."""
+        phases = [(name, test[name]) for name in ("setup", "call", "teardown") if name in test]
+        duration = test.get("duration")
+        if duration is None:
+            duration = sum(phase.get("duration", 0) for _, phase in phases)
+        detail = {
+            "name": test.get("nodeid", "").split("::")[-1],
+            "outcome": test.get("outcome", "unknown"),
+            "duration": duration,
+            "call": test.get("call", {}),
+        }
+        for name, phase in phases:
+            if phase.get("outcome") == "failed":
+                detail["outcome"] = "failed" if name == "call" else "error"
+                detail["phase"] = name
+                detail["error_message"] = phase.get("longrepr", "Unknown error")
+                detail["traceback"] = phase.get("crash", {}).get("message", "")
+                break
+        if detail["outcome"] in ("failed", "error", "skipped"):
+            detail.setdefault("error_message", detail["call"].get("longrepr", "Unknown error"))
+        return detail
 
     def _parse_text_output(self, test_file: dict[str, Any],
                           stdout: str, stderr: str,
                           duration: float, returncode: int) -> dict[str, Any]:
         """Fallback parser for text output."""
-        passed, failed, skipped, errors = self._count_text_outcomes(stdout)
+        summary = _summary_counts(stdout)
+        passed, failed, skipped, errors = (
+            self._display_counts(summary) if summary is not None else self._count_text_outcomes(stdout)
+        )
         details = self._extract_text_details(stdout)
-        status = self._determine_text_status(returncode, stderr,
-                                             passed, failed, errors)
+        status = self._determine_status(returncode, passed, failed, errors, skipped)
         error_lines = self._collect_error_lines(stdout, stderr)
 
         result = {
@@ -442,7 +438,8 @@ class TestRunner:
             'passed': passed,
             'failed': failed,
             'skipped': skipped,
-            'total': passed + failed + skipped,
+            'test_errors': errors,
+            'total': passed + failed + skipped + errors,
             'stdout': stdout,
             'stderr': stderr,
             'details': details
@@ -453,6 +450,16 @@ class TestRunner:
             result['error'] = '\n'.join(error_lines[:MAX_ERROR_LINES])
 
         return result
+
+    @staticmethod
+    def _display_counts(summary: dict[str, int]) -> tuple[int, int, int, int]:
+        """Map pytest verdicts onto the four counters available in the dashboard."""
+        return (
+            summary.get("passed", 0) + summary.get("xpassed", 0),
+            summary.get("failed", 0),
+            summary.get("skipped", 0) + summary.get("xfailed", 0),
+            summary.get("error", 0),
+        )
 
     @staticmethod
     def _count_text_outcomes(stdout: str) -> tuple[int, int, int, int]:
@@ -496,16 +503,17 @@ class TestRunner:
         return details
 
     @staticmethod
-    def _determine_text_status(returncode: int, stderr: str,
-                               passed: int, failed: int, errors: int) -> str:
-        """Derive the overall status from counts and return code."""
-        if returncode != 0:
-            if errors > 0 or 'ERROR' in stderr:
-                return 'error'
-            if failed > 0:
-                return 'failed'
-            return 'error'
-        return 'passed' if passed > 0 else 'skipped'
+    def _determine_status(returncode: int, passed: int, failed: int, errors: int, skipped: int) -> str:
+        """A partial report cannot turn an interrupted or broken run green."""
+        if errors or returncode not in (0, 1):
+            return "error"
+        if failed:
+            return "failed"
+        if returncode:
+            return "error"
+        if passed:
+            return "passed"
+        return "skipped" if skipped else "error"
 
     @staticmethod
     def _collect_error_lines(stdout: str, stderr: str) -> list[str]:

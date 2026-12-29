@@ -4,6 +4,7 @@ from rich.table import Table
 
 from cli.ui import console
 from core.agent import SearchAgent
+from core.health.palette import threshold_color
 
 # Context usage (percent) below which the usage bar is green / yellow
 _USAGE_OK_PERCENT = 50
@@ -82,13 +83,7 @@ def _build_context_table(conversation_tokens: int, search_results_tokens: int,
 
 def _print_usage_bar(usage_percent: float) -> None:
     """Print a colored visual progress bar for the context usage."""
-    # Determine color based on usage
-    if usage_percent < _USAGE_OK_PERCENT:
-        color = "green"
-    elif usage_percent < _USAGE_WARN_PERCENT:
-        color = "yellow"
-    else:
-        color = "red"
+    color = threshold_color(usage_percent, _USAGE_OK_PERCENT, _USAGE_WARN_PERCENT)
 
     console.print("\n[bold]Context Usage:[/bold]")
     filled = int(usage_percent / _PERCENT_PER_BAR_BLOCK)

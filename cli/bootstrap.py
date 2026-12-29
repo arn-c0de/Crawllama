@@ -4,6 +4,8 @@ import logging
 import os
 import sys
 import time
+from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 
 from rich.panel import Panel
@@ -21,10 +23,21 @@ from cli.providers import (
     needs_api_key,
     ollama_base_url,
     print_provider_overview,
+    valid_model_name,
 )
 from cli.ui import confirm, console
+from core.ollama_http import InvalidEndpoint, failure_message, json_object, normalize_base_url, retryable, unload_model
+from utils.config_file import (
+    ConfigConflict,
+    locked_config,
+    read_config,
+    read_config_snapshot,
+    same_setting,
+    stage_config,
+    validate_setting,
+)
 from utils.logger import Logger
-from utils.private_files import private_file_writer
+from utils.private_files import file_revision, private_file_writer
 
 logger = logging.getLogger(__name__)
 
@@ -82,31 +95,49 @@ def _check_failed(message: str) -> dict:
 
 
 def _ollama_get_json(base_url: str, path: str, timeout: float) -> dict:
-    """GET an Ollama API path and return its JSON body ({} when empty)."""
+    """Fetch one complete JSON object and always release its connection."""
     import requests
 
-    response = requests.get(f"{base_url}{path}", timeout=timeout)
-    response.raise_for_status()
-    return response.json() if response.content else {}
+    with closing(requests.get(f"{base_url}{path}", timeout=timeout)) as response:
+        response.raise_for_status()
+        return json_object(response)
+
+
+def _ollama_model_names(payload: dict, *, include_aliases: bool = False) -> list[str]:
+    """Collect names from the tags or running-models endpoint in server order."""
+    if not isinstance(payload, dict):
+        raise ValueError("Expected an Ollama model list")
+    rows = payload.get("models")
+    if payload.get("error") or not isinstance(rows, list):
+        raise ValueError("Invalid Ollama model list")
+    names = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in ("name", "model"):
+            value = row.get(key)
+            if isinstance(value, str) and valid_model_name(value.strip()):
+                names[value.strip()] = None
+                if not include_aliases:
+                    break
+    if rows and not names:
+        raise ValueError("Ollama returned no usable model names")
+    return list(names)
 
 
 def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
     """Fetch locally downloaded Ollama models from Ollama API."""
-    base_url = ollama_base_url(config.get("llm", {}))
-
     try:
+        base_url = ollama_base_url(config.get("llm", {}))
         payload = _ollama_get_json(base_url, "/api/tags", _OLLAMA_LIST_TIMEOUT)
-        names = (str(model.get("name", "")).strip() for model in payload.get("models", []))
-
-        # Deduplicate while preserving order
-        return list(dict.fromkeys(name for name in names if name)), ""
+        return _ollama_model_names(payload), ""
     except Exception as e:
-        return [], str(e)
+        return [], failure_message(e)
 
 
 def _with_default_tag(model: str) -> str:
     """Ollama lists "llama3.1" as "llama3.1:latest"."""
-    return model if ":" in model else f"{model}:latest"
+    return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 
 def stop_ollama_model(config: dict) -> None:
@@ -126,38 +157,30 @@ def stop_ollama_model(config: dict) -> None:
         )
         return
 
-    base_url = ollama_base_url(llm_config)
-    model = str(llm_config.get("model", "")).strip()
-    if not model:
+    model = llm_config.get("model")
+    if not isinstance(model, str) or not valid_model_name(model.strip()):
         raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
 
+    model = model.strip()
     try:
-        running = _ollama_get_json(base_url, "/api/ps", _OLLAMA_STATUS_TIMEOUT).get("models", [])
+        base_url = ollama_base_url(llm_config)
+        running = _ollama_get_json(base_url, "/api/ps", _OLLAMA_STATUS_TIMEOUT)
+        loaded = {_with_default_tag(name) for name in _ollama_model_names(running, include_aliases=True)}
     except Exception as e:
-        raise CrawllamaException(
-            f"Ollama is not reachable at {base_url} ({type(e).__name__})", 1
-        ) from None
+        raise CrawllamaException(failure_message(e), 1) from None
 
-    loaded = {
-        _with_default_tag(str(entry.get(key, "")))
-        for entry in running for key in ("name", "model") if entry.get(key)
-    }
     if _with_default_tag(model) not in loaded:
         console.print(f"[green][OK] Model '{model}' is not loaded, nothing to unload.[/green]")
-        others = sorted(loaded - {_with_default_tag(model)})
+        others = sorted(loaded)
         if others:
             console.print(f"[dim]Other loaded models: {', '.join(others)}[/dim]")
         return
 
     try:
-        requests.post(
-            f"{base_url}/api/generate",
-            json={"model": model, "keep_alive": 0},
-            timeout=_OLLAMA_UNLOAD_TIMEOUT,
-        ).raise_for_status()
+        unload_model(requests.post, base_url, model, _OLLAMA_UNLOAD_TIMEOUT)
     except Exception as e:
         raise CrawllamaException(
-            f"Could not unload '{model}' ({type(e).__name__})", 1
+            f"Could not unload '{model}'. {failure_message(e)}", 1
         ) from None
     console.print(f"[green][OK] Unloaded '{model}' from memory (Ollama keeps running).[/green]")
 
@@ -165,12 +188,13 @@ def stop_ollama_model(config: dict) -> None:
 def load_config(config_path: str = "config.json") -> dict:
     """Load configuration from JSON file."""
     try:
-        with open(config_path, encoding="utf-8") as f:
-            return json.load(f)
+        return read_config(config_path)
     except FileNotFoundError:
         raise CrawllamaException(f"Config file not found: {config_path}", 1) from None
     except json.JSONDecodeError as e:
-        raise CrawllamaException(f"Invalid JSON in config file: {e}", 1) from e
+        raise CrawllamaException(f"Invalid JSON in config file at line {e.lineno}, column {e.colno}", 1) from e
+    except (ValueError, OSError) as exc:
+        raise CrawllamaException(f"Cannot read configuration ({type(exc).__name__})", 1) from exc
 
 
 def adjust_config_for_provider(config: dict) -> dict:
@@ -229,49 +253,71 @@ def model_override_cleared() -> bool:
     return _session["override_cleared"]
 
 
-def config_for_saving(config: dict) -> dict:
-    """The in-memory *config* as it should be written to the config file.
-
-    The --model override is session-only: while it is still in effect the
-    model stored in the file is kept. A different model in *config* means the
-    user changed it on purpose, which ends the override.
-    """
+def _record_model_choice(config: dict) -> None:
     override = _session["model_override"]
-    if not override or _session["override_cleared"]:
-        return config
-    if config.get("llm", {}).get("model") != override:
+    if override and config.get("llm", {}).get("model") != override:
         _session["override_cleared"] = True
+
+
+def config_for_saving(config: dict) -> dict:
+    """Preserve the file model when exporting an already accepted session config."""
+    _record_model_choice(config)
+    if not _session["model_override"] or model_override_cleared():
         return config
+    stored = load_config(active_config_path()).get("llm", {})
+    llm = dict(config["llm"])
+    if "model" in stored:
+        llm["model"] = stored["model"]
+    else:
+        llm.pop("model", None)
+    return {**config, "llm": llm}
+
+
+def _merge_edits(stored: dict, previous: dict, edited: dict, *, section: str = "") -> None:
+    """Merge a partial edit without overwriting a concurrent change to the same field."""
+    for key, value in edited.items():
+        if key in previous and same_setting(previous[key], value):
+            continue
+        validate_setting(section.removesuffix("."), key, value)
+        if isinstance(value, dict):
+            current = stored.setdefault(key, {})
+            old = previous.get(key, {})
+            if not isinstance(current, dict) or not isinstance(old, dict):
+                raise ConfigConflict("Configuration section changed type")
+            _merge_edits(current, old, value, section=f"{section}{key}.")
+            continue
+        override = (
+            section == "llm." and key == "model" and _session.get("model_override")
+            and not model_override_cleared() and previous.get(key) == _session["model_override"]
+        )
+        if key in previous and key in stored and not override:
+            if not same_setting(stored[key], previous[key]) and not same_setting(stored[key], value):
+                raise ConfigConflict("Setting changed on disk. Reload before editing.")
+        stored[key] = value
+
+
+def save_config(config: dict, config_path: str = "config.json", *, previous: dict | None = None) -> bool:
+    """Serialize full saves and interactive merges with other configuration writers."""
     try:
-        with open(active_config_path(), encoding="utf-8") as f:
-            file_model = json.load(f).get("llm", {}).get("model")
-    except (OSError, ValueError, AttributeError):
-        return config
-    if not file_model:
-        return config
-    out = dict(config)
-    out["llm"] = {**config.get("llm", {}), "model": file_model}
-    return out
-
-
-def save_config(config: dict, config_path: str = "config.json"):
-    """
-    Save configuration to JSON file.
-
-    Args:
-        config: Configuration dictionary
-        config_path: Path to config file
-    """
-    try:
-        # Atomic write (tmp + rename): a crash mid-write cannot truncate the
-        # existing config file.
-        with private_file_writer(config_path) as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
-        console.print(f"[green][OK] Configuration saved: {config_path}[/green]")
-        return True
-    except Exception as e:
-        console.print(f"[red][X] Error saving: {e}[/red]")
+        with locked_config(config_path) as path:
+            if previous is None:
+                output, revision = config, file_revision(path)
+            else:
+                output, revision = read_config_snapshot(path)
+                _merge_edits(output, previous, config)
+            with private_file_writer(path) as stream:
+                stage_config(stream, output, path, revision)
+    except ConfigConflict:
+        console.print("[red][X] Configuration changed or is busy. Reload and retry.[/red]")
         return False
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
+        console.print(f"[red][X] Error saving configuration ({type(exc).__name__})[/red]")
+        return False
+
+    if previous is not None and config.get("llm", {}).get("model") != previous.get("llm", {}).get("model"):
+        _record_model_choice(config)
+    console.print(f"[green][OK] Configuration saved: {config_path}[/green]")
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -282,30 +328,22 @@ OLLAMA_SETUP_DOCS = "docs/getting-started/INSTALLATION.md#8-ollama-on-another-ho
 
 
 def _check_ollama_connection(llm_config: dict) -> dict:
-    """Check Ollama connection with a quick check (2 attempts, 5 second timeout)."""
-    import requests
-    base_url = ollama_base_url(llm_config)
-
-    last_error = None
-    # Try twice with a short delay between attempts
+    """Check the tags endpoint once, repeating only transient failures."""
     for attempt in range(_OLLAMA_CHECK_ATTEMPTS):
         try:
-            response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_STATUS_TIMEOUT)
-            response.raise_for_status()
-            console.print("[green][OK] Ollama connection successful[/green]")
-            return _check_passed()
-        except Exception as e:
-            last_error = e
-            if attempt < _OLLAMA_CHECK_ATTEMPTS - 1:
-                # Wait a bit before the next attempt
+            base_url = ollama_base_url(llm_config)
+            payload = _ollama_get_json(base_url, "/api/tags", _OLLAMA_STATUS_TIMEOUT)
+            models = _ollama_model_names(payload)
+        except Exception as exc:
+            if retryable(exc) and attempt + 1 < _OLLAMA_CHECK_ATTEMPTS:
                 time.sleep(_OLLAMA_CHECK_RETRY_DELAY)
-
-    msg = "Ollama is not running or not accessible"
-    console.print(f"[yellow][!] {msg}[/yellow]")
-    console.print(f"[dim]Attempted URL: {base_url}/api/tags[/dim]")
-    if last_error:
-        console.print(f"[dim]Error: {type(last_error).__name__}: {str(last_error)[:100]}[/dim]")
-    return _check_failed(msg)
+                continue
+            message = failure_message(exc)
+            console.print(f"[yellow][!] {message}[/yellow]")
+            return _check_failed(message)
+        console.print("[green][OK] Ollama connection successful[/green]")
+        return {**_check_passed(), "models": models}
+    return _check_failed("Could not reach Ollama")
 
 
 def _check_cloud_api_key(provider: str) -> dict:
@@ -440,12 +478,13 @@ def _load_and_adjust_config(config_path: str) -> dict:
     config = load_config(config_path)
 
     # Automatically adjust token limits based on provider (local vs cloud)
+    previous = deepcopy(config)
     original_max_tokens = config.get("llm", {}).get("max_tokens")
     config = adjust_config_for_provider(config)
 
     # Save config if max_tokens was adjusted
     if config.get("llm", {}).get("max_tokens") != original_max_tokens:
-        save_config(config, config_path)
+        save_config(config, config_path, previous=previous)
 
     return config
 
@@ -487,6 +526,7 @@ def _configure_provider_interactively(config: dict) -> None:
     """Direct LLM provider configuration when Ollama is unavailable. Always exits."""
     console.print("\n[bold cyan]Configure LLM Provider:[/bold cyan]\n")
 
+    previous = deepcopy(config)
     # LLM Provider Selection
     console.print("[dim]Available Providers:[/dim]")
     print_provider_overview()
@@ -521,26 +561,21 @@ def _configure_provider_interactively(config: dict) -> None:
 
     # Save configuration
     if confirm("[cyan]Save settings and restart?[/cyan]"):
-        save_config(config, active_config_path())
+        if not save_config(config, active_config_path(), previous=previous):
+            sys.exit(1)
         console.print("[green][OK] Settings saved! Please restart the application.[/green]")
     else:
         console.print("[yellow]Settings not saved. Application will exit.[/yellow]")
     sys.exit(0)
 
 
-def _save_ollama_url(base_url: str, config_path: str) -> None:
+def _save_ollama_url(base_url: str, config_path: str, previous_url: str) -> bool:
     """Write only llm.base_url to the config file.
 
     The in-memory config carries runtime adjustments (provider token limits,
     --model override) that must not end up in config.json.
     """
-    try:
-        file_config = load_config(config_path)
-    except CrawllamaException as e:
-        console.print(f"[red][X] Could not update {config_path}: {e}[/red]")
-        return
-    file_config.setdefault("llm", {})["base_url"] = base_url
-    save_config(file_config, config_path)
+    return save_config({"llm": {"base_url": base_url}}, config_path, previous={"llm": {"base_url": previous_url}})
 
 
 def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
@@ -548,22 +583,27 @@ def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
 
     Returns True when the new URL answers, so startup can continue with Ollama.
     """
-    current = config.get("llm", {}).get("base_url", DEFAULT_OLLAMA_BASE_URL)
+    original_url = config.get("llm", {}).get("base_url", DEFAULT_OLLAMA_BASE_URL)
+    current = DEFAULT_OLLAMA_BASE_URL
+    if isinstance(original_url, str) and not any(delimiter in original_url for delimiter in "@?#"):
+        current = original_url
     console.print(
         "[dim]Examples: http://127.0.0.1:11434 · http://192.168.1.50:11434 · "
         "http://host.docker.internal:11434[/dim]"
     )
     while True:
-        new_url = Prompt.ask("[cyan]Ollama server URL[/cyan]", default=current).strip().rstrip("/")
-        if not new_url.startswith(("http://", "https://")):
-            console.print("[yellow]The URL must start with http:// or https://[/yellow]")
+        entered = Prompt.ask("[cyan]Ollama server URL[/cyan]", default=current).strip()
+        try:
+            new_url = normalize_base_url(entered)
+        except InvalidEndpoint:
+            console.print("[yellow]Enter a valid HTTP(S) server address without a query or fragment.[/yellow]")
             continue
 
         if _check_ollama_connection({"base_url": new_url})["status"]:
             config.setdefault("llm", {})["base_url"] = new_url
-            if confirm("[cyan]Save this URL to config.json?[/cyan]"):
-                _save_ollama_url(new_url, config_path)
-            else:
+            if not confirm("[cyan]Save this URL to config.json?[/cyan]") or not _save_ollama_url(
+                new_url, config_path, original_url
+            ):
                 console.print("[dim]Using this URL for this session only.[/dim]")
             return True
 
@@ -573,7 +613,8 @@ def _ask_for_ollama_url(config: dict, config_path: str) -> bool:
         )
         if not confirm("[cyan]Try another URL?[/cyan]"):
             return False
-        current = new_url
+        if "@" not in new_url:
+            current = new_url
 
 
 def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -> bool:
@@ -601,7 +642,7 @@ def _ask_about_unavailable_ollama(config: dict, config_path: str) -> bool:
     console.print("\n" + _PANEL_RULE)
     console.print(Panel.fit(
         "[bold yellow]⚠️  LLM Provider Not Available[/bold yellow]\n\n"
-        f"[yellow]Ollama is not reachable at[/yellow] [bold]{config.get('llm', {}).get('base_url', DEFAULT_OLLAMA_BASE_URL)}[/bold]\n\n"
+        "[yellow]Check the configured Ollama address and server status.[/yellow]\n\n"
         "[bold cyan]Options:[/bold cyan]\n"
         "  [cyan]url[/cyan]    Ollama runs on another host, port, in Docker or WSL: enter its URL now\n"
         "  [cyan]cloud[/cyan]  Switch to a cloud provider (OpenAI, Anthropic, Groq; API key required)\n"
@@ -639,17 +680,17 @@ def _prompt_for_installed_model(config: dict, config_path: str, local_models: li
         choices=local_models,
         default=local_models[0],
     )
-    config["llm"]["model"] = new_model
+    previous = {"llm": dict(config.get("llm", {}))}
+    config.setdefault("llm", {})["model"] = new_model
     console.print(f"[green][OK] Model changed to: {new_model}[/green]")
 
-    if confirm("[cyan]Save this choice to config.json?[/cyan]"):
-        save_config(config, config_path)
-        console.print("[green][OK] Saved to config.json[/green]\n")
-    else:
+    if not confirm(f"[cyan]Save this choice to {config_path}?[/cyan]") or not save_config(
+        {"llm": config["llm"]}, config_path, previous=previous
+    ):
         console.print("[dim]Using the selection for this session only.[/dim]\n")
 
 
-def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
+def _verify_ollama_model_installed(config: dict, config_path: str, models: list[str] | None = None) -> None:
     """
     Verify the selected Ollama model is actually installed.
 
@@ -658,8 +699,16 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
     Catch it here and let the user pick from the locally available models
     instead.
     """
-    selected_model = config.get("llm", {}).get("model", "")
-    local_models, fetch_error = fetch_local_ollama_models(config)
+    selected_model = config.get("llm", {}).get("model") or ""
+    if not valid_model_name(selected_model):
+        selected_model = ""
+    if models is None:
+        local_models, fetch_error = fetch_local_ollama_models(config)
+        if fetch_error:
+            console.print(f"[yellow]Could not check installed models. {fetch_error}[/yellow]")
+            return
+    else:
+        local_models = models
 
     # Ollama lists "llama3.1" as "llama3.1:latest": compare with the default tag
     installed_tags = {_with_default_tag(m) for m in local_models}
@@ -681,7 +730,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
         else:
             # Non-interactive (scripted) run: fall back to the first installed
             # model for this session so the query can still proceed.
-            config["llm"]["model"] = local_models[0]
+            config.setdefault("llm", {})["model"] = local_models[0]
             console.print(
                 f"[yellow]Non-interactive run: falling back to '{local_models[0]}' "
                 "for this session.[/yellow]\n"
@@ -690,8 +739,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
         console.print(Panel.fit(
             "[bold yellow]⚠️  No Ollama models installed[/bold yellow]\n\n"
             "[yellow]Pull one before querying, e.g.:[/yellow]\n"
-            f"  [cyan]ollama pull {selected_model or DEFAULT_OLLAMA_MODEL}[/cyan]"
-            + (f"\n\n[dim]Note: {fetch_error[:_ERROR_PREVIEW_CHARS]}[/dim]" if fetch_error else ""),
+            f"  [cyan]ollama pull {selected_model or DEFAULT_OLLAMA_MODEL}[/cyan]",
             title="Model Selection",
             border_style="yellow",
         ))

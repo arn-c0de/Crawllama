@@ -12,6 +12,7 @@ parsing human-formatted answers back into pseudo-structure.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -225,3 +226,21 @@ class RunSummary(_Strict):
     failed: int
     mean_latency_ms: float = 0.0
     config_hash: str = ""
+
+
+# --------------------------------------------------------------------------- #
+# Shared formatting                                                            #
+# --------------------------------------------------------------------------- #
+def dump_json(model: BaseModel, *, indent: int = 2) -> str:
+    """Indented JSON of a report model (``json.dumps``: non-ASCII is escaped)."""
+    return json.dumps(model.model_dump(), indent=indent)
+
+
+def model_label(profile: Profile) -> str:
+    """``provider:model`` of a profile."""
+    return f"{profile.provider}:{profile.model}"
+
+
+def code_label(manifest: RunManifest, length: int | None = None, dirty: str = "+dirty") -> str:
+    """Git sha of a run (cut to *length*), with *dirty* appended for a dirty tree."""
+    return manifest.git_sha[:length] + (dirty if manifest.git_dirty else "")

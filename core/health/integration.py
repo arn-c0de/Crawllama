@@ -5,65 +5,34 @@ into existing CrawlLama components.
 """
 
 import functools
-import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
 
-# Global tracker instances (lazy initialized)
-_performance_tracker = None
-_alert_system = None
-_system_monitor = None
-_monitor_lock = threading.Lock()
+from core.health.performance_tracker import PerformanceTimer
+from utils.singleton import lazy_singleton
 
 
+@lazy_singleton
 def get_performance_tracker():
     """Get or create global performance tracker."""
-    global _performance_tracker
-    if _performance_tracker is None:
-        from core.health import PerformanceTracker
-        _performance_tracker = PerformanceTracker()
-    return _performance_tracker
+    from core.health import PerformanceTracker
+    return PerformanceTracker()
 
 
+@lazy_singleton
 def get_alert_system():
     """Get or create global alert system."""
-    global _alert_system
-    if _alert_system is None:
-        from core.health import AlertSystem
-        _alert_system = AlertSystem()
-    return _alert_system
+    from core.health import AlertSystem
+    return AlertSystem()
 
 
+@lazy_singleton
 def get_system_monitor():
-    """Get or create global system monitor."""
-    global _system_monitor
-    if _system_monitor is None:
-        with _monitor_lock:
-            if _system_monitor is None:
-                from core.health import SystemMonitor
-                _system_monitor = SystemMonitor(update_interval=1.0)
-                _system_monitor.start()
-    return _system_monitor
-
-
-@contextmanager
-def _track_operation(op_name: str):
-    """Record duration and success of the wrapped block in the performance tracker."""
-    tracker = get_performance_tracker()
-    start_time = time.time()
-    success = True
-    try:
-        yield
-    except Exception:
-        success = False
-        raise
-    finally:
-        tracker.record(
-            operation=op_name,
-            duration_ms=(time.time() - start_time) * 1000,
-            success=success
-        )
+    """Get or create global system monitor (started on creation)."""
+    from core.health import SystemMonitor
+    monitor = SystemMonitor(update_interval=1.0)
+    monitor.start()
+    return monitor
 
 
 def monitored(operation_name: str | None = None):
@@ -82,7 +51,7 @@ def monitored(operation_name: str | None = None):
         
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            with _track_operation(op_name):
+            with PerformanceTimer(get_performance_tracker(), op_name):
                 return func(*args, **kwargs)
         
         return wrapper
@@ -105,7 +74,7 @@ def monitored_async(operation_name: str | None = None):
         
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            with _track_operation(op_name):
+            with PerformanceTimer(get_performance_tracker(), op_name):
                 return await func(*args, **kwargs)
         
         return wrapper
@@ -133,7 +102,7 @@ class HealthMonitoringContext:
         """
         self.check_alerts_enabled = check_alerts
         self.check_interval = interval
-        self._last_check = 0
+        self._last_check: float | None = None
         self.tracker = get_performance_tracker()
         self.alerts = get_alert_system()
         self.monitor = get_system_monitor()
@@ -154,9 +123,9 @@ class HealthMonitoringContext:
         Args:
             force: Force check even if interval hasn't passed
         """
-        current_time = time.time()
+        current_time = time.monotonic()
         
-        if force or (current_time - self._last_check) >= self.check_interval:
+        if force or self._last_check is None or current_time - self._last_check >= self.check_interval:
             
             # Get current metrics
             metrics = self.monitor.get_latest_metrics()
@@ -194,12 +163,10 @@ def create_monitored_llm_client(config_path: str):
     Returns:
         Monitored LLM client
     """
-    import json
-    from pathlib import Path
-
     from core.cloud_llm_client import create_llm_client_from_config
+    from utils.config_file import read_config
 
-    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    config = read_config(config_path)
     original_client = create_llm_client_from_config(config.get("llm", {}))
     
     # Wrap generate method
@@ -312,11 +279,9 @@ def print_health_summary(console=None):
 
 def shutdown_monitoring():
     """Shutdown all monitoring components gracefully."""
-    global _system_monitor
-    
-    if _system_monitor is not None:
-        _system_monitor.stop()
-        _system_monitor = None
+    monitor = get_system_monitor.take()
+    if monitor is not None:
+        monitor.stop()
 
 
 # Convenience exports

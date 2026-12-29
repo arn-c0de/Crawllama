@@ -386,13 +386,17 @@ case("api", "multihop", driver="live_api", keywords=[["salzburg"], ["österreich
                                    "use_multihop": True}}]}, timeout=600)
 
 
+def _write_json(path: Path, obj: dict) -> None:
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     written = set()
     for c in ALL:
         path = CASES / f"{c['id']}.json"
         if c["capability"] is None:
             del c["capability"]
-        path.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_json(path, c)
         written.add(path.name)
     for old in CASES.glob("eval.*.json"):
         if old.name not in written:
@@ -406,7 +410,7 @@ def main() -> None:
                        "model. Stochastic and network-bound - NOT for CI.",
         "scenarios": [c["id"] for c in ALL],
     }
-    (SUITES / "answers-full.json").write_text(json.dumps(suite, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_json(SUITES / "answers-full.json", suite)
     first: dict[str, str] = {}
     for c in ALL:
         first.setdefault(c["category"], c["id"])
@@ -416,7 +420,7 @@ def main() -> None:
         "description": "One question per area of answers-full, for fast tuning loops (~10-15 min).",
         "scenarios": list(first.values()),
     }
-    (SUITES / "answers-quick.json").write_text(json.dumps(quick, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_json(SUITES / "answers-quick.json", quick)
     areas: dict[str, int] = {}
     for c in ALL:
         areas[c["category"]] = areas.get(c["category"], 0) + 1

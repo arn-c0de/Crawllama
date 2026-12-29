@@ -16,6 +16,17 @@ CrawlLama splits configuration cleanly across two files:
 
 You can also edit `config.json` interactively via `/settings` in the CLI or `PATCH /config` (admin role + CSRF token) via the REST API.
 
+Use a UTF-8 JSON object with unique keys and finite numbers. The CLI and API
+coordinate edits through a lock file beside the configuration, typically
+`config.json.lock`. The process needs write access to the directory. A lock
+file can remain after an edit and is safe to leave in place.
+
+Interactive edits preserve unrelated changes on disk. A conflicting API
+update returns HTTP 409. If another writer is active, retry after it finishes.
+If the file changed outside the API, check the saved value and restart the API
+to pick up the host configuration before editing it again. Editors that
+ignore the lock can still race with the final file replacement.
+
 ---
 
 ## `config.json` Full Schema Reference
@@ -35,6 +46,20 @@ You can also edit `config.json` interactively via `/settings` in the CLI or `PAT
 | `keep_alive` | `string`/`int` | `"10m"` | How long Ollama keeps the model in RAM/VRAM after the last request (`"30s"`, `"10m"`, seconds as int; `0` = unload right away, negative = keep loaded). Unload immediately with `crawllama --stop` |
 | `unload_on_exit` | `bool` | `false` | Unload the model when CrawlLama exits (ignored for a negative keep_alive). Off by default because another process, such as the API server, may use the same model |
 | `max_requests_per_minute` | `int` | `60` | Client-side LLM rate limit |
+
+The Ollama server address can include an HTTP(S) reverse proxy prefix or an
+IPv6 host, such as `http://[::1]:11434`. Omit query parameters and fragments.
+Startup uses one successful `/api/tags` response for both the connection check
+and the list of installed models. The CLI treats an omitted model tag as
+`:latest`, including for registry names that contain a port.
+
+For text chats, the clients reserve the requested output limit and estimate
+input size at four characters per token. When space runs out, they remove
+the oldest turns from the outgoing request first. If necessary, they shorten
+the latest question in the middle to retain its ending. Separate system and
+developer instructions stay intact. If these leave no room for the question,
+reduce `max_tokens` or shorten the instructions. Structured content such as
+image blocks bypasses this text estimate.
 
 ### 2. `search` — Web Search Settings
 
@@ -70,6 +95,16 @@ You can also edit `config.json` interactively via `/settings` in the CLI or `PAT
 | `storage` | `string` | `"json"` | Cache storage backend |
 | `clear_on_startup` | `bool` | `false` | Clear cache automatically when CrawlLama starts |
 
+The cache measures the complete UTF-8 JSON entry against the size limit
+before writing. An oversized value leaves the previous entry and other keys
+intact. Maintenance scans only regular files named with a 64-character
+lowercase hexadecimal key and the `.json` extension. Keep that filename
+pattern reserved for cache entries.
+
+Cache managers sharing a directory coordinate writes within the same process.
+They check the file revision before serving an in-memory hit so other writers
+can replace or remove entries. This does not provide a cross-process transaction.
+
 ### 5. `plugins` — Plugin Allowlist & Integrity Verification
 
 Each key under `"plugins"` is a plugin filename (without `.py`) inside `plugins/`:
@@ -104,6 +139,18 @@ Each key under `"plugins"` is a plugin filename (without `.py`) inside `plugins/
 | `max_entries` | `int` | `1000` | Maximum stored entries quota |
 | `max_file_size_mb` | `int` | `10` | Maximum `memory.json` file size in MB |
 | `file_path` | `string` | `"data/memory.json"` | Path to the JSON memory store |
+
+Use a regular file for the memory store. Keep the adjacent `.commit.lock`
+file in place while CrawlLama is running. CLI and API writers share this lock
+and reject changes based on an outdated copy. Refresh or reopen the store
+before retrying a failed update.
+
+JSON imports accept UTF-8 with or without a byte order mark. Duplicate keys
+and non-finite numbers cause the import to fail without changing the store.
+At startup, CrawlLama checks an invalid store again under the write lock.
+If it is still invalid, CrawlLama preserves the original as `memory.json.corrupt`
+(with a unique suffix if needed) and initializes an empty store. Keep these
+backups private because they can contain the original notes.
 
 ### 8. `tor` — Global Tor SOCKS5 Proxy
 
@@ -159,6 +206,12 @@ See [Tor Mode Guide](TOR_MODE.md) for details.
 | `paths.logs_dir` | `string` | `"logs"` | Log directory |
 | `context_limits.small` / `medium` / `large` / `xlarge` / `max_storage` | `int` | `1500` / `2500` / `3500` / `5000` / `3000` | Context budget tiers |
 | `ui.show_adaptive_report` | `bool` | `true` | Display the Adaptive Intelligence Report panel in the CLI |
+
+Use a regular file for `paths.session_file`. CrawlLama coordinates saves and
+deletions through a neighboring `.lock` file. If another instance changes the
+session, copy any unsaved answers before running `/load`. If another instance
+deleted the file, `/clear` resets the local conversation and cache so you can
+start again. Check the memory clearing settings before using this command.
 
 ---
 

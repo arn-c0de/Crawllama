@@ -195,7 +195,7 @@ class PhoneIntelligence:
             num_type = phonenumbers.number_type(parsed)
             results['type'] = self._type_to_string(num_type)
 
-            logger.debug(f"Phone analysis: {results['formatted']} - {results['country']} - {results['carrier']}")
+            logger.debug(f"Phone analysis: {results['country']} - {results['carrier']}")
 
         except phonenumbers.NumberParseException as e:
             logger.error(f"Phone parse error: {e}")
@@ -234,7 +234,7 @@ class PhoneIntelligence:
             elif region:
                 results['country'] = f"Region: {region}"
 
-            logger.info(f"Basic phone validation: {normalized}")
+            logger.info(f"Basic phone validation: {sanitize_for_logging(normalized, 'generic')}")
         else:
             logger.warning(f"Invalid phone format: {sanitize_for_logging(phone, 'generic')}")
 

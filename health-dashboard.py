@@ -93,14 +93,19 @@ def _missing_modules(*names):
     return missing
 
 
+def _print_missing(title, missing):
+    """List the missing dependencies of the dashboard called *title*."""
+    safe_print(f"❌ Missing dependencies for {title}:")
+    for dep in missing:
+        print(f"   - {dep}")
+
+
 def check_monitor_dependencies():
     """Check if live monitor dependencies are installed."""
     missing = _missing_modules("rich", "psutil")
 
     if missing:
-        safe_print("❌ Missing dependencies for Live Monitor:")
-        for dep in missing:
-            print(f"   - {dep}")
+        _print_missing("Live Monitor", missing)
         print("\nInstall with: pip install rich psutil")
         return False
 
@@ -112,9 +117,7 @@ def check_test_dependencies():
     missing = _missing_modules("tkinter", "pytest")
 
     if missing:
-        safe_print("❌ Missing dependencies for Test Dashboard:")
-        for dep in missing:
-            print(f"   - {dep}")
+        _print_missing("Test Dashboard", missing)
 
         # tkinter is NOT a pip package — it ships with the OS Python build and
         # must be installed via the system package manager. pytest IS a pip
@@ -140,19 +143,12 @@ def check_test_dependencies():
     return True
 
 
-def launch_live_monitor():
-    """Launch the live system monitoring dashboard."""
-    safe_print("\n🚀 Launching Live System Monitor...")
-    print("Press Ctrl+C to exit\n")
-
+def _run_dashboard(start, on_interrupt):
+    """Run *start*; Ctrl+C calls *on_interrupt*, any other error is printed. Returns the exit code."""
     try:
-        from core.health import RichHealthDashboard
-
-        dashboard = RichHealthDashboard(project_root=project_root)
-        dashboard.start()
-
+        start()
     except KeyboardInterrupt:
-        safe_print("\n\n✅ Monitor stopped by user")
+        on_interrupt()
     except Exception as e:
         safe_print(f"\n❌ Error: {e}")
         import traceback
@@ -162,12 +158,26 @@ def launch_live_monitor():
     return 0
 
 
+def launch_live_monitor():
+    """Launch the live system monitoring dashboard."""
+    safe_print("\n🚀 Launching Live System Monitor...")
+    print("Press Ctrl+C to exit\n")
+
+    def start():
+        from core.health import RichHealthDashboard
+
+        dashboard = RichHealthDashboard(project_root=project_root)
+        dashboard.start()
+
+    return _run_dashboard(start, lambda: safe_print("\n\n✅ Monitor stopped by user"))
+
+
 def launch_test_dashboard():
     """Launch the test management GUI."""
     safe_print("\n🚀 Launching Test Dashboard...")
     print("Close the window or press Ctrl+C to exit\n")
 
-    try:
+    def start():
         from core.health import HealthDashboard
 
         # Check if tests directory exists
@@ -179,15 +189,24 @@ def launch_test_dashboard():
         dashboard = HealthDashboard()
         dashboard.run()
 
-    except KeyboardInterrupt:
-        print("\n\nDashboard closed by user")
-    except Exception as e:
-        safe_print(f"\n❌ Error: {e}")
-        import traceback
-        traceback.print_exc()
-        return 1
+    return _run_dashboard(start, lambda: print("\n\nDashboard closed by user"))
 
-    return 0
+
+# Menu choice -> (title, dependency check, launcher)
+_DASHBOARDS = {
+    "1": ("Live Monitor", check_monitor_dependencies, launch_live_monitor),
+    "2": ("Test Dashboard", check_test_dependencies, launch_test_dashboard),
+}
+
+
+def _check_and_launch(choice, announce_failure=False):
+    """Launch the dashboard for *choice* if its dependencies are installed."""
+    title, check, launch = _DASHBOARDS[choice]
+    if not check():
+        if announce_failure:
+            safe_print(f"\n❌ Cannot launch {title} - missing dependencies")
+        return 1
+    return launch()
 
 
 def show_menu():
@@ -211,17 +230,8 @@ def show_menu():
                 raise EOFError
             choice = line.strip()
 
-            if choice == "1":
-                if not check_monitor_dependencies():
-                    safe_print("\n❌ Cannot launch Live Monitor - missing dependencies")
-                    return 1
-                return launch_live_monitor()
-
-            elif choice == "2":
-                if not check_test_dependencies():
-                    safe_print("\n❌ Cannot launch Test Dashboard - missing dependencies")
-                    return 1
-                return launch_test_dashboard()
+            if choice in _DASHBOARDS:
+                return _check_and_launch(choice, announce_failure=True)
 
             elif choice == "3":
                 safe_print("\n👋 Goodbye!")
@@ -256,14 +266,10 @@ def main():
     
     # Direct launch modes
     if args.monitor:
-        if not check_monitor_dependencies():
-            return 1
-        return launch_live_monitor()
+        return _check_and_launch("1")
     
     if args.tests:
-        if not check_test_dependencies():
-            return 1
-        return launch_test_dashboard()
+        return _check_and_launch("2")
     
     # Interactive menu
     return show_menu()

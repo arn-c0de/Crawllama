@@ -455,3 +455,91 @@ def test_routing_discards_stale_tool(shared_manager, operation):
         return "shout"
 
     assert consult_plugin_tools(choose_tool, "hello") is None
+
+
+@pytest.mark.parametrize("change", ["disable", "unload", "reload"])
+def test_previous_commands_and_tools_check_their_owner(tmp_path, change):
+    manager = _setup(tmp_path, {"simple": SIMPLE})
+    assert manager.load_plugin("simple")
+    try:
+        tool = manager.get_all_tools()[0]
+        command = manager.get_all_commands()["shared"]
+        assert tool("before") == "BEFORE"
+        assert command() == "simple"
+        if change == "disable":
+            manager.disable_plugin("simple")
+        elif change == "unload":
+            assert manager.unload_plugin("simple")
+        else:
+            assert manager.reload_plugin("simple")
+            assert manager.get_all_commands()["shared"]() == "simple"
+        assert command() is None
+        assert tool("after") is None
+    finally:
+        manager.shutdown_all()
+
+
+@pytest.mark.asyncio
+async def test_plugin_listing_uses_one_off_loop_snapshot(tmp_path, monkeypatch):
+    from threading import get_ident
+
+    from api.routers import plugins
+
+    manager = _setup(tmp_path, {"simple": SIMPLE})
+    assert manager.load_plugin("simple")
+    loop = get_ident()
+
+    def get_manager():
+        assert get_ident() != loop
+        return manager
+
+    monkeypatch.setattr(plugins, "get_plugin_manager", get_manager)
+    try:
+        listing = await plugins.list_plugins()
+        assert listing["loaded"] == list(listing["plugins"]) == ["simple"]
+        assert listing["count"] == {"available": 1, "loaded": 1}
+    finally:
+        manager.shutdown_all()
+
+
+def test_unload_uses_dependencies_captured_before_initialization(tmp_path):
+    manager = _setup(tmp_path, {
+        "base_dep": SIMPLE,
+        "child": '''
+            from core.plugins import Plugin
+
+            class Child(Plugin):
+                dependencies = ("base_dep",)
+
+                def initialize(self, config):
+                    self.dependencies = ()
+        ''',
+    })
+    try:
+        assert manager.load_plugin("child")
+        assert manager.get_plugin_info("child")["dependencies"] == ["base_dep"]
+        assert manager.unload_plugin("base_dep")
+        assert manager.get_loaded_plugins() == []
+    finally:
+        manager.shutdown_all()
+
+
+def test_diamond_dependencies_shutdown_once_in_reverse_load_order(tmp_path, monkeypatch):
+    def source(*deps):
+        return f"from core.plugins import Plugin\nclass Example(Plugin):\n    dependencies = {deps!r}"
+
+    manager = _setup(tmp_path, {
+        "root": source(), "left": source("root"), "right": source("root"),
+        "top": source("left", "right"), "other": source(),
+    })
+    try:
+        assert manager.load_plugin("top")
+        assert manager.load_plugin("other")
+        stopped = []
+        for name in manager.get_loaded_plugins():
+            monkeypatch.setattr(manager.get_plugin(name), "shutdown", lambda name=name: stopped.append(name))
+        assert manager.unload_plugin("root")
+        assert stopped == ["top", "right", "left", "root"]
+        assert manager.get_loaded_plugins() == ["other"]
+    finally:
+        manager.shutdown_all()

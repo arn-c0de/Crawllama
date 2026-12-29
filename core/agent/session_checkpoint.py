@@ -1,6 +1,7 @@
 """Reversible conversation state for speculative agent turns."""
 import logging
 from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 
 from core.agent.session import SessionManager
@@ -22,10 +23,10 @@ def session_checkpoint(agent: Any) -> Callable[[], None] | None:
         history = getattr(session, "conversation_history", None)
         if not isinstance(history, list):
             return None
-        rows = history.copy()
+        rows = deepcopy(history)
 
         def restore() -> None:
-            history[:] = rows
+            history[:] = deepcopy(rows)
 
         save = getattr(agent, "save_session", None)
 

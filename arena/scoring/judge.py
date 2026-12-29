@@ -19,9 +19,10 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeVar
 
 CompletionFn = Callable[[str], str]
+_T = TypeVar("_T")
 
 JUDGE_PROMPT_VERSION = "v3"
 
@@ -76,16 +77,47 @@ def _extract_json(text: str) -> dict | None:
     """Best-effort JSON object extraction from a model response."""
     text = text.strip()
     try:
-        return json.loads(text)
+        data = json.loads(text)
     except json.JSONDecodeError:
-        pass
+        data = None
+    # a bare number, string or list is valid JSON but not a verdict object
+    if isinstance(data, dict):
+        return data
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match:
         try:
-            return json.loads(match.group(0))
+            data = json.loads(match.group(0))
         except json.JSONDecodeError:
             return None
+        return data if isinstance(data, dict) else None
     return None
+
+
+def _parse_pointwise(data: dict) -> dict | None:
+    """Score, criteria, hallucination flag and rationale of a pointwise reply, or None if unusable."""
+    criteria = _criteria(data.get("criteria"))
+    raw_score = data.get("score")
+    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+        score = float(raw_score)
+    elif criteria:  # overall score missing, but the criteria are enough
+        score = _weighted(criteria)
+    else:
+        return None
+    if not 0.0 <= score <= 1.0:
+        return None
+    # a quoted "false" must not count as a hallucination flag
+    flag = data.get("hallucination", False)
+    hallucination = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
+    if criteria:
+        score = _weighted(criteria)
+    if hallucination:
+        score = min(score, HALLUCINATION_SCORE_CAP)
+    return {
+        "score": round(score, 4),
+        "rationale": str(data.get("rationale", "")),
+        "criteria": criteria,
+        "hallucination": hallucination,
+    }
 
 
 class Judge:
@@ -109,6 +141,24 @@ class Judge:
             self._on_call()
         return self.complete(prompt)
 
+    def _ask(self, prompt: str, parse: Callable[[dict], _T | None]) -> tuple[_T | None, int, list[str]]:
+        """Ask until *parse* accepts a JSON reply, at most ``MAX_ATTEMPTS`` times.
+
+        Returns ``(parsed, attempts, raw replies)``; *parsed* is None when no
+        reply was usable. *attempts* is the 1-based attempt that succeeded.
+        """
+        raw_all: list[str] = []
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            raw = self._call(prompt)
+            raw_all.append(raw)
+            data = _extract_json(raw)
+            if data is None:
+                continue
+            parsed = parse(data)
+            if parsed is not None:
+                return parsed, attempt, raw_all
+        return None, MAX_ATTEMPTS, raw_all
+
     # ------------------------------------------------------------------ #
     def pointwise(
         self,
@@ -119,56 +169,25 @@ class Judge:
         tool_trace: list[str] | None = None,
     ) -> PointwiseResult:
         prompt = self._pointwise_prompt(question, answer, reference, tool_trace)
-        raw_all: list[str] = []
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            raw = self._call(prompt)
-            raw_all.append(raw)
-            data = _extract_json(raw)
-            if data is None:
-                continue
-            criteria = _criteria(data.get("criteria"))
-            raw_score = data.get("score")
-            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
-                score = float(raw_score)
-            elif criteria:  # overall score missing, but the criteria are enough
-                score = _weighted(criteria)
-            else:
-                continue
-            if 0.0 <= score <= 1.0:
-                # a quoted "false" must not count as a hallucination flag
-                flag = data.get("hallucination", False)
-                hallucination = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
-                if criteria:
-                    score = _weighted(criteria)
-                if hallucination:
-                    score = min(score, HALLUCINATION_SCORE_CAP)
-                return PointwiseResult(
-                    failed=False,
-                    score=round(score, 4),
-                    rationale=str(data.get("rationale", "")),
-                    attempts=attempt,
-                    raw=raw_all,
-                    criteria=criteria,
-                    hallucination=hallucination,
-                )
-        return PointwiseResult(failed=True, attempts=MAX_ATTEMPTS, raw=raw_all)
+        graded, attempts, raw_all = self._ask(prompt, _parse_pointwise)
+        if graded is None:
+            return PointwiseResult(failed=True, attempts=attempts, raw=raw_all)
+        return PointwiseResult(failed=False, attempts=attempts, raw=raw_all, **graded)
 
     def pairwise(self, question: str, first: str, second: str, reference: str | None = None) -> PairwiseResult:
         prompt = self._pairwise_prompt(question, first, second, reference)
-        raw_all: list[str] = []
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            raw = self._call(prompt)
-            raw_all.append(raw)
-            data = _extract_json(raw)
-            if data is not None and data.get("winner") in ("first", "second", "tie"):
-                return PairwiseResult(
-                    failed=False,
-                    winner=data["winner"],
-                    rationale=str(data.get("rationale", "")),
-                    attempts=attempt,
-                    raw=raw_all,
-                )
-        return PairwiseResult(failed=True, attempts=MAX_ATTEMPTS, raw=raw_all)
+        data, attempts, raw_all = self._ask(
+            prompt, lambda reply: reply if reply.get("winner") in ("first", "second", "tie") else None
+        )
+        if data is None:
+            return PairwiseResult(failed=True, attempts=attempts, raw=raw_all)
+        return PairwiseResult(
+            failed=False,
+            winner=data["winner"],
+            rationale=str(data.get("rationale", "")),
+            attempts=attempts,
+            raw=raw_all,
+        )
 
     def pairwise_blind(
         self, question: str, answer_a: str, answer_b: str, reference: str | None = None

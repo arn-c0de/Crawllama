@@ -1,8 +1,9 @@
 """Reading the ``plugins`` section of ``config.json``."""
-import json
 import logging
 from pathlib import Path
 from typing import Any
+
+from utils.config_file import read_config
 
 logger = logging.getLogger("crawllama")
 
@@ -14,10 +15,9 @@ def load_plugin_config(config_path: str | Path) -> dict[str, dict[str, Any]]:
     entries that are not objects are dropped so callers can rely on dicts.
     """
     try:
-        with Path(config_path).open(encoding="utf-8") as f:
-            section = json.load(f).get("plugins", {})
-    except (OSError, ValueError, AttributeError) as e:
-        logger.warning(f"Failed to load plugin config: {e}")
+        section = read_config(config_path).get("plugins", {})
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to load plugin config (%s)", type(exc).__name__)
         return {}
     if not isinstance(section, dict):
         logger.warning("Ignoring plugin config: 'plugins' is not an object")

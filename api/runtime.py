@@ -16,7 +16,7 @@ from filelock import FileLock
 
 from api.security_config import API_KEY, derive_key_identity
 from api.sessions import DEFAULT_SESSIONS_DIR, PrincipalSessions, principal_file_name
-from api.worker_queue import run_serialized
+from api.worker_queue import run_serialized, run_serialized_many
 from core.memory.store import MemoryStore, use_memory_store
 from core.osint.compliance import use_osint_principal
 
@@ -58,9 +58,7 @@ def _uses_legacy_memory(principal_id: str) -> bool:
     return principal_id in {"dev", derive_key_identity(API_KEY)}
 
 
-def _queue_key(principal_id: str | None) -> tuple[str, str | None]:
-    if principal_id is None:
-        return ("cache", None)
+def _memory_key(principal_id: str) -> tuple[str, str | None]:
     return ("memory", None if _uses_legacy_memory(principal_id) else principal_id)
 
 
@@ -70,13 +68,14 @@ async def run_memory_operation(func, *args, principal_id: str, **kwargs):
         with principal_memory(principal_id):
             return func(*args, **kwargs)
 
-    return await run_serialized(_queue_key(principal_id), operation)
+    return await run_serialized(_memory_key(principal_id), operation)
 
 
 async def run_agent_operation(func, *args, principal_id: str | None = None, **kwargs):
     """Schedule a synchronous operation on the shared, session-bound agent."""
-    return await run_serialized(
-        _queue_key(principal_id), run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+    keys = (agent_lock,) if principal_id is None else (_memory_key(principal_id), agent_lock)
+    return await run_serialized_many(
+        keys, run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
     )
 
 
@@ -122,7 +121,7 @@ def _principal_memory_store(principal_id: str):
 def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
     """Call ``func`` under :data:`agent_lock` with the principal's session active.
 
-    Use via ``asyncio.to_thread`` so the event loop is never blocked.
+    Async handlers use ``run_agent_operation`` to queue before entering a thread.
     """
     if principal_id is None:
         with agent_lock:

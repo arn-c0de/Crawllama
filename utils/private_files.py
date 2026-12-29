@@ -1,11 +1,26 @@
 """Atomic, owner-only writes for files that hold queries, results or PII."""
 import json
+import math
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from itertools import count
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
-from typing import NamedTuple, TextIO
+from threading import Lock, RLock
+from typing import Any, Literal, NamedTuple, TextIO
+from weakref import WeakValueDictionary
+
+_PATH_LOCKS = WeakValueDictionary()
+_LOCK_GUARD = Lock()
+
+
+def path_lock(path: str | Path):
+    """Share a reentrant lock across in-process users of one file or directory."""
+    canonical = Path(path).resolve()
+    with _LOCK_GUARD:
+        return _PATH_LOCKS.setdefault(canonical, RLock())
 
 
 @contextmanager
@@ -24,6 +39,31 @@ def private_file_writer(path: str | Path) -> Iterator[TextIO]:
         raise
 
 
+@contextmanager
+def reserve_export_paths(base: Path, *suffixes: str) -> Iterator[tuple[Path, ...]]:
+    """Reserve matching owner-only names, rolling back just this export on failure.
+
+    The caller replaces the empty placeholders with completed files. A collision
+    on any suffix retries the entire group with the same numeric suffix.
+    """
+    if not suffixes or len({suffix.casefold() for suffix in suffixes}) != len(suffixes):
+        raise ValueError("Expected distinct export suffixes")
+    for index in count():
+        stem = base.name if index == 0 else f"{base.name}-{index}"
+        paths = tuple(base.with_name(stem + suffix) for suffix in suffixes)
+        with ExitStack() as cleanup:
+            try:
+                for path in paths:
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    cleanup.callback(path.unlink, missing_ok=True)
+                    os.close(fd)
+            except FileExistsError:
+                continue
+            yield paths
+            cleanup.pop_all()
+            return
+
+
 class FileRevision(NamedTuple):
     device: int
     inode: int
@@ -31,7 +71,7 @@ class FileRevision(NamedTuple):
     size: int
 
 
-def _revision(stat: os.stat_result) -> FileRevision:
+def revision_from_stat(stat: os.stat_result) -> FileRevision:
     """Distinguish atomic replacements even when size and timestamp match."""
     return FileRevision(stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
@@ -39,23 +79,73 @@ def _revision(stat: os.stat_result) -> FileRevision:
 def file_revision(path: str | Path) -> FileRevision | None:
     """A missing file is distinct from a failed permission or I/O check."""
     try:
-        return _revision(os.stat(path))
+        return revision_from_stat(os.stat(path))
     except FileNotFoundError:
         return None
 
 
-def read_private_json(path: str | Path) -> tuple[object, FileRevision]:
-    """Pair JSON with the version of the open file, even if its path changes."""
-    with open(path, encoding="utf-8") as stream:
-        return json.load(stream), _revision(os.fstat(stream.fileno()))
+def regular_file_revision(path: str | Path) -> FileRevision | None:
+    """Reject links and special files before reading, replacing or deleting them."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not S_ISREG(info.st_mode):
+        raise OSError("Private storage requires a regular file")
+    return revision_from_stat(info)
 
 
-def write_private_json(path: str | Path, data: object) -> FileRevision:
-    """Publish JSON atomically and return the revision of the file we wrote."""
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def _finite_number(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("JSON numbers must be finite")
+    return value
+
+
+class RevisionConflict(OSError):
+    """The target no longer matches the version used to prepare a change."""
+
+
+def read_private_json(path: str | Path, *, strict: bool = False) -> tuple[object, FileRevision]:
+    """Pair decoded JSON with the stable revision of the opened file."""
+    with open(path, encoding="utf-8-sig") as stream:
+        revision = revision_from_stat(os.fstat(stream.fileno()))
+        try:
+            if strict:
+                data = json.load(
+                    stream, object_pairs_hook=_unique_object,
+                    parse_constant=_finite_number, parse_float=_finite_number,
+                )
+            else:
+                data = json.load(stream)
+        except RecursionError as exc:
+            if not strict:
+                raise
+            raise ValueError("JSON is nested too deeply") from exc
+        if revision != revision_from_stat(os.fstat(stream.fileno())):
+            raise RevisionConflict("JSON file changed during read")
+        return data, revision
+
+
+def write_private_json(
+    path: str | Path, data: object, *, expected: FileRevision | None | Literal[False] = False
+) -> FileRevision:
+    """Require a matching revision before replacement. None requires absence, False skips the check."""
     with private_file_writer(path) as stream:
-        json.dump(data, stream, indent=2, ensure_ascii=False)
+        json.dump(data, stream, indent=2, ensure_ascii=False, allow_nan=False)
         stream.flush()
-        revision = _revision(os.fstat(stream.fileno()))
+        revision = revision_from_stat(os.fstat(stream.fileno()))
+        if expected is not False and regular_file_revision(path) != expected:
+            raise RevisionConflict("JSON file changed during write")
     return revision
 
 

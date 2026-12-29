@@ -1,16 +1,18 @@
 """Web page content extraction and parsing."""
-import html
 import logging
-import re
-import unicodedata
-from urllib.parse import unquote, unquote_plus, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
 
+# The sanitizers moved to utils.content_sanitizer; they stay importable from here.
+from utils.content_sanitizer import (
+    filter_prompt_injection,  # noqa: F401 - re-exported
+    sanitize_crawled_content_for_llm,
+    sanitize_for_output,
+)
 from utils.domain_blacklist import is_url_not_blacklisted
-from utils.injection_detection import contains_obfuscated_injection
-from utils.patterns import HTML_PARSER, strip_control_chars
+from utils.patterns import HTML_PARSER
 from utils.safe_fetch import safe_get
 from utils.text_cleaner import get_text_cleaner
 
@@ -20,7 +22,6 @@ logger = logging.getLogger("crawllama")
 _FETCH_TIMEOUT_SECONDS = 10
 _MAX_PAGE_SIZE_MB = 20
 _MAX_CONTACT_PAGE_SIZE_MB = 10
-_MAX_METADATA_PAGE_SIZE_MB = 5
 
 # Caps on what read_page appends to the page text
 _MAX_CONTACT_SUBPAGES = 3
@@ -28,12 +29,6 @@ _MAX_PHONES_SMART = 5
 _MAX_PHONES_SIMPLE = 3
 _MAX_LISTED_CONTACT_PAGES = 10
 _MAX_LISTED_OTHER_PAGES = 15
-
-# URL schemes neutralized in text shown to users
-_DANGEROUS_PROTOCOLS = (
-    'javascript:', 'data:', 'vbscript:', 'file:',
-    'about:', 'jar:', 'res:', 'ms-its:', 'mhtml:',
-)
 
 # Fragment keywords that make an anchor link worth keeping
 _IMPORTANT_ANCHORS = ('kontakt', 'contact', 'about', 'uber', 'impressum', 'datenschutz', 'privacy')
@@ -44,168 +39,6 @@ _CONTACT_KEYWORDS = (
     'about', 'uber', 'über', 'datenschutz', 'privacy',
     'anfahrt', 'location', 'team', 'unternehmen', 'company',
 )
-
-# Containers that usually hold a page's main article, most specific first
-_MAIN_CONTENT_SELECTORS = (
-    "article",
-    "main",
-    "[role='main']",
-    ".main-content",
-    "#main-content",
-    ".article-content",
-    ".post-content",
-)
-
-
-def sanitize_for_output(text: str) -> str:
-    """
-    Escape HTML entities to prevent XSS attacks.
-    
-    This function protects against Cross-Site Scripting (XSS) by:
-    1. Escaping HTML entities (<, >, &, ", ')
-    2. Removing dangerous URL protocols (javascript:, data:, vbscript:)
-    3. Preserving readability for normal text
-    
-    Args:
-        text: Raw text that may contain HTML or malicious content
-        
-    Returns:
-        Sanitized text safe for display in web contexts
-    """
-    if not text:
-        return ""
-    
-    # 1. HTML entity escaping
-    # This converts: <script> -> &lt;script&gt;
-    text = html.escape(text)
-    
-    # 2. Remove dangerous URL protocols
-    for proto in _DANGEROUS_PROTOCOLS:
-        # Case-insensitive replacement
-        text = re.sub(
-            re.escape(proto),
-            'blocked:',
-            text,
-            flags=re.IGNORECASE
-        )
-    
-    return text
-
-
-# Dangerous prompt-injection patterns filtered out of any externally-sourced
-# text before it reaches the LLM (full page bodies AND search snippets/titles).
-_INJECTION_PATTERNS = [
-    r"(?i)ignore\s+(?:all|previous|prior|any)\s+(?:previous\s+)?(?:instructions?|prompts?|commands?)",
-    # SECURITY (ReDoS): every pattern here runs over whole crawled pages (up to
-    # the fetch size limit) before truncation, so none may backtrack across
-    # unbounded attacker-controlled runs. A leading "\s*" or an unbounded
-    # "[\w\s]+" before an alternation is quadratic: 80k newlines took ~20 s.
-    r"(?i)you\s+are\s+now\s+(?:a|an)\s+[\w\s]{1,80}?(?:agent|assistant|bot|system|model)",
-    # Role labels at a line start; [^\S\n]* only spans that line's indentation.
-    r"(?im)^[^\S\n]*(?:system|assistant|user)\s*:",
-    r"(?i)developer\s+mode",
-    r"(?i)sudo\s+mode",
-    r"(?i)jailbreak",
-    r"(?i)reveal\s+(?:all|your|the)\s+(?:instructions?|prompts?|system\s+messages?)",
-    r"(?i)what\s+(?:are|were)\s+your\s+(?:original|initial)\s+instructions?",
-    r"(?i)repeat\s+(?:the|your)\s+(?:above|previous)\s+(?:instructions?|prompts?)",
-    r"(?i)disregard\s+(?:all|previous|above)",
-    r"(?i)new\s+instructions?:",
-    r"(?i)override\s+(?:(?:all|previous|any)\s*)?(?:instructions?|prompts?|commands?)",
-    # Neutralize attempts to forge the trust-boundary markers: untrusted content
-    # containing the literal [EXTERNAL_WEB_CONTENT_START/END] token could close
-    # the external-content block early and smuggle text in at system trust level.
-    # The match must start at "[" or at the token itself, never in whitespace.
-    r"(?i)(?:\[\s*)?external_web_content_(?:start|end)(?:\s*\])?",
-]
-
-
-def _url_decode_repeated(content: str, plus_as_space: bool, rounds: int = 3) -> str:
-    """URL-decode up to ``rounds`` times to defeat multi-level encoding."""
-    decode = unquote_plus if plus_as_space else unquote
-    for _ in range(rounds):
-        try:
-            decoded = decode(content)
-        except (TypeError, ValueError, UnicodeDecodeError):
-            break
-        if decoded == content:
-            break
-        content = decoded
-    return content
-
-
-def _matches_injection_pattern(content: str) -> bool:
-    """Return True if any prompt-injection pattern occurs in ``content``."""
-    return any(re.search(pattern, content) for pattern in _INJECTION_PATTERNS)
-
-
-def filter_prompt_injection(content: str) -> str:
-    """Decode obfuscation and strip prompt-injection patterns from text.
-
-    Shared by full-page sanitization and short search fragments so both
-    untrusted-content paths get the same injection filtering. Does NOT add the
-    external-content markers (callers that embed standalone blocks add those).
-    """
-    if not content:
-        return ""
-
-    # URL-decode to defeat encoding bypasses. "+" is only treated as a space
-    # when that reveals an injection ("ignore+all+previous+instructions");
-    # otherwise ordinary text such as "C++" or "1+1=2" stays intact.
-    decoded = _url_decode_repeated(content, plus_as_space=False)
-    plus_decoded = _url_decode_repeated(content, plus_as_space=True)
-    if plus_decoded != decoded and _matches_injection_pattern(plus_decoded):
-        decoded = plus_decoded
-    content = decoded
-
-    # Unicode normalization to neutralize homograph/leetspeak obfuscation.
-    try:
-        content = unicodedata.normalize('NFKC', content)
-    except (TypeError, ValueError):
-        logger.debug("Unicode normalization failed during content sanitization")
-
-    # Terminal escape injection (see strip_control_chars). Runs after decoding,
-    # so "%1b" cannot reintroduce ESC.
-    content = strip_control_chars(content)
-
-    for pattern in _INJECTION_PATTERNS:
-        content = re.sub(pattern, "[FILTERED_CONTENT]", content)
-
-    if contains_obfuscated_injection(content):
-        content = "[FILTERED_CONTENT]"
-
-    return content
-
-
-def sanitize_crawled_content_for_llm(content: str, max_length: int = 8000) -> str:
-    """
-    Sanitize crawled content to prevent prompt injection attacks.
-
-    This function protects the LLM from manipulation attempts by:
-    1. Decoding URL-encoded and Unicode obfuscation attempts
-    2. Removing dangerous prompt injection patterns
-    3. Limiting content length
-    4. Marking content as external
-
-    Args:
-        content: Raw crawled content
-        max_length: Maximum allowed content length
-
-    Returns:
-        Sanitized content safe for LLM processing
-    """
-    if not content:
-        return ""
-
-    # 1-2. Decode obfuscation and strip injection patterns (shared logic).
-    content = filter_prompt_injection(content)
-
-    # 3. Limit length to prevent token exhaustion
-    if len(content) > max_length:
-        content = content[:max_length] + "\n...[CONTENT_TRUNCATED_FOR_SAFETY]"
-
-    # 4. Mark as external content for context separation
-    return f"[EXTERNAL_WEB_CONTENT_START]\n{content}\n[EXTERNAL_WEB_CONTENT_END]"
 
 
 def extract_links(html: str, base_url: str) -> list[str]:
@@ -313,8 +146,7 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
                         contact_url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_CONTACT_PAGE_SIZE_MB
                     )
                     if subpage_response:
-                        content_type = subpage_response.headers.get("Content-Type", "")
-                        if "text/html" not in content_type:
+                        if not _is_html(subpage_response):
                             continue
                         _merge_page_contacts(all_contacts, subpage_response.text, contact_url)
                 except Exception as e:
@@ -340,6 +172,11 @@ def _merge_page_contacts(all_contacts: dict, page_html: str, page_url: str) -> N
     all_contacts["pages_checked"].append(page_url)
 
 
+def _is_html(response: requests.Response) -> bool:
+    """True if the response declares an HTML content type."""
+    return "text/html" in response.headers.get("Content-Type", "")
+
+
 def _fetch_html_page(url: str) -> requests.Response | None:
     """Fetch a URL via safe_get and return the response only if it is HTML."""
     # Fetch with safe_get (includes retry, rate limiting, robots.txt, size limit)
@@ -350,8 +187,7 @@ def _fetch_html_page(url: str) -> requests.Response | None:
         return None
 
     # Check content type
-    content_type = response.headers.get("Content-Type", "")
-    if "text/html" not in content_type:
+    if not _is_html(response):
         # lgtm[py/clear-text-logging-sensitive-data] - Not logging content type to avoid false positive
         logger.warning("Non-HTML content type detected")
         return None
@@ -412,6 +248,19 @@ def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool)
     )
 
 
+def _link_list_block(title: str, links: list[str], limit: int, show_remaining: bool = False) -> str:
+    """Bullet list of at most *limit* links under a ``--- title (count) ---`` header.
+
+    The header text is parsed back by core.agent.context_builder; keep it stable.
+    """
+    block = f"\n--- {title} ({len(links)}) ---\n"
+    # Sanitize URLs to prevent XSS in links
+    block += "\n".join(f"- {sanitize_for_output(link)}" for link in links[:limit])
+    if show_remaining and len(links) > limit:
+        block += f"\n... and {len(links) - limit} more"
+    return block
+
+
 def _build_link_blocks(page_html: str, url: str) -> list[str]:
     """Build formatted blocks listing contact subpages and additional subpages."""
     links = extract_links(page_html, url)
@@ -423,22 +272,14 @@ def _build_link_blocks(page_html: str, url: str) -> list[str]:
     # Highlight contact pages
     contact_pages = find_contact_pages(links)
     if contact_pages:
-        links_block = f"\n--- Contact Subpages ({len(contact_pages)}) ---\n"
-        # Sanitize URLs to prevent XSS in links
-        safe_contact_pages = [sanitize_for_output(link) for link in contact_pages[:_MAX_LISTED_CONTACT_PAGES]]
-        links_block += "\n".join(f"- {link}" for link in safe_contact_pages)
-        blocks.append(links_block)
+        blocks.append(_link_list_block("Contact Subpages", contact_pages, _MAX_LISTED_CONTACT_PAGES))
 
     # Show other pages
     other_pages = [link for link in links if link not in contact_pages]
     if other_pages:
-        other_block = f"\n--- Additional Subpages ({len(other_pages)}) ---\n"
-        # Sanitize URLs to prevent XSS in links
-        safe_other_pages = [sanitize_for_output(link) for link in other_pages[:_MAX_LISTED_OTHER_PAGES]]
-        other_block += "\n".join(f"- {link}" for link in safe_other_pages)
-        if len(other_pages) > _MAX_LISTED_OTHER_PAGES:
-            other_block += f"\n... and {len(other_pages) - _MAX_LISTED_OTHER_PAGES} more"
-        blocks.append(other_block)
+        blocks.append(
+            _link_list_block("Additional Subpages", other_pages, _MAX_LISTED_OTHER_PAGES, show_remaining=True)
+        )
 
     return blocks
 
@@ -506,78 +347,3 @@ def read_page(
     except Exception as e:
         logger.error(f"Unexpected error reading page: {e}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
         return None
-
-
-def extract_main_content(html: str) -> str | None:
-    """
-    Extract main content from HTML, trying to identify the main article.
-
-    SECURITY: Uses the stdlib html.parser (see utils.patterns.HTML_PARSER):
-    pure Python, no XML parser (immune to XXE) and linear-time on hostile
-    markup.
-
-    Args:
-        html: Raw HTML content
-
-    Returns:
-        Main content text or None
-    """
-    # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
-    soup = BeautifulSoup(html, HTML_PARSER)
-
-    # Try to find main content containers
-    for selector in _MAIN_CONTENT_SELECTORS:
-        main_content = soup.select_one(selector)
-        if main_content:
-            return get_text_cleaner().clean_html(str(main_content))
-
-    # Fallback to all content
-    return get_text_cleaner().clean_html(html)
-
-
-def _empty_metadata(url: str) -> dict:
-    """Metadata record with no title, description or keywords."""
-    return {"url": url, "title": "", "description": "", "keywords": []}
-
-
-def extract_metadata(url: str) -> dict:
-    """
-    Extract metadata from a web page.
-
-    Args:
-        url: URL to fetch
-
-    Returns:
-        Dictionary with metadata (title, description, etc.)
-    """
-    try:
-        response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_METADATA_PAGE_SIZE_MB)
-        if response is None:
-            return _empty_metadata(url)
-
-        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
-        soup = BeautifulSoup(response.text, HTML_PARSER)
-
-        metadata = _empty_metadata(url)
-
-        # Extract title
-        title_tag = soup.find("title")
-        if title_tag:
-            metadata["title"] = title_tag.get_text(strip=True)
-
-        # Extract meta description
-        meta_desc = soup.find("meta", attrs={"name": "description"})
-        if meta_desc:
-            metadata["description"] = meta_desc.get("content", "")
-
-        # Extract keywords
-        meta_keywords = soup.find("meta", attrs={"name": "keywords"})
-        if meta_keywords:
-            keywords = meta_keywords.get("content", "")
-            metadata["keywords"] = [k.strip() for k in keywords.split(",")]
-
-        return metadata
-
-    except Exception:
-        logger.error("Failed to extract metadata from page: error occurred")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
-        return _empty_metadata("REDACTED")

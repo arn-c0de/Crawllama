@@ -22,14 +22,12 @@ Example Usage:
         required_role="user"
     )
 """
-from collections.abc import Iterator
-from contextlib import contextmanager
 from enum import Enum
 from typing import Any
 
 from utils.datetime_utils import utcnow
 from utils.logger import Logger
-from utils.redis_utils import SecurityStoreUnavailable, connect_redis
+from utils.redis_utils import connect_redis, security_store_errors
 from utils.singleton import lazy_singleton
 
 logger = Logger.get(__name__)
@@ -66,15 +64,8 @@ _ROLE_LEVELS = {Role.READ_ONLY: 1, Role.USER: 2, Role.ADMIN: 3}
 # HTTP methods that change state and therefore need at least the USER role.
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
-
-@contextmanager
-def _role_store_errors() -> Iterator[None]:
-    """Report any failure of the Redis role store as SecurityStoreUnavailable."""
-    try:
-        yield
-    except Exception as error:
-        raise SecurityStoreUnavailable("Role storage temporarily unavailable") from error
-
+# Raised (as SecurityStoreUnavailable) when the Redis role store fails.
+_ROLE_STORE_DOWN = "Role storage temporarily unavailable"
 
 # Default role for unauthenticated/new API keys.
 # SECURITY: secure-by-default — an unmapped principal gets the least-privileged
@@ -149,7 +140,7 @@ class RBACManager:
             return False
 
         if self.redis_client is not None:
-            with _role_store_errors(), self.redis_client.pipeline() as transaction:
+            with security_store_errors(_ROLE_STORE_DOWN), self.redis_client.pipeline() as transaction:
                 transaction.set(f"rbac:role:{api_key_hash}", role.value)
                 transaction.hset(f"rbac:meta:{api_key_hash}", mapping={
                     "role": role.value,
@@ -168,7 +159,7 @@ class RBACManager:
         if self.redis_client is None:
             return self.memory_roles.get(api_key_hash, DEFAULT_ROLE)
 
-        with _role_store_errors():
+        with security_store_errors(_ROLE_STORE_DOWN):
             role_str = self.redis_client.get(f"rbac:role:{api_key_hash}")
         return (Role.from_string(role_str) if role_str else None) or DEFAULT_ROLE
 
@@ -205,7 +196,7 @@ class RBACManager:
             True if role was revoked, False if no role existed
         """
         if self.redis_client is not None:
-            with _role_store_errors():
+            with security_store_errors(_ROLE_STORE_DOWN):
                 revoked = self.redis_client.delete(f"rbac:role:{api_key_hash}", f"rbac:meta:{api_key_hash}") > 0
         else:
             revoked = self.memory_roles.pop(api_key_hash, None) is not None
@@ -221,7 +212,7 @@ class RBACManager:
 
         roles = {}
         prefix = "rbac:role:"
-        with _role_store_errors():
+        with security_store_errors(_ROLE_STORE_DOWN):
             for key in self.redis_client.scan_iter(f"{prefix}*"):
                 role = self.redis_client.get(key)
                 if role is not None:

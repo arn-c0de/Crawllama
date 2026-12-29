@@ -11,15 +11,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
-# Substrings that mark a config/env key as secret. Matched case-insensitively.
-_SECRET_MARKERS = ("key", "token", "secret", "password", "passwd", "credential", "api_key", "auth")
+# Name parts that mark a config/env key as secret. Matched case-insensitively
+# against whole parts of the key ("api_key", "authToken"), never as substrings:
+# "max_tokens" and "keywords" are ordinary, behaviour-relevant settings.
+_SECRET_PARTS = frozenset({
+    "key", "keys", "apikey", "token", "tokens", "secret", "secrets", "password", "passwords",
+    "passwd", "credential", "credentials", "auth", "authorization", "bearer",
+})
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 def _looks_secret(key: str) -> bool:
-    k = key.lower()
-    return any(marker in k for marker in _SECRET_MARKERS)
+    parts = re.split(r"[^a-z0-9]+", _CAMEL_BOUNDARY.sub("_", key).lower())
+    return any(part in _SECRET_PARTS for part in parts)
+
+
+def _is_plain_number(value: Any) -> bool:
+    """Numbers are settings (``max_tokens: 512``), not secrets."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def redact_secrets(value: Any) -> Any:
@@ -31,7 +43,7 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if _looks_secret(str(k)):
+            if _looks_secret(str(k)) and not _is_plain_number(v):
                 out[str(k)] = "present" if v not in (None, "", 0, False) else "absent"
             else:
                 out[str(k)] = redact_secrets(v)

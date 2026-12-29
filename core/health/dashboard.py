@@ -5,9 +5,11 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from utils.private_files import private_file_writer
+
 from .result_parser import FAILED_STATUSES, ResultParser
 from .test_collector import TestCollector
-from .test_runner import TestRunner
+from .test_runner import PROJECT_ROOT, TestRunner
 from .theme import DarkTheme
 from .widgets.log_viewer import LogViewer
 from .widgets.progress_panel import DetailedProgressPanel
@@ -28,7 +30,9 @@ class HealthDashboard:
         DarkTheme.apply_to_root(self.root)
 
         # Components
-        self.collector = TestCollector()
+        # anchored to the project: the runner executes there as well, so a
+        # relative "tests" would pick up another directory's tests
+        self.collector = TestCollector(test_dir=str(PROJECT_ROOT / "tests"))
 
         # Disable JSON report by default to avoid hanging issues
         self.use_json = False
@@ -221,8 +225,9 @@ class HealthDashboard:
         self.progress_panel.start(len(self.test_files))
         self.status_label.config(text="Running tests...")
 
+        parallel = self.parallel_var.get()
+
         def run_tests():
-            parallel = self.parallel_var.get()
             self.runner.run_all_tests(
                 self.test_files,
                 callback=self._on_test_complete,
@@ -258,6 +263,12 @@ class HealthDashboard:
         # Get test info
         test_file = selected['test_file']
         test_function = selected.get('function')
+
+        # An earlier result of the same file would be counted a second time
+        self.parser.results = [
+            r for r in self.parser.results
+            if r.get('test_file', {}).get('file') != test_file.get('file')
+        ]
 
         # Update UI
         self.is_running = True
@@ -325,16 +336,27 @@ class HealthDashboard:
         self.is_running = False
         self._update_buttons()
 
-        # Update progress
-        self.progress_panel.complete()
-
         # Get summary
         summary = self.parser.get_summary()
         passed = summary['passed']
         failed = summary['failed']
         total = summary['total_tests']
 
-        if failed == 0:
+        if self.runner.stop_requested:
+            # a stopped run is partial: neither 100 % nor "all passed"
+            self.status_label.config(text=f"⏹ Stopped ({passed} passed, {failed} failed so far)")
+            return
+
+        # Update progress
+        self.progress_panel.complete()
+
+        if not total and not failed:
+            self.status_label.config(text="No test results")
+        elif failed == 0 and summary['skipped']:
+            message = f"{passed} passed, {summary['skipped']} skipped"
+            self.status_label.config(text=message)
+            messagebox.showinfo("Tests completed", message)
+        elif failed == 0:
             self.status_label.config(text=f"✅ All tests passed ({passed}/{total})")
             messagebox.showinfo("Success", f"All {total} tests passed!")
         else:
@@ -388,7 +410,7 @@ class HealthDashboard:
         """Export results as JSON."""
         self._export_to_file(
             "JSON", ".json", "test_results.json", "Results",
-            lambda: json.dumps(self.parser.export_json(), indent=2),
+            lambda: json.dumps(self.parser.export_json(), indent=2, ensure_ascii=False, allow_nan=False),
         )
 
     def _export_html(self):
@@ -413,7 +435,7 @@ class HealthDashboard:
 
         try:
             content = render()
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with private_file_writer(filepath) as f:
                 f.write(content)
             messagebox.showinfo("Success", f"{what} exported to:\n{filepath}")
         except Exception as e:

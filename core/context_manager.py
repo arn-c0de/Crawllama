@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.model_registry import get_model_context_window
+from core.prompt_budget import default_response_reserve, truncate_middle
 from utils.text_cleaner import get_text_cleaner
 from utils.tokens import CHARS_PER_TOKEN
 
@@ -11,10 +12,6 @@ logger = logging.getLogger("crawllama")
 
 # Formatting tokens of an assembled prompt (newlines, **Context:**, ...)
 _PROMPT_FORMAT_OVERHEAD = 20
-# Tokens for a section's label line in a prioritized context
-_SECTION_LABEL_OVERHEAD = 10
-# Below this remaining budget a context section is not worth adding
-_MIN_SECTION_BUDGET = 50
 # Sections without an explicit priority sort last
 _DEFAULT_SECTION_PRIORITY = 99
 
@@ -71,10 +68,9 @@ class ContextManager:
         if response_tokens > 0:
             self.response_tokens = min(response_tokens, self.model_context_window)
         else:
-            self.response_tokens = min(
-                self.model_context_window,
-                min(max_tokens, max(256, self.model_context_window // 5)),
-            )
+            self.response_tokens = default_response_reserve(self.model_context_window, max_tokens)
+            if self.response_tokens >= self.model_context_window:
+                self.response_tokens = self.model_context_window // 2
 
         # Total tokens available for the entire prompt (everything except response)
         self.prompt_budget = max(0, self.model_context_window - self.response_tokens)
@@ -129,40 +125,45 @@ class ContextManager:
         Returns:
             List of text chunks
         """
-        # Convert tokens to characters (approximate, see utils.tokens)
+        if chunk_size <= 0 or overlap < 0:
+            raise ValueError("Chunk size must be positive and overlap non-negative")
         chunk_chars = chunk_size * CHARS_PER_TOKEN
         overlap_chars = overlap * CHARS_PER_TOKEN
-
         chunks = []
         start = 0
-
         while start < len(text):
-            end = start + chunk_chars
-            chunk = text[start:end]
-
-            # Try to break at sentence boundary
-            actual_end = end
-            if end < len(text):
-                # Look for sentence end
-                last_period = chunk.rfind('.')
-                last_question = chunk.rfind('?')
-                last_exclaim = chunk.rfind('!')
-
-                sentence_end = max(last_period, last_question, last_exclaim)
-
-                if sentence_end > chunk_chars // 2:
-                    chunk = chunk[:sentence_end + 1]
-                    actual_end = start + sentence_end + 1
-
-            chunks.append(chunk.strip())
-            # Use actual_end (after sentence boundary adjustment) for correct
-            # overlap. The max() guard guarantees forward progress: with a
-            # large overlap and an early sentence break, the next start could
-            # otherwise move backwards and loop forever.
-            start = max(actual_end - overlap_chars, start + 1)
-
-        logger.debug(f"Split text into {len(chunks)} chunks")
+            chunk = text[start:start + chunk_chars]
+            if self.estimate_tokens(chunk) > chunk_size:
+                chunk = self._fit_rendered(chunk, chunk_size)
+                # Even one Unicode character can require several tokens.
+                chunk = chunk or text[start]
+            if start + len(chunk) < len(text):
+                boundary = max(chunk.rfind(mark) for mark in ".?!") + 1
+                if boundary > len(chunk) // 2:
+                    chunk = chunk[:boundary]
+            if stripped := chunk.strip():
+                chunks.append(stripped)
+            end = start + len(chunk)
+            if end >= len(text):
+                break
+            # Bound duplication even for early sentence breaks and huge overlap.
+            start = end - min(overlap_chars, len(chunk) // 2)
         return chunks
+
+    def _fit_rendered(self, text: str, budget: int, *, prefix: str = "", suffix: str = "", middle: bool = False) -> str:
+        """Find a fitting character count, measuring formatting and text together."""
+        low, high = 1, len(text)
+        best = ""
+        while low <= high:
+            size = (low + high) // 2
+            part = truncate_middle(text, size) if middle else text[:size]
+            candidate = prefix + part + suffix
+            if self.estimate_tokens(candidate) <= budget:
+                best = candidate
+                low = size + 1
+            else:
+                high = size - 1
+        return best
 
     def fits_in_context(self, text: str, max_tokens: int | None = None) -> bool:
         """
@@ -194,8 +195,8 @@ class ContextManager:
 
         Priority (highest first):
           1. Response tokens (reserved, not part of prompt)
-          2. User query (never truncated)
-          3. System prompt (never truncated)
+          2. User query
+          3. System prompt
           4. Context (gets whatever remains, capped by *max_context_tokens*)
 
         Args:
@@ -270,14 +271,20 @@ class ContextManager:
             context_budget = max(0, context_budget - overshoot - _PROMPT_FORMAT_OVERHEAD)
             full_prompt = self._assemble_prompt(system_prompt, user_query, context, context_budget)
             prompt_tokens = self.estimate_tokens(full_prompt)
-        if prompt_tokens > self.prompt_budget:
-            logger.warning(
-                "Prompt exceeds budget after allocation: %d > %d. Force-truncating.",
-                prompt_tokens, self.prompt_budget,
-            )
-            full_prompt = self.truncate(full_prompt, self.prompt_budget)
+        if prompt_tokens <= self.prompt_budget:
+            return full_prompt
+        if self.prompt_budget <= 0:
+            return ""
 
-        return full_prompt
+        # Drop residual context before shortening either part of the prompt.
+        question = self._assemble_prompt("", user_query, None, 0)
+        if self.fits_in_context(question, self.prompt_budget):
+            return self._fit_rendered(
+                system_prompt, self.prompt_budget, suffix=question
+            ) or question
+        return self._fit_rendered(
+            user_query, self.prompt_budget, middle=True
+        )
 
     def _assemble_prompt(
         self, system_prompt: str, user_query: str, context: str | None, context_budget: int
@@ -316,25 +323,23 @@ class ContextManager:
 
         sorted_sections = sorted(sections, key=lambda s: s.get("priority", _DEFAULT_SECTION_PRIORITY))
 
-        remaining = total_budget
-        allocated: list[str] = []
-
+        result = ""
         for section in sorted_sections:
-            if remaining <= _MIN_SECTION_BUDGET:
-                logger.debug("Dropping section '%s' - no budget left", section["label"])
-                break
-
             content = section["content"]
-            content_tokens = self.estimate_tokens(content)
-
-            if content_tokens + _SECTION_LABEL_OVERHEAD <= remaining:
-                # Fits entirely
-                allocated.append(f"--- {section['label']} ---\n{content}")
-                remaining -= content_tokens + _SECTION_LABEL_OVERHEAD
-            else:
-                # Truncate to fit
-                truncated = self.truncate(content, remaining - _SECTION_LABEL_OVERHEAD)
-                allocated.append(f"--- {section['label']} (truncated) ---\n{truncated}")
-                remaining = 0
-
-        return "\n\n".join(allocated)
+            if not content.strip():
+                continue
+            prefix = result + ("\n\n" if result else "")
+            heading = f"{prefix}--- {section['label']}"
+            candidate = f"{heading} ---\n{content}"
+            if self.estimate_tokens(candidate) <= total_budget:
+                result = candidate
+                continue
+            header = f"{heading} (truncated) ---\n"
+            if self.estimate_tokens(header) >= total_budget:
+                continue
+            clipped = self._fit_rendered(
+                content, total_budget, prefix=header
+            )
+            if clipped:
+                return clipped
+        return result

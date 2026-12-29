@@ -53,6 +53,14 @@ def load_all_scenarios(cases_dir: Path | None = None) -> dict[str, Scenario]:
     return out
 
 
+def scenario_index() -> tuple[dict[str, str], set[str]]:
+    """``(scenario id -> category, ids tagged "volatile")`` from one load of the cases."""
+    scenarios = load_all_scenarios()
+    categories = {sid: sc.category for sid, sc in scenarios.items()}
+    volatile = {sid for sid, sc in scenarios.items() if "volatile" in sc.tags}
+    return categories, volatile
+
+
 def load_suite(suite_id: str, suites_dir: Path | None = None) -> Suite:
     suites_dir = suites_dir or SUITES_DIR
     path = suites_dir / f"{suite_id}.json"

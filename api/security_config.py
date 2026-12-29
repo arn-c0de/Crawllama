@@ -93,18 +93,11 @@ def _dev_bypass_allowed(request: Request | None) -> bool:
 
 
 def hash_api_key_for_logging(key: str) -> str:
-    """
-    Hash API key for secure logging.
+    """Return a stable identifier for logging and principal lookup.
 
-    Uses HMAC-SHA256 truncated to 16 characters to prevent key exposure in logs
-    while maintaining uniqueness for debugging purposes.
-    HMAC provides cryptographic security against length extension attacks.
-
-    Args:
-        key: The API key to hash
-
-    Returns:
-        Hashed key (16 hex chars) or original if it's a special value
+    API keys produce a full 64-character hexadecimal HMAC. Display code
+    can abbreviate it with _short_id. IP addresses use their canonical
+    representation, and the special labels "dev" and "unknown" pass through.
     """
     # Don't hash special values. Return the matched literal rather than the
     # input so no code path can ever propagate the raw key to a caller.

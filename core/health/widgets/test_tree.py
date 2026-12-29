@@ -201,27 +201,6 @@ class TestTreeWidget(ttk.Frame):
         # Expand file item to show functions
         self.tree.item(tree_id, open=True)
 
-    def update_test_running(self, filepath: str):
-        """
-        Mark a test as currently running.
-
-        Args:
-            filepath: Path to test file
-        """
-        if filepath not in self.test_items:
-            return
-
-        item = self.test_items[filepath]
-        tree_id = item['tree_id']
-
-        icon = self.ICONS['running']
-        self.tree.item(
-            tree_id,
-            text=f"{icon} {item['test_file']['filename']}",
-            values=(f"{icon} RUNNING", '...', item['test_file'].get('category', '')),
-            tags=('running',)
-        )
-
     def get_selected_item(self) -> dict[str, Any] | None:
         """
         Get the currently selected item.
@@ -286,11 +265,6 @@ class TestTreeWidget(ttk.Frame):
     def _on_double_click(self, event):
         """Handle double-click event."""
         self._notify_selected(self.on_double_click)
-
-    def clear(self):
-        """Clear all items from tree."""
-        self.tree.delete(*self.tree.get_children())
-        self.test_items = {}
 
 
 if __name__ == "__main__":

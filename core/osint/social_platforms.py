@@ -14,7 +14,6 @@ SOCIAL_PLATFORMS = {
             'https://x.com/{username}',
             'https://nitter.net/{username}'
         ],
-        'indicators': ['twitter.com', 'x.com', '@'],
         'username_pattern': r'^[A-Za-z0-9_]{1,15}$',
         'extract_patterns': {
             'display_name': r'<title>([^(]+)\(@[^)]+\)',
@@ -30,7 +29,6 @@ SOCIAL_PLATFORMS = {
             'https://picuki.com/profile/{username}',
             'https://imginn.com/{username}'
         ],
-        'indicators': ['instagram.com', 'ig:', 'insta:'],
         'username_pattern': r'^[A-Za-z0-9_.]{1,30}$',
         'extract_patterns': {
             'display_name': r'"full_name":"([^"]*)"',
@@ -46,7 +44,6 @@ SOCIAL_PLATFORMS = {
             'https://www.linkedin.com/in/{username}',
             'https://de.linkedin.com/in/{username}'
         ],
-        'indicators': ['linkedin.com', 'li:'],
         'username_pattern': r'^[A-Za-z0-9\-]{3,100}$',
         'extract_patterns': {
             'display_name': r'<title>([^|]+) \|',
@@ -61,7 +58,6 @@ SOCIAL_PLATFORMS = {
             'https://www.facebook.com/{username}',
             'https://m.facebook.com/{username}'
         ],
-        'indicators': ['facebook.com', 'fb:'],
         'username_pattern': r'^[A-Za-z0-9.]{5,50}$',
         'extract_patterns': {
             'display_name': r'<title>([^|]+)</title>',
@@ -74,7 +70,6 @@ SOCIAL_PLATFORMS = {
             'https://github.com/{username}',
             'https://api.github.com/users/{username}'
         ],
-        'indicators': ['github.com', 'gh:'],
         'username_pattern': r'^[A-Za-z0-9\-]{1,39}$',
         'extract_patterns': {
             'display_name': r'"name":"([^"]*)"',
@@ -91,7 +86,6 @@ SOCIAL_PLATFORMS = {
             'https://www.reddit.com/user/{username}',
             'https://old.reddit.com/user/{username}'
         ],
-        'indicators': ['reddit.com', 'u/', '/u/'],
         'username_pattern': r'^[A-Za-z0-9_\-]{3,20}$',
         'extract_patterns': {
             'karma': r'"total_karma":(\d+)',
@@ -107,7 +101,6 @@ SOCIAL_PLATFORMS = {
             'https://www.youtube.com/c/{username}',
             'https://www.youtube.com/@{username}'
         ],
-        'indicators': ['youtube.com', 'yt:'],
         'username_pattern': r'^[A-Za-z0-9_\-]{1,100}$',
         'extract_patterns': {
             'display_name': r'"title":"([^"]*)"',
@@ -121,7 +114,6 @@ SOCIAL_PLATFORMS = {
             'https://tiktok.com/@{username}',
             'https://www.tiktok.com/@{username}'
         ],
-        'indicators': ['tiktok.com', 'tt:', '@'],
         'username_pattern': r'^[A-Za-z0-9_.]{1,24}$',
         'extract_patterns': {
             'display_name': r'"nickname":"([^"]*)"',
@@ -135,7 +127,6 @@ SOCIAL_PLATFORMS = {
             'https://twitch.tv/{username}',
             'https://www.twitch.tv/{username}'
         ],
-        'indicators': ['twitch.tv'],
         'username_pattern': r'^[A-Za-z0-9_]{4,25}$',
         'extract_patterns': {
             'display_name': r'"displayName":"([^"]*)"',
@@ -148,7 +139,6 @@ SOCIAL_PLATFORMS = {
             'https://t.me/{username}',
             'https://telegram.me/{username}'
         ],
-        'indicators': ['t.me', 'telegram.me'],
         'username_pattern': r'^[A-Za-z0-9_]{5,32}$',
         'extract_patterns': {
             'display_name': r'<div class="tgme_page_title"[^>]*>([^<]+)',
@@ -161,7 +151,6 @@ SOCIAL_PLATFORMS = {
             'https://discord.com/users/{username}',
             'https://discordapp.com/users/{username}'
         ],
-        'indicators': ['discord.com', 'discordapp.com'],
         'username_pattern': r'^[A-Za-z0-9_]{2,32}$',
         'extract_patterns': {}
     },
@@ -172,7 +161,6 @@ SOCIAL_PLATFORMS = {
             'https://www.pinterest.com/{username}',
             'https://de.pinterest.com/{username}'
         ],
-        'indicators': ['pinterest.com'],
         'username_pattern': r'^[A-Za-z0-9_]{3,30}$',
         'extract_patterns': {
             'display_name': r'"fullName":"([^"]*)"',

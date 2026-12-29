@@ -13,16 +13,9 @@ Test Categories:
 import time
 from unittest.mock import Mock
 
-import fakeredis
 import pytest
 
 from utils.redis_rate_limiter import RedisRateLimiter, get_rate_limit_for_endpoint
-
-
-@pytest.fixture
-def fake_redis():
-    """Create fake Redis server for testing."""
-    return fakeredis.FakeStrictRedis(decode_responses=True)
 
 
 @pytest.fixture

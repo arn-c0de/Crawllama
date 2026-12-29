@@ -51,6 +51,7 @@ def test_missing_multihop_is_fatal_on_startup_but_recoverable_on_restart(config)
 @pytest.mark.parametrize("routing_ready", [False, True])
 def test_restart_publishes_global_services_only_after_routing(monkeypatch, tmp_path, routing_ready):
     from argparse import Namespace
+
     from core.agent.agent import health_checker
 
     fetch = Mock()

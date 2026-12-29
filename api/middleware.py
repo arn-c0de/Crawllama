@@ -4,6 +4,7 @@ Holds the allowed-host / CORS-origin configuration, the custom middlewares
 (security headers, CSRF origin check, audit, request log) and
 ``install_middleware`` which registers them in the correct order.
 """
+import asyncio
 import logging
 import os
 import sys
@@ -282,7 +283,7 @@ async def audit_logging_middleware(request: Request, call_next):
     if request.url.path in PUBLIC_PATHS:
         return await call_next(request)
 
-    start_time = time.time()
+    start_time = time.monotonic()
 
     # Get user identifier
     api_key = request.headers.get("X-API-Key", "")
@@ -298,11 +299,11 @@ async def audit_logging_middleware(request: Request, call_next):
     try:
         response = await call_next(request)
         return response
-    except Exception as e:
+    except (Exception, asyncio.CancelledError) as e:
         error = type(e).__name__
         raise
     finally:
-        response_time = time.time() - start_time
+        response_time = time.monotonic() - start_time
         status_code = response.status_code if response else 500
         try:
             audit_logger.log_api_request(
@@ -337,11 +338,11 @@ async def distributed_rate_limit_response(request: Request, exc: DistributedRate
 
 async def log_requests(request: Request, call_next):
     """Log all requests with timing."""
-    start_time = time.time()
+    start_time = time.monotonic()
 
     try:
         response = await call_next(request)
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         logger.info(
             f"Response: {request.method} {_log_endpoint(request)} "
             f"Status: {response.status_code} Duration: {duration:.3f}s"

@@ -10,9 +10,27 @@ Ollama, deterministically.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from core import telemetry
+
+
+def isolated_paths(workdir: Path, *, session_file: bool = True) -> dict[str, str]:
+    """Agent ``paths`` config that keeps all state inside the scenario *workdir*."""
+    paths = {"session_file": str(workdir / "session.json")} if session_file else {}
+    paths["embeddings_dir"] = str(workdir / "embeddings")
+    return paths
+
+
+def offline_agent_config(workdir: Path, *, session_file: bool = True) -> dict[str, Any]:
+    """Agent config for the fake-LLM drivers: no RAG, no cache, state in *workdir*."""
+    return {
+        "llm": {"provider": "ollama", "model": "fake"},  # no network at construction
+        "rag": {"enabled": False},
+        "cache": {"enabled": False},
+        "paths": isolated_paths(workdir, session_file=session_file),
+    }
 
 
 def _estimate_tokens(text: str) -> int:

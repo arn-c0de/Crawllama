@@ -23,7 +23,9 @@ from bs4 import BeautifulSoup
 from core.osint._common import DEFAULT_BROWSER_HEADERS, DEFAULT_USER_AGENTS, run_async
 from core.osint.query_parser import FREEMAIL_DOMAINS
 from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
+from utils.patterns import HTML_PARSER
 from utils.safe_fetch import SafeFetcher
+from utils.sanitize import sanitize_for_logging
 
 # Optional LinkedIn API integration (graceful fallback to web scraping)
 try:
@@ -31,6 +33,19 @@ try:
     _LINKEDIN_API_MODULE = True
 except ImportError:
     _LINKEDIN_API_MODULE = False
+
+_SECOND_LEVEL_SUFFIX_LABELS = frozenset({"co", "com", "org", "net", "gov", "ac", "edu"})
+
+
+def _domain_name_label(domain: str) -> str:
+    """Registrable name label of a domain, without subdomains and suffix."""
+    parts = [p for p in domain.strip().lower().rstrip(".").split(".") if p]
+    if len(parts) < 2:
+        return parts[0] if parts else ""
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in _SECOND_LEVEL_SUFFIX_LABELS:
+        return parts[-3]
+    return parts[-2]
+
 
 logger = logging.getLogger("crawllama")
 
@@ -110,7 +125,7 @@ class SocialIntelligence:
                 'summary': Dict
             }
         """
-        logger.info(f"Starting social analysis for username: {username}")
+        logger.info(f"Starting social analysis for username: {sanitize_for_logging(username, 'user_id')}")
 
         if platforms is None:
             platforms = list(self.platforms.keys())
@@ -137,7 +152,7 @@ class SocialIntelligence:
             profile_data = await self._probe_platform(username, platform)
             if profile_data is None:
                 results['platforms_not_found'].append(platform)
-                logger.debug(f"Username {username} invalid for {platform}")
+                logger.debug(f"Username invalid for {platform}")
             elif profile_data['exists']:
                 results['platforms_found'].append(profile_data)
                 results['summary']['platforms_with_presence'] += 1
@@ -157,7 +172,7 @@ class SocialIntelligence:
         # Risk assessment
         results['summary']['risk_indicators'] = self._assess_risk_indicators(results)
 
-        logger.info(f"Social analysis completed for {username}: {found}/{total_checked} platforms")
+        logger.info(f"Social analysis completed: {found}/{total_checked} platforms")
         return results
 
     async def discover_profiles_by_email(self, email: str) -> dict:
@@ -170,7 +185,7 @@ class SocialIntelligence:
         Returns:
             Dictionary with discovered profiles
         """
-        logger.info(f"Starting profile discovery for email: {email}")
+        logger.info(f"Starting profile discovery for email: {sanitize_for_logging(email, 'email')}")
 
         local_part, _, domain = email.strip().rpartition('@') if '@' in email else (email, '', '')
         domain = domain.lower()
@@ -210,7 +225,7 @@ class SocialIntelligence:
         Returns:
             Dictionary with activity analysis
         """
-        logger.info(f"Starting activity monitoring for: {username}")
+        logger.info(f"Starting activity monitoring for: {sanitize_for_logging(username, 'user_id')}")
 
         results = {
             'username': username,
@@ -259,12 +274,10 @@ class SocialIntelligence:
             if await self._probe_profile_url(check_url, i, method_name, platform, result):
                 break
 
-        # If no method worked, try alternative detection methods (the only one
-        # is the LinkedIn API: not again if it was just asked above)
+        # No further detection method exists: the LinkedIn API, the only
+        # alternative, was already asked above when it is available.
         if not result['exists'] and 'linkedin_api' not in result['methods_tried']:
-            alternative_result = await self._try_alternative_detection(username, platform)
-            if alternative_result['exists']:
-                result.update(alternative_result)
+            logger.debug(f"Alternative detection attempted on {platform}")
 
         return result
 
@@ -299,7 +312,7 @@ class SocialIntelligence:
             }
             return True
         except Exception as e:
-            logger.debug(f"LinkedIn API lookup failed for {username}, falling back to web scraping: {e}")
+            logger.debug(f"LinkedIn API lookup failed, falling back to web scraping: {type(e).__name__}")
             return False
 
     async def _probe_profile_url(
@@ -377,7 +390,10 @@ class SocialIntelligence:
 
     async def _analyze_domain_social_presence(self, domain: str) -> dict:
         """Analyze corporate social media presence based on domain."""
-        domain_name = domain.replace('.com', '').replace('.org', '').replace('.net', '').replace('.de', '').replace('.co.uk', '')
+        # The name label of the host ("examplecorp" for www.examplecorp.co.uk).
+        # Chained str.replace removed ".de"/".com" anywhere in the name
+        # ("example.dev" -> "examplev") and so probed a stranger's handle.
+        domain_name = _domain_name_label(domain)
 
         results = {
             'domain': domain,
@@ -441,7 +457,7 @@ class SocialIntelligence:
 
         try:
             # Use BeautifulSoup for better HTML parsing
-            soup = BeautifulSoup(content, 'html.parser')
+            soup = BeautifulSoup(content, HTML_PARSER)
 
             self._apply_extract_patterns(profile_data, content, extract_patterns)
 
@@ -558,33 +574,6 @@ class SocialIntelligence:
 
         self._robots_cache[robots_url] = (time.time(), parser)
         return parser
-
-    async def _try_alternative_detection(self, username: str, platform: str) -> dict:
-        """Try alternative detection methods for username existence."""
-        result = {
-            'platform': platform,
-            'username': username,
-            'exists': False,
-            'profile_data': {},
-            'method': 'alternative_search'
-        }
-
-        try:
-            # LinkedIn API as alternative detection for LinkedIn platform
-            if platform == 'linkedin' and self.linkedin_api_ready:
-                profile = linkedin_api_intel.get_profile(username)
-                if profile:
-                    result['exists'] = True
-                    result['method'] = 'linkedin_api_alternative'
-                    result['profile_data'] = _linkedin_profile_data(profile)
-                    return result
-
-            logger.debug(f"Alternative detection attempted for {username} on {platform}")
-
-        except Exception as e:
-            logger.error(f"Alternative detection error: {e}")
-
-        return result
 
     def _clean_title(self, title: str) -> str:
         """Clean and extract username from page title."""

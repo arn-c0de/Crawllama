@@ -136,7 +136,6 @@ class OSINTQueryParser:
 
     # Pattern to detect multiple emails/phones in text
     EMAIL_PATTERN = EMAIL_RE
-    PHONE_PATTERN = re.compile(r'(?:\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}')
 
     def __init__(self):
         """Initialize query parser."""
@@ -264,6 +263,12 @@ class OSINTQueryParser:
         if emails:
             parsed.email = emails[0]  # Keep first for backward compatibility
             parsed.emails = emails
+            # Cut only up to the last address: free text and exclusions after
+            # it ("email:a@b.com researcher -spam") still belong to the query.
+            last = list(self.EMAIL_PATTERN.finditer(email_string))[-1]
+            end = email_match.start(1) + last.end()
+            tail = remaining[end:].lstrip(" ,;")
+            return f"{remaining[:email_match.start()]} {tail}"
         else:
             # Single email without proper format
             parsed.email = email_string.strip()
@@ -363,41 +368,3 @@ class OSINTQueryParser:
             parts.append('-"was bedeutet" -"bedeutung" -"定义" -"什么意思"')
 
         return ' '.join(parts)
-
-    def is_osint_query(self, query: str) -> bool:
-        """
-        Check if query contains OSINT operators.
-
-        Args:
-            query: Search query
-
-        Returns:
-            True if query contains any OSINT operator
-        """
-        return any(pattern.search(query) for pattern in self._COMPILED_OPERATORS.values())
-
-    def extract_targets(self, query: str) -> dict:
-        """
-        Extract specific targets (email, phone, domain) from query.
-
-        Args:
-            query: Search query
-
-        Returns:
-            Dictionary with extracted targets
-
-        Example:
-            >>> parser = OSINTQueryParser()
-            >>> targets = parser.extract_targets('email:test@example.com phone:"+49123" domain:example.com')
-            >>> targets['email']
-            'test@example.com'
-            >>> targets['domain']
-            'example.com'
-        """
-        parsed = self.parse(query)
-
-        return {
-            name: value
-            for name in ('email', 'phone', 'domain')
-            if (value := getattr(parsed, name))
-        }

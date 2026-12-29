@@ -1,6 +1,6 @@
 # Export Report Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-29 | **Last Reviewed:** 2026-12-04
 
 Save any generated OSINT or research report to an encrypted local file for archiving or downstream use.
 
@@ -10,7 +10,9 @@ Save any generated OSINT or research report to an encrypted local file for archi
 
 ## Overview
 
-After CrawlLama generates a report in the terminal, the output exists only in the current session.
+An in-process CLI restart keeps the full latest answer when the saved session
+file, revision and conversation still match. Export before exiting CrawlLama
+or loading a different session. The session file stores only the history excerpt.
 The `/export-report` command writes the **latest generated report** to an encrypted file under `data/exports/`. The plaintext content is formatted as either **Markdown** or **plain text**, then protected with the local Fernet key in `.encryption_key` before it reaches disk.
 
 ---
@@ -60,7 +62,9 @@ Files are always written to:
 data/exports/report-YYYYMMDD-HHMMSS.{md,txt}.enc
 ```
 
-The directory is created automatically if it does not exist.
+CrawlLama creates the directory when needed. If a filename is already in use, the next export gets a numeric suffix such as `report-20260305-143021-1.md.enc`.
+
+The separate `/export` command saves a **plaintext memory snapshot** as matching JSON and text files. Both files share the same suffix and reflect the same saved state. Treat both as private data.
 
 ---
 
@@ -75,7 +79,7 @@ report = decrypt_report("data/exports/report-20260305-143021.md.enc")
 print(report)
 ```
 
-Keep `.encryption_key` private and backed up. An export cannot be recovered if that key is lost.
+Keep `.encryption_key` private and backed up. If the key is missing, decryption raises `FileNotFoundError`. Restore the original key from your backup to read the report.
 
 ## Plaintext Format
 

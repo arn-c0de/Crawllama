@@ -9,7 +9,7 @@ This module provides real-time monitoring of system resources:
 - Memory Store usage and statistics
 """
 
-import os
+import logging
 import subprocess  # nosec B404 - subprocess needed for nvidia-smi GPU monitoring
 import threading
 import time
@@ -18,14 +18,18 @@ from datetime import datetime
 
 import psutil
 
-_BYTES_PER_MB = 1024 ** 2
-_BYTES_PER_GB = 1024 ** 3
+from core.memory.constants import CATEGORIES
+from core.memory.operations import memory_summary
+from core.memory.store import DEFAULT_MEMORY_FILE
+from core.memory.validation import validate_memory_data
+from utils.private_files import FileRevision, file_revision, read_private_json
+from utils.units import BYTES_PER_GB, BYTES_PER_MB
+
 _MB_PER_GB = 1024
 
 NVIDIA_SMI_TIMEOUT_SECONDS = 5
 
-# Memory store categories reported per metrics snapshot.
-_MEMORY_STORE_CATEGORIES = ('emails', 'phones', 'ips', 'usernames', 'domains', 'notes')
+logger = logging.getLogger(__name__)
 
 
 def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
@@ -34,7 +38,7 @@ def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
         return 0.0
     # A counter reset (interface restart, wrap) must not show a negative rate
     delta = getattr(current, attr) - getattr(previous, attr)
-    return max(0.0, delta) / time_delta / _BYTES_PER_MB
+    return max(0.0, delta) / time_delta / BYTES_PER_MB
 
 
 @dataclass
@@ -78,44 +82,54 @@ class SystemMetrics:
 class SystemMonitor:
     """Monitor system resources in real-time."""
 
-    def __init__(self, update_interval: float = 1.0):
+    def __init__(self, update_interval: float = 1.0, *, memory_file: str = DEFAULT_MEMORY_FILE):
         """Initialize system monitor.
 
         Args:
             update_interval: Seconds between metric updates
+            memory_file: Local memory file to observe without opening a writable store
         """
         self.update_interval = update_interval
         self.is_running = False
         self.latest_metrics: SystemMetrics | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._collect_lock = threading.Lock()
+        self._stop_event = threading.Event()
 
         # For network/disk delta calculations
         self._last_disk_io: psutil._common.sdiskio | None = None
         self._last_net_io: psutil._common.snetio | None = None
         self._last_time: float | None = None
 
-        # Memory-store file mtime at the last reload (avoid re-parsing the
-        # JSON on every tick when nothing changed)
-        self._memory_store_mtime: float = -1.0
+        self._memory_file = memory_file
+        self._memory_revision: FileRevision | None = None
+        self._memory_metrics = self._empty_memory_metrics()
 
         # GPU monitoring availability check
         self._gpu_available = self._check_gpu_availability()
 
-    def start(self):
-        """Start monitoring in background thread."""
-        if self.is_running:
-            return
+    def start(self) -> None:
+        """Start one worker with its own stop signal for this run."""
+        with self._lock:
+            if self.is_running:
+                return
+            self._stop_event = threading.Event()
+            thread = threading.Thread(
+                target=self._monitor_loop, args=(self._stop_event,), name="system-monitor", daemon=True,
+            )
+            thread.start()
+            self._thread = thread
+            self.is_running = True
 
-        self.is_running = True
-        self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        """Stop monitoring."""
-        self.is_running = False
-        if self._thread:
-            self._thread.join(timeout=2.0)
+    def stop(self) -> None:
+        """Wake a sleeping worker immediately, allowing a bounded wait for active probes."""
+        with self._lock:
+            self.is_running = False
+            self._stop_event.set()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
     def get_latest_metrics(self) -> SystemMetrics | None:
         """Get the most recent metrics snapshot.
@@ -126,21 +140,25 @@ class SystemMonitor:
         with self._lock:
             return self.latest_metrics
 
-    def _monitor_loop(self):
-        """Main monitoring loop (runs in background thread)."""
-        while self.is_running:
+    def _monitor_loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             try:
-                metrics = self._collect_metrics()
+                # A slow probe can outlive stop() during a restart. Serialize
+                # access to the I/O counters and discard a stopped worker's sample.
+                with self._collect_lock:
+                    if stop.is_set():
+                        return
+                    metrics = self._collect_metrics()
                 with self._lock:
-                    self.latest_metrics = metrics
-            except Exception as e:
-                print(f"[SystemMonitor] Error collecting metrics: {e}")
-
-            time.sleep(self.update_interval)
+                    if not stop.is_set():
+                        self.latest_metrics = metrics
+            except Exception as exc:
+                logger.warning("System metrics unavailable (%s)", type(exc).__name__)
+            stop.wait(self.update_interval)
 
     def _collect_metrics(self) -> SystemMetrics:
         """Collect current system metrics."""
-        current_time = time.time()
+        current_time = time.monotonic()
 
         # CPU
         cpu_percent = psutil.cpu_percent(interval=0.1)
@@ -149,18 +167,18 @@ class SystemMonitor:
         # Memory
         mem = psutil.virtual_memory()
         memory_percent = mem.percent
-        memory_used_gb = mem.used / _BYTES_PER_GB
-        memory_total_gb = mem.total / _BYTES_PER_GB
+        memory_used_gb = mem.used / BYTES_PER_GB
+        memory_total_gb = mem.total / BYTES_PER_GB
 
         # Disk
         disk = psutil.disk_usage('/')
         disk_percent = disk.percent
-        disk_used_gb = disk.used / _BYTES_PER_GB
-        disk_total_gb = disk.total / _BYTES_PER_GB
+        disk_used_gb = disk.used / BYTES_PER_GB
+        disk_total_gb = disk.total / BYTES_PER_GB
 
         # Disk/network I/O rates. psutil returns None on hosts/containers
         # without these counters; that must not break the whole collection.
-        time_delta = current_time - self._last_time if self._last_time else 0.0
+        time_delta = current_time - self._last_time if self._last_time is not None else 0.0
         disk_io = psutil.disk_io_counters()
         net_io = psutil.net_io_counters()
         disk_read_mb = _io_rate_mb(disk_io, self._last_disk_io, 'read_bytes', time_delta)
@@ -206,7 +224,7 @@ class SystemMonitor:
             memory_store_usernames=memory_store_metrics['usernames'],
             memory_store_domains=memory_store_metrics['domains'],
             memory_store_notes=memory_store_metrics['notes'],
-            disk_free_gb=disk.free / _BYTES_PER_GB,
+            disk_free_gb=disk.free / BYTES_PER_GB,
         )
 
     def _check_gpu_availability(self) -> bool:
@@ -288,41 +306,29 @@ class SystemMonitor:
         except Exception:
             return default_metrics
 
+    @staticmethod
+    def _empty_memory_metrics() -> dict:
+        return {"entries": 0, "size_kb": 0.0, **dict.fromkeys(CATEGORIES, 0)}
+
     def _get_memory_store_metrics(self) -> dict:
-        """Collect Memory Store metrics.
-
-        Returns:
-            Dictionary with memory store metrics
-        """
+        """Read a consistent file snapshot without creating or repairing the store."""
         try:
-            from core.memory_store import get_memory_store
-
-            memory = get_memory_store()
-
-            # IMPORTANT: Reload from disk because Agent and Dashboard are
-            # SEPARATE PROCESSES and don't share the same RAM instance — but
-            # only when the file actually changed, not on every 1s tick.
-            memory_file = memory.memory_file
-            size_kb = 0.0
-            mtime = -1.0
-            if os.path.exists(memory_file):
-                stat = os.stat(memory_file)
-                size_kb = stat.st_size / 1024
-                mtime = stat.st_mtime
-            if mtime != self._memory_store_mtime:
-                memory._load()
-                self._memory_store_mtime = mtime
-
-            summary = memory.get_summary()
-
-            return {
-                'entries': summary['total_entries'],
-                'size_kb': size_kb,
-                **{category: summary[category] for category in _MEMORY_STORE_CATEGORIES},
-            }
-        except Exception:
-            # If memory store not available, return zeros
-            return {'entries': 0, 'size_kb': 0.0, **dict.fromkeys(_MEMORY_STORE_CATEGORIES, 0)}
+            revision = file_revision(self._memory_file)
+            if revision is None:
+                self._memory_revision = None
+                return self._empty_memory_metrics()
+            if revision != self._memory_revision:
+                data, revision = read_private_json(self._memory_file)
+                summary = memory_summary(validate_memory_data(data))
+                self._memory_metrics = {
+                    "entries": summary["total_entries"],
+                    "size_kb": revision.size / 1024,
+                    **{category: summary[category] for category in CATEGORIES},
+                }
+                self._memory_revision = revision
+            return self._memory_metrics.copy()
+        except (OSError, ValueError, RecursionError):
+            return self._empty_memory_metrics()
 
     @staticmethod
     def get_cpu_count() -> tuple[int, int]:
@@ -354,6 +360,6 @@ class SystemMonitor:
             'processor': platform.processor(),
             'physical_cores': str(phys_cores),
             'logical_cores': str(log_cores),
-            'total_memory': f"{mem.total / _BYTES_PER_GB:.2f} GB",
+            'total_memory': f"{mem.total / BYTES_PER_GB:.2f} GB",
             'python_version': platform.python_version()
         }

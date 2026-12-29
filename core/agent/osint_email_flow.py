@@ -4,8 +4,8 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
+from core.agent.osint_entity_flow import remember_best_effort
 from core.memory.breach import breach_date, breach_name
-from core.memory_store import get_memory_store
 from core.osint._common import run_async
 from core.osint.formatting import format_email_intelligence
 from core.robustness import safe_execute
@@ -67,7 +67,8 @@ class EmailOSINTMixin:
         return format_email_intelligence(email_result, fallback_email=email)
 
     def _search_email_online(self, email: str) -> list:
-        from core.osint.email_intel import EmailIntelligence, EmailVulnerabilityIntel
+        from core.osint.email_intel import EmailIntelligence
+        from core.osint.email_vuln import EmailVulnerabilityIntel
         from core.osint.social_intel import SocialIntelligence
 
         response_parts = ["\n═══ Platform & Breach Analysis ═══\n"]
@@ -91,7 +92,8 @@ class EmailOSINTMixin:
 
         except Exception as e:
             logger.error(f"Error in email platform analysis: {e}", exc_info=True)
-            response_parts.append(f"**Error:** Could not complete analysis: {e}")
+            # request errors from breach sources carry URLs with the address
+            response_parts.append("**Error:** Could not complete analysis. See the log for details.")
 
         return response_parts
 
@@ -199,10 +201,9 @@ class EmailOSINTMixin:
                 response_parts.append("This may indicate good privacy practices or a private email.")
 
     def _persist_email_breach_data(self, email: str, breach_info: dict, vuln_info: dict) -> None:
-        try:
-            memory_store = get_memory_store()
+        def store(memory_store) -> str:
             memory_store.remember_email(email, metadata={'source': 'osint_scan'})
             memory_store.update_email_breach_info(email, breach_info, vuln_info)
-            logger.info(f"Saved breach data to memory for: {pii_log_id(email, 'email')}")
-        except Exception as mem_error:
-            logger.error(f"Could not save breach data to memory: {mem_error}")
+            return f"Saved breach data to memory for: {pii_log_id(email, 'email')}"
+
+        remember_best_effort("breach data", store)

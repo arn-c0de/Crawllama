@@ -4,8 +4,10 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
+from core.agent.constants import DEFAULT_SEARCH_REGION
 from core.osint.formatting import format_phone_intelligence
 from core.robustness import safe_execute
+from utils.patterns import unique_by_url
 from utils.secure_hash import pii_log_id
 
 logger = logging.getLogger("crawllama")
@@ -84,7 +86,7 @@ class PhoneOSINTMixin:
                 web_search,
                 search_query,
                 max_results=3,
-                region=search_config.get("region", "de-de"),
+                region=search_config.get("region", DEFAULT_SEARCH_REGION),
                 safesearch=safesearch,
                 default=[],
                 log_error=False
@@ -113,11 +115,4 @@ class PhoneOSINTMixin:
         return response_parts
 
     def _deduplicate_results(self, results: list) -> list:
-        seen_urls = set()
-        unique_results = []
-        for result in results:
-            url = result.get('url', '')
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                unique_results.append(result)
-        return unique_results
+        return list(unique_by_url(results))

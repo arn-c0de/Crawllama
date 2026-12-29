@@ -395,14 +395,19 @@ Lifecycle features:
 - **Metadata from class attributes** — `version`, `description` (defaults to the
   first docstring line), `author`, `dependencies` can be set as class attributes
   instead of overriding `get_metadata()`.
-- **Dependencies** — names in `dependencies` are loaded first (they must be
-  allowlisted too); cycles are refused; unloading a plugin unloads its dependents.
+- **Dependencies** are resolved before `initialize()`. Declare them in the class or
+  in `get_metadata()` before initialization. All dependencies must be allowlisted.
+  The manager rejects cycles and remembers the resolved dependencies until unload.
+  Unloading a plugin stops its dependents first in reverse load order.
 - **Isolation** — a plugin whose `initialize()` fails is never registered and its
   `cleanup_plugin()` runs; a plugin whose `get_tools()`/`get_commands()` raises is
   skipped without affecting the others.
 - **Command clashes** — if two plugins register the same command, the first loaded
   wins and a warning is logged.
-- **Thread safety** — load/unload/reload run under one lock.
+- **Thread safety** — synchronous commands and tools run under the manager lock.
+  A concurrent unload or reload waits for an active call to finish. A callable
+  obtained from the manager returns `None` if its owner is disabled, unloaded
+  or replaced. Obtain fresh callables after a reload.
 - `shutdown_all()` unloads everything in reverse load order.
 
 How plugins are used at runtime:

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from app import hash_api_key_for_logging
 
 
-def test_api_key_hashing():
+def check_api_key_hashing():
     """Test that API keys are properly hashed for logging."""
     
     print("🧪 Testing API Key Hashing for Secure Logging...\n")
@@ -48,7 +48,7 @@ def test_api_key_hashing():
             "name": "IP Address (IPv6)",
             "input": "2001:0db8::1",
             "should_be_hashed": False,
-            "expected": "2001:0db8::1"
+            "expected": "2001:db8::1"
         },
     ]
     
@@ -63,9 +63,9 @@ def test_api_key_hashing():
         print(f"  Output: {result}")
         
         if test["should_be_hashed"]:
-            # Check that output is hashed (16 hex chars)
-            if len(result) == 16 and all(c in "0123456789abcdef" for c in result):
-                print("  ✅ Properly hashed (16 hex chars)")
+            # Check that output is hashed (64 hex chars)
+            if len(result) == 64 and all(c in "0123456789abcdef" for c in result):
+                print("  ✅ Properly hashed (64 hex chars)")
                 passed += 1
             else:
                 print("  ❌ Not properly hashed")
@@ -92,7 +92,7 @@ def test_api_key_hashing():
     return passed, failed
 
 
-def test_hash_consistency():
+def check_hash_consistency():
     """Test that same input produces same hash."""
     print("🧪 Testing Hash Consistency...\n")
     
@@ -112,7 +112,7 @@ def test_hash_consistency():
         return False
 
 
-def test_hash_uniqueness():
+def check_hash_uniqueness():
     """Test that different inputs produce different hashes."""
     print("\n🧪 Testing Hash Uniqueness...\n")
     
@@ -137,7 +137,7 @@ def test_hash_uniqueness():
         return False
 
 
-def test_no_reverse_engineering():
+def check_no_reverse_engineering():
     """Test that hash cannot be easily reverse engineered."""
     print("\n🧪 Testing Reverse Engineering Resistance...\n")
     
@@ -163,6 +163,23 @@ def test_no_reverse_engineering():
     return all_pass
 
 
+def test_api_key_hashing():
+    passed, failed = check_api_key_hashing()
+    assert failed == 0 and passed > 0
+
+
+def test_hash_consistency():
+    assert check_hash_consistency()
+
+
+def test_hash_uniqueness():
+    assert check_hash_uniqueness()
+
+
+def test_no_reverse_engineering():
+    assert check_no_reverse_engineering()
+
+
 if __name__ == "__main__":
     print("="*60)
     print("API KEY HASHING TEST SUITE")
@@ -170,10 +187,10 @@ if __name__ == "__main__":
     
     try:
         # Run tests
-        passed, failed = test_api_key_hashing()
-        consistency_ok = test_hash_consistency()
-        uniqueness_ok = test_hash_uniqueness()
-        no_reverse_ok = test_no_reverse_engineering()
+        passed, failed = check_api_key_hashing()
+        consistency_ok = check_hash_consistency()
+        uniqueness_ok = check_hash_uniqueness()
+        no_reverse_ok = check_no_reverse_engineering()
         
         # Summary
         print("\n" + "="*60)

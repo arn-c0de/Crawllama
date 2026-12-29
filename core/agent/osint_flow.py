@@ -11,9 +11,12 @@ from core.agent.osint_phone_flow import PhoneOSINTMixin
 from core.agent.osint_search_flow import SearchOSINTMixin
 from core.memory_store import get_memory_store
 from core.robustness import safe_execute
+from utils.patterns import unique_by_url
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
+
+_COMPLIANCE_INIT_FAILED = "⚠️ OSINT compliance could not be initialized."
 
 
 @dataclass(frozen=True)
@@ -110,14 +113,9 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             logger.error(f"Failed to import company OSINT modules: {e}")
             return "⚠️ Company intelligence modules are not available."
 
-        success, compliance = safe_execute(
-            OSINTCompliance,
-            config=self.agent.config,
-            default=None,
-            log_error=True
-        )
-        if not success or not compliance:
-            return "⚠️ OSINT compliance could not be initialized."
+        compliance = self._init_compliance(OSINTCompliance)
+        if not compliance:
+            return _COMPLIANCE_INIT_FAILED
 
         compliance_result = self._check_osint_compliance(compliance, query)
         if compliance_result:
@@ -157,6 +155,10 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         stats_parts = self._append_usage_stats(compliance)
         return report + "\n" + "\n".join(stats_parts)
 
+    def _init_compliance(self, compliance_cls):
+        """The compliance checker for the agent's config, or None if it cannot be built."""
+        return safe_execute(compliance_cls, config=self.agent.config, default=None, log_error=True)[1]
+
     def _initialize_osint_components(self) -> "OSINTComponents | str":
         """Build the OSINT collaborators, or return the error message to show."""
         try:
@@ -187,10 +189,9 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         ip_intel = optional(IPIntelligence)
         social_intel = optional(SocialIntelligence)
         enhancer = optional(QueryEnhancer, self.agent.llm, log_error=False)
-        compliance = optional(OSINTCompliance, config=self.agent.config)
-
+        compliance = self._init_compliance(OSINTCompliance)
         if not compliance:
-            return "⚠️ OSINT compliance could not be initialized."
+            return _COMPLIANCE_INIT_FAILED
 
         return OSINTComponents(
             parser=parser,
@@ -256,19 +257,21 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         try:
             # Flatten all sources into last_search_results so the agent session
             # (and its session.json) carries them in the standard format.
-            all_sources = []
-            seen_urls: set = set()
-            for cat in ("profile", "leadership", "structure", "risk"):
-                for src in analysis.get("sources_by_category", {}).get(cat, []):
-                    url = src.get("url", "")
-                    if url and url not in seen_urls:
-                        seen_urls.add(url)
-                        all_sources.append({
-                            "title": src.get("title", ""),
-                            "url": url,
-                            "snippet": src.get("snippet", "")[:200],
-                            "category": cat,
-                        })
+            sources_by_category = analysis.get("sources_by_category", {})
+            tagged = (
+                {**src, "category": cat}
+                for cat in ("profile", "leadership", "structure", "risk")
+                for src in sources_by_category.get(cat, [])
+            )
+            all_sources = [
+                {
+                    "title": src.get("title", ""),
+                    "url": src["url"],
+                    "snippet": src.get("snippet", "")[:200],
+                    "category": src["category"],
+                }
+                for src in unique_by_url(tagged)
+            ]
 
             self.agent.session.set_search_results(
                 all_sources, f'company:{analysis.get("company_name", "")}'

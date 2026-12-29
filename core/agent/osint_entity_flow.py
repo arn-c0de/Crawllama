@@ -3,6 +3,8 @@
 Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from core.memory_store import get_memory_store
 from core.osint._common import run_async
@@ -31,9 +33,20 @@ def _format_or_fallback(formatter, result: dict, fallback) -> list:
     return [formatted] if success and formatted else fallback(result)
 
 
+def remember_best_effort(what: str, store: Callable[[Any], str]) -> None:
+    """Run ``store(memory_store)``; a failure is logged and never propagates.
+
+    ``store`` does the writes and returns the log line for the success case.
+    """
+    try:
+        logger.info(store(get_memory_store()))
+    except Exception as mem_error:
+        logger.error(f"Could not save {what} to memory: {mem_error}")
+
+
 class EntityOSINTMixin:
     def _process_domain_intelligence(self, domain: str, domain_intel) -> list:
-        logger.info(f"Processing domain intelligence: {domain}")
+        logger.info(f"Processing domain intelligence: {sanitize_for_logging(domain, 'domain')}")
 
         success, domain_result = safe_execute(
             domain_intel.analyze_domain,
@@ -64,8 +77,7 @@ class EntityOSINTMixin:
     @staticmethod
     def _remember_domain(domain_result: dict, domain: str) -> None:
         """Save an analyzed domain to the memory store (best effort)."""
-        try:
-            memory_store = get_memory_store()
+        def store(memory_store) -> str:
             clean_domain = domain_result.get('domain', domain)
             if '://' in clean_domain:
                 clean_domain = clean_domain.split('://')[1]
@@ -79,9 +91,9 @@ class EntityOSINTMixin:
             }
 
             memory_store.remember_domain(clean_domain, metadata=metadata)
-            logger.info("Saved domain to memory")
-        except Exception as mem_error:
-            logger.error(f"Could not save domain to memory: {mem_error}")
+            return "Saved domain to memory"
+
+        remember_best_effort("domain", store)
 
     @staticmethod
     def _domain_fallback_lines(domain_result: dict, domain: str) -> list:
@@ -111,7 +123,7 @@ class EntityOSINTMixin:
         return lines
 
     def _process_ip_intelligence(self, ip: str, ip_intel) -> list:
-        logger.info(f"Processing IP intelligence: {ip}")
+        logger.info(f"Processing IP intelligence: {sanitize_for_logging(ip)}")
 
         try:
             ip_result = run_async(ip_intel.lookup_ip(ip))
@@ -131,16 +143,14 @@ class EntityOSINTMixin:
             self._remember_ip(ip_result, ip)
 
         self.agent.session.last_search_query = f'ip:{ip}'
-        logger.info(f"Processed IP intelligence for {ip}")
+        logger.info(f"Processed IP intelligence for {sanitize_for_logging(ip)}")
 
         return response_parts
 
     @staticmethod
     def _remember_ip(ip_result: dict, ip: str) -> None:
         """Save an analyzed IP address to the memory store (best effort)."""
-        try:
-            memory_store = get_memory_store()
-
+        def store(memory_store) -> str:
             metadata = {
                 'source': 'osint_scan',
                 'type': ip_result.get('type', 'Unknown'),
@@ -149,12 +159,12 @@ class EntityOSINTMixin:
             }
 
             memory_store.remember_ip(ip_result.get('ip', ip), metadata=metadata)
-            logger.info(f"Saved IP to memory: {ip}")
-        except Exception as mem_error:
-            logger.error(f"Could not save IP to memory: {mem_error}")
+            return f"Saved IP to memory: {ip}"
+
+        remember_best_effort("IP", store)
 
     def _process_username_intelligence(self, username: str, social_intel) -> list:
-        logger.info(f"Processing username intelligence: {username}")
+        logger.info(f"Processing username intelligence: {sanitize_for_logging(username, 'user_id')}")
         response_parts = []
 
         try:
@@ -195,16 +205,14 @@ class EntityOSINTMixin:
             self._remember_username(username, platforms_found, presence)
 
         self.agent.session.last_search_query = f'username:{username}'
-        logger.info(f"Processed username intelligence for {username}")
+        logger.info(f"Processed username intelligence for {sanitize_for_logging(username, 'user_id')}")
 
         return response_parts
 
     @staticmethod
     def _remember_username(username: str, platforms_found: list, presence: float) -> None:
         """Save a username found on at least one platform to the memory store (best effort)."""
-        try:
-            memory_store = get_memory_store()
-
+        def store(memory_store) -> str:
             metadata = {
                 'source': 'osint_scan',
                 'platforms_found': len(platforms_found),
@@ -213,6 +221,6 @@ class EntityOSINTMixin:
             }
 
             memory_store.remember_username(username, metadata=metadata)
-            logger.info(f"Saved username to memory: {username}")
-        except Exception as mem_error:
-            logger.error(f"Could not save username to memory: {mem_error}")
+            return f"Saved username to memory: {username}"
+
+        remember_best_effort("username", store)

@@ -15,5 +15,8 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 source "$SCRIPT_DIR/scripts/uv-env.sh"
 crawllama_setup_uv_env "$SCRIPT_DIR"
 
+# Run from the project directory, wherever the script was called from.
+cd "$SCRIPT_DIR" || exit 1
+
 # `uv run` ensures the venv exists and matches uv.lock before launching.
 exec uv run python main.py "$@"

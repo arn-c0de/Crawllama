@@ -1,15 +1,21 @@
 """Cache rules for agent answers shared across sessions and query modes."""
 import json
+import logging
 import re
 from typing import TypeGuard
 
 from core.agent.answers import is_usable_answer
 from core.agent.constants import has_osint_operators, mentions_local_documents
 from core.agent.intents import is_memory_query, is_store_command
+from core.agent.result_selection import SOURCE_FIELDS, result_url, valid_source_fields
 from core.agent.search_query import CURRENT_TERMS
 from core.agent.session import SessionManager
 from core.agent.session_restore import MAX_RESTORED_RESULTS
+from core.cache import CacheManager
+from core.robustness import safe_execute
 from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+
+logger = logging.getLogger("crawllama")
 
 # Wording that asks for the state of the world right now; such answers go stale
 # long before the response cache expires.
@@ -41,12 +47,9 @@ def _copy_sources(rows: object) -> list[dict[str, str]] | None:
         return None
     sources = []
     for row in rows:
-        if not isinstance(row, dict):
+        if not valid_source_fields(row) or result_url(row) is None:
             return None
-        source = {key: row.get(key, "") for key in ("url", "title", "snippet")}
-        if not all(isinstance(value, str) for value in source.values()) or not source["url"].strip():
-            return None
-        sources.append(source)
+        sources.append({key: row.get(key, "") for key in SOURCE_FIELDS})
     return sources
 
 
@@ -83,3 +86,18 @@ def restore_answer(entry: object, session: SessionManager) -> str | None:
         return None
     session.set_search_results(sources, query)
     return answer
+
+
+def read_answer(cache: CacheManager, key: str, session: SessionManager) -> str | None:
+    """Treat unavailable or malformed cache entries as misses."""
+    success, entry = safe_execute(cache.get, key, default=None, log_error=False)
+    return restore_answer(entry, session) if success else None
+
+
+def write_answer(cache: CacheManager, key: str, answer: str, session: SessionManager, *, searched: bool) -> None:
+    """Cache eligible answers without interrupting session persistence on failure."""
+    entry = cache_entry(answer, session, searched=searched)
+    if entry is not None:
+        success, _ = safe_execute(cache.set, key, entry, log_error=False)
+        if not success:
+            logger.warning("Failed to cache response")

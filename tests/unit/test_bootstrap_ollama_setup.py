@@ -85,6 +85,9 @@ class _Resp:
         self._payload, self.status_code = payload, status
         self.content = b"x"
 
+    def close(self):
+        pass
+
     def json(self):
         return self._payload
 
@@ -100,7 +103,7 @@ def _fake_requests(monkeypatch, running, post_status=200):
 
     def post(url, json, timeout):
         posts.append((url, json))
-        return _Resp(status=post_status)
+        return _Resp({"done": True}, status=post_status)
 
     monkeypatch.setattr(requests, "post", post)
     return posts

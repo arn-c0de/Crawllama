@@ -92,11 +92,11 @@ def test_crawl_delay_is_spacing_not_fixed_sleep(monkeypatch):
     assert sleeps == [pytest.approx(5.0)]
 
 
-def test_prompt_overflow_keeps_question():
+def test_prompt_overflow_keeps_question(monkeypatch):
     cm = ContextManager(model_name="gpt-4o-mini", model_context_window=400, response_tokens=100)
     # Make the joined prompt look larger than the sum of its parts
     real = cm.text_cleaner.estimate_tokens
-    cm.text_cleaner.estimate_tokens = lambda text: real(text) + (80 if "**Question:**" in text else 0)
+    monkeypatch.setattr(cm.text_cleaner, "estimate_tokens", lambda text: real(text) + (80 if "**Question:**" in text else 0))
     prompt = cm.build_prompt("sys", "THE QUESTION?", context="word " * 2000, max_context_tokens=4000)
     assert prompt.rstrip().endswith("THE QUESTION?")
 

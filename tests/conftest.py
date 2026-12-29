@@ -24,3 +24,25 @@ def _default_dev_mode_off():
             os.environ.pop("CRAWLLAMA_DEV_MODE", None)
         else:
             os.environ["CRAWLLAMA_DEV_MODE"] = prev
+
+
+@pytest.fixture
+def fake_redis_server():
+    """A distinct in-memory database for each test, even with a fixed host."""
+    import fakeredis
+
+    return fakeredis.FakeServer()
+
+
+@pytest.fixture
+def fake_redis(fake_redis_server):
+    """Keep redis-py's peer-address lookup local during fake connections."""
+    import fakeredis
+
+    client = fakeredis.FakeStrictRedis(
+        host="127.0.0.1", server=fake_redis_server, decode_responses=True
+    )
+    try:
+        yield client
+    finally:
+        client.close()

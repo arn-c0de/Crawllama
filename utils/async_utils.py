@@ -12,6 +12,7 @@ import aiohttp
 from utils import tor_mode
 from utils.units import mb_to_bytes
 from utils.validators import validate_url_ssrf_safe_pinned
+from utils.workers import WorkerLimit, bounded_map
 
 logger = logging.getLogger("crawllama")
 
@@ -59,7 +60,7 @@ class AsyncFetcher:
         self.use_safe_fetcher = use_safe_fetcher
         self.allow_redirects = allow_redirects
 
-        self._semaphore = asyncio.Semaphore(max_concurrent)
+        self._limit = WorkerLimit(max_concurrent)
         logger.info(f"Async fetcher initialized (max_concurrent={max_concurrent})")
 
     def _safe_fetch_sync(self, url: str) -> dict[str, Any]:
@@ -96,66 +97,68 @@ class AsyncFetcher:
         Returns:
             Dictionary with url, content, status, headers, error
         """
-        async with self._semaphore:
-            try:
-                logger.debug(f"Fetching: {url}")
+        try:
+            if self.use_safe_fetcher or tor_mode.is_tor_enabled():
+                return await self._limit.run(self._safe_fetch_sync, url)
+            async with self._limit.semaphore():
+                return await self._fetch_direct(session, url)
+        except TimeoutError:
+            logger.warning("Fetch timed out")
+            return _fetch_result(url, error="Timeout")
+        except Exception as exc:
+            logger.error("Fetch failed (%s)", type(exc).__name__)
+            return _fetch_result(url, error=str(exc))
 
-                if self.use_safe_fetcher or tor_mode.is_tor_enabled():
-                    return await asyncio.to_thread(self._safe_fetch_sync, url)
+    async def _fetch_direct(self, session: aiohttp.ClientSession | None, url: str) -> dict[str, Any]:
+        if session is None:
+            raise ValueError("Session is required when use_safe_fetcher is False")
 
-                if session is None:
-                    raise ValueError("Session is required when use_safe_fetcher is False")
+        # Validate the final prepared request, after session middleware.
+        # Preserve the logical URL for cookies, Host and TLS while the
+        # connector dials only the address approved by validation.
+        async def pin_destination(request, handler):
+            target = request.url
+            safe, error, address = await asyncio.to_thread(
+                validate_url_ssrf_safe_pinned, str(target), check_dns_rebinding=True
+            )
+            if not safe:
+                raise ValueError(f"SSRF protection: {error}")
+            if address is None:
+                raise ValueError("Missing validated destination address")
+            request.server_hostname = target.raw_host
+            request.url = target.with_host(address)
+            return await handler(request)
 
-                # Validate the final prepared request, after session middleware.
-                # Preserve the logical URL for cookies, Host and TLS while the
-                # connector dials only the address approved by validation.
-                async def pin_destination(request, handler):
-                    target = request.url
-                    safe, error, address = await asyncio.to_thread(
-                        validate_url_ssrf_safe_pinned, str(target), check_dns_rebinding=True
-                    )
-                    if not safe:
-                        raise ValueError(f"SSRF protection: {error}")
-                    if address is None:
-                        raise ValueError("Missing validated destination address")
-                    request.server_hostname = target.raw_host
-                    request.url = target.with_host(address)
-                    return await handler(request)
+        middlewares = (*session._middlewares, pin_destination)
+        async with session.get(
+            url, timeout=self.timeout, allow_redirects=False, middlewares=middlewares
+        ) as response:
+            max_size_bytes = mb_to_bytes(self.max_size_mb)
+            content_length = response.headers.get("Content-Length")
+            # A malformed header is ignored: the streamed size check
+            # below still enforces the limit.
+            if content_length and content_length.strip().isdigit() \
+                    and int(content_length) > max_size_bytes:
+                raise ValueError("Response exceeds configured size limit")
 
-                middlewares = (*session._middlewares, pin_destination)
-                async with session.get(
-                    url, timeout=self.timeout, allow_redirects=False, middlewares=middlewares
-                ) as response:
-                    max_size_bytes = mb_to_bytes(self.max_size_mb)
-                    content_length = response.headers.get("Content-Length")
-                    # A malformed header is ignored: the streamed size check
-                    # below still enforces the limit.
-                    if content_length and content_length.strip().isdigit() \
-                            and int(content_length) > max_size_bytes:
-                        raise ValueError("Response exceeds configured size limit")
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(_READ_CHUNK_SIZE):
+                body.extend(chunk)
+                if len(body) > max_size_bytes:
+                    raise ValueError("Response exceeds configured size limit")
+            content = bytes(body).decode(response.charset or "utf-8", errors="replace")
 
-                    body = bytearray()
-                    async for chunk in response.content.iter_chunked(_READ_CHUNK_SIZE):
-                        body.extend(chunk)
-                        if len(body) > max_size_bytes:
-                            raise ValueError("Response exceeds configured size limit")
-                    content = bytes(body).decode(response.charset or "utf-8", errors="replace")
+            return _fetch_result(url, content, response.status, dict(response.headers))
 
-                    return _fetch_result(url, content, response.status, dict(response.headers))
-
-            except TimeoutError:
-                logger.warning(f"Timeout fetching {url}")
-                return _fetch_result(url, error="Timeout")
-
-            except Exception as e:
-                logger.error(f"Error fetching {url}: {e}")
-                return _fetch_result(url, error=str(e))
+    async def _gather(self, session: aiohttp.ClientSession | None, urls: list[str]) -> list[dict[str, Any]]:
+        """Fetch all URLs concurrently (session None = SafeFetcher path)."""
+        return await bounded_map(urls, lambda url: self.fetch_one(session, url), self.max_concurrent)
 
     async def fetch_many(
         self,
         urls: list[str],
         return_dict: bool = False
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | dict[str, dict[str, Any]]:
         """
         Fetch multiple URLs asynchronously.
 
@@ -167,19 +170,17 @@ class AsyncFetcher:
             List or dict of fetch results
         """
         logger.info(f"Async fetching {len(urls)} URLs")
-        start_time = time.time()
+        start_time = time.monotonic()
 
         if self.use_safe_fetcher or tor_mode.is_tor_enabled():
-            tasks = [self.fetch_one(None, url) for url in urls]
-            results = await asyncio.gather(*tasks)
+            results = await self._gather(None, urls)
         else:
             async with aiohttp.ClientSession(
                 headers=self.headers
             ) as session:
-                tasks = [self.fetch_one(session, url) for url in urls]
-                results = await asyncio.gather(*tasks)
+                results = await self._gather(session, urls)
 
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_time
         success_count = sum(1 for r in results if r["error"] is None)
 
         logger.info(f"Async fetch complete: {success_count}/{len(urls)} successful in {elapsed:.2f}s")
@@ -189,17 +190,10 @@ class AsyncFetcher:
 
         return results
 
-    def fetch_urls_sync(self, urls: list[str]) -> list[dict[str, Any]]:
-        """
-        Synchronous wrapper for async fetch.
 
-        Args:
-            urls: URLs to fetch
-
-        Returns:
-            List of fetch results
-        """
-        return run_async(self.fetch_many(urls))
+def _search_result(source: str, query: str, result: Any = None, error: str | None = None) -> dict[str, Any]:
+    """Result record of one aggregated search (always the full key set)."""
+    return {"source": source, "query": query, "result": result, "error": error}
 
 
 class AsyncSearchAggregator:
@@ -213,7 +207,7 @@ class AsyncSearchAggregator:
             max_concurrent: Maximum concurrent searches
         """
         self.max_concurrent = max_concurrent
-        self._semaphore = asyncio.Semaphore(max_concurrent)
+        self._limit = WorkerLimit(max_concurrent)
 
     async def search_one(
         self,
@@ -232,81 +226,12 @@ class AsyncSearchAggregator:
         Returns:
             Search result dict
         """
-        async with self._semaphore:
-            try:
-                logger.debug("Searching %s", source_name)
-
-                # Run blocking search function in executor
-                result = await asyncio.to_thread(search_func, query)
-
-                return {
-                    "source": source_name,
-                    "query": query,
-                    "result": result,
-                    "error": None
-                }
-
-            except Exception as e:
-                logger.error(f"Search error ({source_name}): {e}")
-                return {
-                    "source": source_name,
-                    "query": query,
-                    "result": None,
-                    "error": str(e)
-                }
-
-    async def aggregate_searches(
-        self,
-        query: str,
-        search_sources: dict[str, Callable[[str], str]]
-    ) -> dict[str, Any]:
-        """
-        Aggregate searches from multiple sources.
-
-        Args:
-            query: Search query
-            search_sources: Dict of source_name -> search_function
-
-        Returns:
-            Aggregated results
-        """
-        logger.info(f"Aggregating searches from {len(search_sources)} sources")
-
-        tasks = [
-            self.search_one(func, query, name)
-            for name, func in search_sources.items()
-        ]
-
-        results = await asyncio.gather(*tasks)
-
-        # Separate successful and failed results
-        successful = [r for r in results if r["error"] is None]
-        failed = [r for r in results if r["error"] is not None]
-
-        return {
-            "query": query,
-            "successful": successful,
-            "failed": failed,
-            "total_sources": len(search_sources),
-            "success_count": len(successful)
-        }
-
-    def aggregate_sync(
-        self,
-        query: str,
-        search_sources: dict[str, Callable[[str], str]]
-    ) -> dict[str, Any]:
-        """
-        Synchronous wrapper for aggregate searches.
-
-        Args:
-            query: Search query
-            search_sources: Search sources dict
-
-        Returns:
-            Aggregated results
-        """
-        return run_async(self.aggregate_searches(query, search_sources))
+        try:
+            result = await self._limit.run(search_func, query)
+            return _search_result(source_name, query, result=result)
+        except Exception as exc:
+            logger.error("Search failed (%s)", type(exc).__name__)
+            return _search_result(source_name, query, error=str(exc))
 
 
 class AsyncBatchProcessor:
@@ -320,6 +245,9 @@ class AsyncBatchProcessor:
             batch_size: Items per batch
             max_concurrent: Max concurrent tasks
         """
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        self._limit = WorkerLimit(max_concurrent)
         self.batch_size = batch_size
         self.max_concurrent = max_concurrent
 
@@ -344,57 +272,16 @@ class AsyncBatchProcessor:
         logger.info(f"Processing {total} items in async batches")
 
         all_results = []
-        loop = asyncio.get_running_loop()
-
-        # One executor for the whole run, not one per batch
-        with ThreadPoolExecutor(max_workers=self.max_concurrent) as executor:
-            for i in range(0, total, self.batch_size):
-                batch = items[i:i + self.batch_size]
-                tasks = [
-                    loop.run_in_executor(executor, copy_context().run, process_func, item)
-                    for item in batch
-                ]
-                all_results.extend(await asyncio.gather(*tasks))
-
-                if show_progress:
-                    logger.info(f"Progress: {min(i + self.batch_size, total)}/{total}")
+        for i in range(0, total, self.batch_size):
+            batch = items[i:i + self.batch_size]
+            results = await bounded_map(
+                batch, lambda item: self._limit.run(process_func, item), self.max_concurrent
+            )
+            all_results.extend(results)
+            if show_progress:
+                logger.info("Progress: %d/%d", len(all_results), total)
 
         return all_results
-
-    def process_sync(
-        self,
-        items: list[Any],
-        process_func: Callable[[Any], Any]
-    ) -> list[Any]:
-        """
-        Synchronous wrapper for batch processing.
-
-        Args:
-            items: Items to process
-            process_func: Processing function
-
-        Returns:
-            List of results
-        """
-        return run_async(self.process_batch(items, process_func))
-
-
-async def async_timeout(coro, timeout: float):
-    """
-    Run coroutine with timeout.
-
-    Args:
-        coro: Coroutine to run
-        timeout: Timeout in seconds
-
-    Returns:
-        Result or None on timeout
-    """
-    try:
-        return await asyncio.wait_for(coro, timeout=timeout)
-    except TimeoutError:
-        logger.warning(f"Async operation timed out after {timeout}s")
-        return None
 
 
 def run_async(coro):

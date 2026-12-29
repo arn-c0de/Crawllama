@@ -7,7 +7,7 @@ tokens) and ``latency``; hallucination and coverage collectors arrive with the
 ``agent``/``osint`` drivers.
 """
 
-from arena.collectors.latency import llm_latency_ms
+from arena.collectors.latency import llm_duration_ns
 from arena.collectors.usage import UsageTotals, collect_usage
 
-__all__ = ["UsageTotals", "collect_usage", "llm_latency_ms"]
+__all__ = ["UsageTotals", "collect_usage", "llm_duration_ns"]

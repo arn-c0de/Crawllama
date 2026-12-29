@@ -11,9 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from arena.collectors.latency import LLM_EVENT
 from arena.schema import Event
-
-_LLM_EVENT = "llm.completed"
 
 
 @dataclass
@@ -23,10 +22,6 @@ class UsageTotals:
     tokens_out: int = 0
     token_source: str | None = None  # "provider" | "estimated" | None
 
-    @property
-    def tokens_total(self) -> int:
-        return self.tokens_in + self.tokens_out
-
 
 def collect_usage(events: list[Event]) -> UsageTotals:
     """Sum token usage across all ``llm.completed`` events in *events*."""
@@ -34,7 +29,7 @@ def collect_usage(events: list[Event]) -> UsageTotals:
     sources: set[str] = set()
     saw_any = False
     for e in events:
-        if e.name != _LLM_EVENT:
+        if e.name != LLM_EVENT:
             continue
         totals.llm_calls += 1
         attrs = e.attributes

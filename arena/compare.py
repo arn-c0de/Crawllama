@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field
 
-from arena.schema import RunManifest, RunResult, _Strict
+from arena.schema import RunManifest, RunResult, _Strict, code_label, model_label
 from arena.statistics import mean
 
 if TYPE_CHECKING:
@@ -64,8 +64,8 @@ class ComparisonReport(_Strict):
 def comparison_dimensions(m: RunManifest) -> dict[str, str]:
     """The five comparison-identity dimensions of a run (plan §21)."""
     return {
-        "code": m.git_sha + ("+dirty" if m.git_dirty else ""),
-        "model": f"{m.profile.provider}:{m.profile.model}",
+        "code": code_label(m),
+        "model": model_label(m.profile),
         "scenarios": m.scenario_set_hash,
         "scorer": m.scorer_hash or "none",
         "evidence": m.evidence_hash or "none",
@@ -190,10 +190,8 @@ def compare_stored_runs(
 ) -> ComparisonReport:
     """:func:`compare_runs` over two runs read from *store*."""
     return compare_runs(
-        store.read_manifest(before_id),
-        store.read_results(before_id),
-        store.read_manifest(after_id),
-        store.read_results(after_id),
+        *store.read_run(before_id),
+        *store.read_run(after_id),
         varying=varying,
         allow_mismatch=allow_mismatch,
     )

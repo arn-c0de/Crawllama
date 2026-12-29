@@ -11,13 +11,12 @@ standings with ``incomplete=True``.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 from pydantic import Field
 
 from arena.budget import BudgetExhausted, BudgetTracker
-from arena.schema import RunManifest, RunResult, _Strict
+from arena.schema import RunManifest, RunResult, _Strict, dump_json
 from arena.statistics import mean
 
 
@@ -134,4 +133,4 @@ def to_markdown(report: TournamentReport) -> str:
 
 
 def to_json(report: TournamentReport, *, indent: int = 2) -> str:
-    return json.dumps(report.model_dump(), indent=indent)
+    return dump_json(report, indent=indent)

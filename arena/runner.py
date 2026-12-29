@@ -119,7 +119,11 @@ class ArenaRunner:
                 with guard:
                     result = driver.run(scenario.input, context)
             except Exception as exc:  # noqa: BLE001 - a driver crash is a failed scenario, not a crashed run
-                result = DriverResult(success=False, error=f"{type(exc).__name__}: {exc}")
+                result = DriverResult(
+                    success=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    structured_output=_crash_output(scenario.input),
+                )
         latency_ms = (time.perf_counter() - started) * 1000.0
 
         metrics = _to_metrics(result, latency_ms)
@@ -139,6 +143,23 @@ class ArenaRunner:
             score=score,
             events=list(collector.events),
         )
+
+
+def _crash_output(scenario_input: dict) -> dict:
+    """Query/reference of a scenario whose driver crashed.
+
+    Without them the judge would skip the scenario, so a crashing candidate
+    would be scored only on the answers it did produce.
+    """
+    query = str(scenario_input.get("query") or "").strip()
+    if not query:
+        turns = scenario_input.get("turns") or []
+        if isinstance(turns, list) and turns:
+            last = turns[-1]
+            query = str(last.get("query", "") if isinstance(last, dict) else last).strip()
+    if not query:
+        return {}
+    return {"query": query, "reference": scenario_input.get("reference")}
 
 
 def execute_scenario(scenario: Scenario, seed: int = 0, run_id: str = "worker") -> RunResult:

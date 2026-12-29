@@ -1,15 +1,17 @@
 """Structured logging module for CrawlLama."""
 import json
 import logging
-import os
-import warnings
-from datetime import UTC, datetime
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from utils.datetime_utils import utcnow
+from utils.private_files import chmod_quietly, create_owner_only
+from utils.units import BYTES_PER_MB
+
 # Rotation: size of one log file and number of rotated files kept
-_LOG_MAX_BYTES = 10 * 1024 * 1024
+_LOG_MAX_BYTES = 10 * BYTES_PER_MB
 _LOG_BACKUP_COUNT = 5
 
 
@@ -25,16 +27,10 @@ class SecureRotatingFileHandler(RotatingFileHandler):
         # Create the file owner-only BEFORE the base class opens it: opening
         # first and chmod-ing afterwards left a window in which another local
         # user could open the umask-permission file and keep reading it.
-        try:
-            os.close(os.open(self.baseFilename, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600))
-        except OSError:  # unsupported filesystem / Windows
-            pass
+        create_owner_only(self.baseFilename)
         stream = super()._open()
-        try:
-            # An existing file (created by an older version) is tightened too
-            Path(self.baseFilename).chmod(0o600)
-        except OSError:
-            pass
+        # An existing file (created by an older version) is tightened too
+        chmod_quietly(self.baseFilename)
         return stream
 
 
@@ -44,7 +40,7 @@ class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         """Format log record as JSON."""
         log_data: dict[str, Any] = {
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": utcnow().isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -68,6 +64,9 @@ class Logger:
     """Unified logger manager for CrawlLama."""
     
     _initialized_loggers = set()
+    # (resolved log file, format) -> (file handler, console handler), shared by all loggers
+    _handlers_by_file: dict = {}
+    _handlers_lock = threading.Lock()
     _default_config = {
         "log_file": "logs/app.log",
         "level": "INFO",
@@ -131,81 +130,48 @@ class Logger:
         if logger.handlers:
             return
         
-        # Create logs directory
-        log_path = Path(config["log_file"])
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # File handler with log rotation (owner-only, see SecureRotatingFileHandler)
-        file_handler = SecureRotatingFileHandler(
-            config["log_file"], 
-            maxBytes=_LOG_MAX_BYTES,
-            backupCount=_LOG_BACKUP_COUNT,
-            encoding="utf-8"
-        )
-        
-        if config["format_type"] == "json":
-            file_handler.setFormatter(JSONFormatter())
-        else:
-            file_handler.setFormatter(
-                logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-            )
+        file_handler, console_handler = cls._shared_handlers(config)
         logger.addHandler(file_handler)
-        
-        # Console handler with simple format
-        console_handler = logging.StreamHandler()
-        console_handler.setFormatter(
-            logging.Formatter('%(levelname)s: %(message)s')
-        )
         logger.addHandler(console_handler)
 
+    @classmethod
+    def _shared_handlers(cls, config: dict) -> tuple[logging.Handler, logging.Handler]:
+        """The one file handler and console handler for a log file.
 
-# ============================================================================
-# DEPRECATED: Legacy functions (for backwards compatibility)
-# ============================================================================
+        Every module logger must write through the same RotatingFileHandler:
+        with one handler per logger on the same file, the first rotation
+        leaves all the others holding the renamed file, each of them rotates
+        again on its next write, and the backups end up as tiny fragments.
+        """
+        key = (str(Path(config["log_file"]).resolve()), config["format_type"])
+        with cls._handlers_lock:
+            handlers = cls._handlers_by_file.get(key)
+            if handlers is not None:
+                return handlers
 
+            # Create logs directory
+            log_path = Path(config["log_file"])
+            log_path.parent.mkdir(parents=True, exist_ok=True)
 
-def setup_logger(
-    name: str = "crawllama",
-    log_file: str = "logs/app.log",
-    level: str = "INFO",
-    format_type: str = "json"
-) -> logging.Logger:
-    """
-    DEPRECATED: Use Logger.get() instead.
-    Setup structured logger with file and console handlers.
+            # File handler with log rotation (owner-only, see SecureRotatingFileHandler)
+            file_handler = SecureRotatingFileHandler(
+                config["log_file"],
+                maxBytes=_LOG_MAX_BYTES,
+                backupCount=_LOG_BACKUP_COUNT,
+                encoding="utf-8"
+            )
+            if config["format_type"] == "json":
+                file_handler.setFormatter(JSONFormatter())
+            else:
+                file_handler.setFormatter(
+                    logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+                )
 
-    Args:
-        name: Logger name
-        log_file: Path to log file
-        level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
-        format_type: Format type ("json" or "text")
-
-    Returns:
-        Configured logger instance
-    """
-    warnings.warn(
-        "setup_logger() is deprecated. Use Logger.get() instead:\n"
-        "  Old: logger = setup_logger(__name__)\n"
-        "  New: logger = Logger.get(__name__)",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    
-    # Configure with provided settings
-    Logger.configure(log_file, level, format_type)
-    return Logger.get(name)
-
-
-def get_logger(name: str = "crawllama") -> logging.Logger:
-    """
-    DEPRECATED: Use Logger.get() instead.
-    Get or create logger instance.
-    """
-    warnings.warn(
-        "get_logger() is deprecated. Use Logger.get() instead:\n"
-        "  Old: logger = get_logger('my_module')\n"
-        "  New: logger = Logger.get('my_module')",
-        DeprecationWarning,
-        stacklevel=2
-    )
-    return Logger.get(name)
+            # Console handler with simple format
+            console_handler = logging.StreamHandler()
+            console_handler.setFormatter(
+                logging.Formatter('%(levelname)s: %(message)s')
+            )
+            handlers = (file_handler, console_handler)
+            cls._handlers_by_file[key] = handlers
+            return handlers

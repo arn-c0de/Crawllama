@@ -8,6 +8,7 @@ from rich.table import Table
 
 from cli.ui import console
 from core.plugins import get_plugin_manager
+from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
 from utils.patterns import strip_control_chars
 
 logger = logging.getLogger(__name__)
@@ -15,24 +16,14 @@ logger = logging.getLogger(__name__)
 
 def load_cli_plugins(config_path: str | None = None) -> None:
     """Load the plugins enabled in config.json; failures are reported, not fatal."""
-    try:
-        manager = get_plugin_manager()
-        if config_path is not None:
-            manager.reload_config(config_path)
-        results = manager.load_all_enabled_plugins()
-    except Exception as e:
-        logger.error(f"Plugin startup failed: {e}")
-        return
-    failed = sorted(name for name, loaded in results.items() if not loaded)
+    configure = None if config_path is None else (lambda manager: manager.reload_config(config_path))
+    failed = load_enabled_plugins(get_plugin_manager, logger, configure)
     if failed:
         console.print(f"Plugins not loaded (see log): {', '.join(failed)}", style="yellow", markup=False)
 
 
 def shutdown_cli_plugins() -> None:
-    try:
-        get_plugin_manager().shutdown_all()
-    except Exception as e:
-        logger.error(f"Error shutting down plugins: {e}")
+    shutdown_plugins(get_plugin_manager, logger)
 
 
 def restart_cli_plugins() -> None:

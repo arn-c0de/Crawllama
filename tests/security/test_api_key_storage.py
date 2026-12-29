@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
-import fakeredis
 import pytest
 from redis.exceptions import ConnectionError
 
@@ -28,7 +27,7 @@ def backend(tmp_path, monkeypatch):
     return clients, tmp_path / "api_keys.json"
 
 
-def test_migration_preserves_file_keys_and_revocations_from_both_stores(backend):
+def test_migration_preserves_file_keys_and_revocations_from_both_stores(backend, fake_redis_server, fake_redis):
     clients, path = backend
     local = APIKeyManager(storage_file=path)
     file_only, _ = local.generate_key("owner")
@@ -37,8 +36,7 @@ def test_migration_preserves_file_keys_and_revocations_from_both_stores(backend)
     local.revoke_key(file_id)
 
     records = json.loads(path.read_text())
-    server = fakeredis.FakeServer()
-    redis = fakeredis.FakeStrictRedis(server=server, decode_responses=True)
+    server, redis = fake_redis_server, fake_redis
     for plaintext, is_active in [(revoked_in_file, True), (revoked_in_redis, False)]:
         key_hash = local._hash_key(plaintext)
         redis.set(f"apikey:hash:{key_hash}", json.dumps({**records[key_hash], "is_active": is_active}))
@@ -62,11 +60,11 @@ def test_migration_preserves_file_keys_and_revocations_from_both_stores(backend)
     assert offline.validate_key(revoked_in_redis) == (False, None)
 
 
-def test_failed_redis_revocation_does_not_report_success_or_use_stale_file(backend, monkeypatch):
+def test_failed_redis_revocation_does_not_report_success_or_use_stale_file(backend, monkeypatch, fake_redis):
     clients, path = backend
     local = APIKeyManager(storage_file=path)
     plaintext, key_id = local.generate_key("owner")
-    clients["redis"] = fakeredis.FakeStrictRedis(decode_responses=True)
+    clients["redis"] = fake_redis
     manager = APIKeyManager(storage_file=path)
     original_pipeline = manager.redis_client.pipeline
 
@@ -103,12 +101,9 @@ def test_failed_file_update_preserves_existing_key_records(backend, monkeypatch)
     assert path.read_bytes() == previous
 
 
-def test_concurrent_use_cannot_undo_redis_key_revocation(backend, monkeypatch):
+def test_concurrent_use_cannot_undo_redis_key_revocation(backend, monkeypatch, fake_redis):
     clients, path = backend
-    # Redis may resolve the fake connection's host during the timed handshake.
-    clients["redis"] = fakeredis.FakeStrictRedis(
-        server=fakeredis.FakeServer(), host="127.0.0.1", decode_responses=True
-    )
+    clients["redis"] = fake_redis
     manager = APIKeyManager(storage_file=path)
     plaintext, key_id = manager.generate_key("owner")
     read_key = Event()
@@ -135,10 +130,10 @@ def test_concurrent_use_cannot_undo_redis_key_revocation(backend, monkeypatch):
 
 
 @pytest.fixture(params=["file", "redis"])
-def manager_pair(request, backend):
+def manager_pair(request, backend, fake_redis):
     clients, path = backend
     if request.param == "redis":
-        clients["redis"] = fakeredis.FakeStrictRedis(decode_responses=True)
+        clients["redis"] = fake_redis
     return tuple(APIKeyManager(storage_file=path, max_keys_per_user=1) for _ in range(2))
 
 

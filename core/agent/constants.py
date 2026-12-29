@@ -2,15 +2,13 @@
 import re
 
 # Re-export the established names used by the agent, CLI and API.
-from core.agent.result_references import (
-    QUICK_RESULT_REFERENCE_PATTERN as QUICK_RESULT_REFERENCE_PATTERN,
-    RESULT_NUMBER_LIST as RESULT_NUMBER_LIST,
-    RESULT_ORDINAL as RESULT_ORDINAL,
-    RESULT_REFERENCE_PATTERNS as RESULT_REFERENCE_PATTERNS,
-    extract_result_numbers as extract_result_numbers,
-    is_result_reference as is_result_reference,
-    is_source_list as is_source_list,
-)
+from core.agent.result_references import QUICK_RESULT_REFERENCE_PATTERN as QUICK_RESULT_REFERENCE_PATTERN
+from core.agent.result_references import RESULT_NUMBER_LIST as RESULT_NUMBER_LIST
+from core.agent.result_references import RESULT_ORDINAL as RESULT_ORDINAL
+from core.agent.result_references import RESULT_REFERENCE_PATTERNS as RESULT_REFERENCE_PATTERNS
+from core.agent.result_references import extract_result_numbers as extract_result_numbers
+from core.agent.result_references import is_result_reference as is_result_reference
+from core.agent.result_references import is_source_list as is_source_list
 from tools.search_ranking import DEFAULT_REGION
 from utils.patterns import EMAIL_RE
 

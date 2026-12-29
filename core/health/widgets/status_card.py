@@ -170,13 +170,8 @@ class DetailedStatusWidget(ttk.Frame):
             height=8,
             width=50,
             font=('Courier', 9),
-            bg=DarkTheme.BG_MEDIUM,
-            fg=DarkTheme.TEXT_PRIMARY,
-            insertbackground=DarkTheme.TEXT_PRIMARY,
-            selectbackground=DarkTheme.TREEVIEW_SELECT,
-            selectforeground=DarkTheme.TEXT_PRIMARY,
-            relief=tk.FLAT,
-            state=tk.DISABLED
+            state=tk.DISABLED,
+            **DarkTheme.text_colors()
         )
         self.text.pack(fill=tk.BOTH, expand=True)
 

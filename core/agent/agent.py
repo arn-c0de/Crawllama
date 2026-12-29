@@ -29,12 +29,13 @@ from core.agent.intents import _INTEL_STORE_RE as _INTEL_STORE_RE  # compatibili
 from core.agent.intents import is_memory_query, is_store_command
 from core.agent.osint_flow import OSINTFlow
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
-from core.agent.response_cache import cache_entry, needs_live_answer, response_key, restore_answer
+from core.agent.response_cache import needs_live_answer, read_answer, response_key, write_answer
 from core.agent.result_flow import ResultFlow
 from core.agent.result_formatting import format_source_overview
 from core.agent.session import SessionManager
 from core.agent.source_context import selected_source_context
 from core.agent.tools_flow import ToolsFlow
+from core.agent_runtime import release_agents
 from core.cache import CacheManager
 from core.cloud_llm_client import create_budgeted_llm_client
 from core.context_manager import ContextManager
@@ -105,16 +106,18 @@ class SearchAgent:
         self.last_query_cached = False
 
         self._init_session()
-        self._init_llm_and_context_manager()
-        self._init_cache()
-        self._init_tools()
-        self._load_context_limits()
-
-        logger.info(f"Agent initialized (web: {enable_web}, tools: {len(self.tools)})")
-
-        self.load_session()
-        if not defer_activation:
-            self.activate_runtime()
+        try:
+            self._init_llm_and_context_manager()
+            self._init_cache()
+            self._init_tools()
+            self._load_context_limits()
+            self.load_session()
+            if not defer_activation:
+                self.activate_runtime()
+        except BaseException:
+            release_agents(self)
+            raise
+        logger.info("Agent initialized (web: %s, tools: %d)", enable_web, len(self.tools))
 
     def activate_runtime(self) -> None:
         """Publish the new fetch policy and health check once routing is ready."""
@@ -225,31 +228,7 @@ class SearchAgent:
             return INJECTION_REFUSAL_MESSAGE
 
         try:
-            if is_store_command(user_query):
-                self._auto_store_intel(user_query)
-
-            cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
-            response = self._get_cached_response(cache_key) if cache_allowed else None
-            cache_hit = response is not None
-            # SessionManager.set_search_results replaces the list even when a
-            # repeated search returns the same URLs.
-            previous_results = self.session.last_search_results
-            if not cache_hit:
-                response = self._dispatch_query(user_query, use_tools, force_context_mode)
-
-            # Validate response
-            if not isinstance(response, str) or not response.strip():
-                logger.error(f"Invalid response from query processing: {type(response)}")
-                return INVALID_RESPONSE_NOTICE
-
-            self._record_query_result(
-                user_query, response,
-                cache_key=cache_key if cache_allowed and not cache_hit else None,
-                searched=self.session.last_search_results is not previous_results,
-            )
-            self.last_query_cached = cache_hit
-            return response
-
+            return self._run_query(user_query, use_tools, force_context_mode)
         except KeyboardInterrupt:
             logger.info("Query interrupted by user")
             raise
@@ -258,6 +237,32 @@ class SearchAgent:
             logger.error(f"Query failed: {sanitized_error}")  # lgtm[py/stack-trace-exposure] - Error message sanitized and generic message returned to user
             logger.debug("Full query exception details (suppressed)")
             return QUERY_FAILURE_NOTICE
+
+    def _run_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
+        """Run one guarded turn and record a cached or freshly generated answer once."""
+        if is_store_command(user_query):
+            self._auto_store_intel(user_query)
+
+        cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
+        response = read_answer(self.cache, cache_key, self.session) if cache_allowed else None
+        cache_hit = response is not None
+        # SessionManager.set_search_results replaces the list even when a
+        # repeated search returns the same URLs.
+        previous_results = self.session.last_search_results
+        if not cache_hit:
+            response = self._dispatch_query(user_query, use_tools, force_context_mode)
+
+        if not isinstance(response, str) or not response.strip():
+            logger.error(f"Invalid response from query processing: {type(response)}")
+            return INVALID_RESPONSE_NOTICE
+
+        self._record_query_result(
+            user_query, response,
+            cache_key=cache_key if cache_allowed and not cache_hit else None,
+            searched=self.session.last_search_results is not previous_results,
+        )
+        self.last_query_cached = cache_hit
+        return response
 
     @staticmethod
     def _validate_query_input(user_query) -> str | None:
@@ -311,11 +316,6 @@ class SearchAgent:
         logger.info("Context-only mode activated")
         return stripped, True
 
-    def _get_cached_response(self, cache_key: str) -> str | None:
-        """Replay the answer and any numbered sources as a single cache hit."""
-        success, entry = safe_execute(self.cache.get, cache_key, default=None, log_error=False)
-        return restore_answer(entry, self.session) if success else None
-
     def _dispatch_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Route the query to the direct or tool-assisted pipeline."""
         if is_memory_query(user_query):
@@ -359,11 +359,7 @@ class SearchAgent:
         )
 
         if cache_key is not None:
-            entry = cache_entry(response, self.session, searched=searched)
-            if entry is not None:
-                success, _ = safe_execute(self.cache.set, cache_key, entry, log_error=False)
-                if not success:
-                    logger.warning("Failed to cache response")
+            write_answer(self.cache, cache_key, response, self.session, searched=searched)
 
         success, saved = safe_execute(self.save_session, log_error=True)
         if not success or not saved:
@@ -566,20 +562,13 @@ class SearchAgent:
         """
         # If deletion fails, leave the conversation and cache intact.
         auto_clear = self.config.get("memory", {}).get("auto_clear_on_clear", False)
-        deleted = self.clear_memory() if clear_memory or auto_clear else 0
-        stats = self.session.clear_state()
-        stats.update(cache_files=0, memory_entries=deleted)
+        stats = self.session.clear(self.clear_memory if clear_memory or auto_clear else None)
 
         # An API session must not clear other principals' cached responses.
         if self.cache and self.session.cache_namespace is None:
             stats["cache_files"] = self.cache.clear()
 
         logger.info(f"Session cleared: {stats}")
-
-        # Delete session file
-        if self.session.session_file.exists():
-            self.session.session_file.unlink()
-            logger.info("Session file deleted")
 
         return stats
 

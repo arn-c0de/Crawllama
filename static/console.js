@@ -89,9 +89,19 @@ function getApiKey() {
     return apiKey;
 }
 
+// A rejected key must be asked for again: keeping a mistyped one would fail
+// every later request and count each of them as a failed login.
+async function apiFetch(url, options) {
+    const response = await fetch(url, options);
+    if (response.status === 401) {
+        apiKey = '';
+    }
+    return response;
+}
+
 async function memoryWriteHeaders() {
     const headers = {'Content-Type': 'application/json', 'X-API-Key': getApiKey()};
-    const response = await fetch('/csrf-token', {method: 'POST', headers});
+    const response = await apiFetch('/csrf-token', {method: 'POST', headers});
     if (!response.ok) throw new Error('Could not authorize the memory operation');
     const {csrf_token} = await response.json();
     return {...headers, 'X-CSRF-Token': csrf_token};
@@ -115,7 +125,7 @@ async function executeQuery() {
     responseDiv.textContent = 'Loading...';
 
     try {
-        const response = await fetch('/query', {
+        const response = await apiFetch('/query', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -154,7 +164,7 @@ async function rememberValue() {
     responseDiv.textContent = 'Loading...';
 
     try {
-        const response = await fetch('/memory/remember', {
+        const response = await apiFetch('/memory/remember', {
             method: 'POST',
             headers: await memoryWriteHeaders(),
             body: JSON.stringify({
@@ -183,7 +193,7 @@ async function recallCategory() {
     responseDiv.textContent = 'Loading...';
 
     try {
-        const response = await fetch(`/memory/recall/${category}`, {
+        const response = await apiFetch(`/memory/recall/${category}`, {
             headers: {
                 'X-API-Key': getApiKey() || ''
             }
@@ -214,7 +224,7 @@ async function forgetValue() {
     responseDiv.textContent = 'Loading...';
 
     try {
-        const response = await fetch('/memory/forget', {
+        const response = await apiFetch('/memory/forget', {
             method: 'DELETE',
             headers: await memoryWriteHeaders(),
             body: JSON.stringify({
@@ -247,7 +257,7 @@ async function executeOSINT() {
     responseDiv.textContent = 'Loading...';
 
     try {
-        const response = await fetch('/osint/query', {
+        const response = await apiFetch('/osint/query', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -273,7 +283,7 @@ async function loadStats() {
     container.innerHTML = '<div class="loading"></div>';
 
     try {
-        const response = await fetch('/stats', {
+        const response = await apiFetch('/stats', {
             headers: {
                 'X-API-Key': getApiKey() || ''
             }

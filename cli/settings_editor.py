@@ -4,7 +4,7 @@ Extracted from ``main.py`` to keep the entry point focused on argument
 parsing and the run loop. ``main`` re-imports :func:`show_settings` and
 :func:`edit_settings` from here.
 """
-import re
+import math
 
 from rich.prompt import Prompt
 from rich.table import Table
@@ -16,12 +16,12 @@ from cli.providers import (
     configured_provider,
     needs_api_key,
     print_provider_overview,
+    valid_model_name,
 )
 from cli.ui import confirm, console
 from tools.rag_search import DEFAULT_TOP_K, MAX_TOP_K
 
-# Alphanumeric, dots, colons, hyphens, underscores
-_MODEL_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9._:-]+$')
+# Provider namespaces and Ollama registries can precede the model name.
 _MIN_MODEL_NAME_LENGTH = 2
 
 _UNSET = "N/A"
@@ -112,6 +112,8 @@ class InputValidator:
             number = cast(value)
         except ValueError:
             return None
+        if isinstance(number, float) and not math.isfinite(number):
+            return None
         if min_val is not None and number < min_val:
             return None
         if max_val is not None and number > max_val:
@@ -133,7 +135,7 @@ class InputValidator:
         """Validate LLM model name format."""
         if not value or len(value) < _MIN_MODEL_NAME_LENGTH:
             return False
-        return bool(_MODEL_NAME_PATTERN.match(value))
+        return valid_model_name(value)
 
 
 def show_settings(config: dict):
@@ -221,12 +223,9 @@ def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: floa
                        low: float | None = None, high: float | None = None) -> None:
     """Prompt for a float; keep the existing value on invalid or out-of-range input."""
     raw = Prompt.ask(f"[cyan]{prompt_label}[/cyan]", default=str(current))
-    try:
-        value = float(raw)
-    except ValueError:
-        return  # Keep existing value if user provides invalid input
-    if value != value or (low is not None and value < low) or (high is not None and value > high):
-        console.print(f"[yellow]Value out of range ({low}-{high}), keeping {current}.[/yellow]")
+    value = InputValidator.validate_float(raw, low, high)
+    if value is None:
+        console.print(f"[yellow]Invalid value, keeping {current}.[/yellow]")
         return
     section[key] = value
 
@@ -246,7 +245,8 @@ def _edit_llm_provider(config: dict) -> None:
     if new_provider == current_provider:
         return
 
-    config["llm"]["provider"] = new_provider
+    # The next prompt must not propose the previous provider's model.
+    config.setdefault("llm", {}).update(provider=new_provider, model=PROVIDERS[new_provider].default_model)
     console.print(f"[green][OK] Provider changed: {new_provider}[/green]")
 
     # Show API key requirements for cloud providers
@@ -266,7 +266,8 @@ def _print_settings_model_suggestions(provider: str, config: dict) -> None:
 def _edit_llm_model(config: dict) -> None:
     """Prompt for the LLM model (with provider-specific suggestions)."""
     provider = configured_provider(config)
-    current_model = config.get("llm", {}).get("model") or PROVIDERS[provider.lower()].default_model
+    known = PROVIDERS.get(provider.lower())
+    current_model = config.get("llm", {}).get("model") or (known.default_model if known else "")
     _print_settings_model_suggestions(provider, config)
 
     new_model = Prompt.ask("[cyan]LLM Model[/cyan]", default=current_model)
@@ -274,10 +275,10 @@ def _edit_llm_model(config: dict) -> None:
     if not new_model or new_model == current_model:
         return
     if InputValidator.validate_model_name(new_model):
-        config["llm"]["model"] = new_model
+        config.setdefault("llm", {})["model"] = new_model
         console.print(f"[green][OK] Model changed: {new_model}[/green]")
     else:
-        console.print("[red]❌ Invalid model name! Allowed: Letters, numbers, '.', ':', '-', '_'[/red]")
+        console.print("[red]Invalid model name. Use letters, numbers, dots, colons, hyphens, underscores or slashes.[/red]")
 
 
 def _prompt_number(
@@ -305,7 +306,7 @@ def _prompt_number(
         return False
     if value == current:
         return False
-    config[section][key] = value
+    config.setdefault(section, {})[key] = value
     console.print(f"[green][OK] {label} changed: {value}[/green]")
     return True
 
@@ -327,7 +328,7 @@ def _prompt_choice(
     value = Prompt.ask(f"[cyan]{prompt}[/cyan]", choices=choices, default=current)
     if not value or value == current:
         return False
-    config[section][key] = value
+    config.setdefault(section, {})[key] = value
     console.print(f"[green][OK] {label} changed: {value}[/green]")
     return True
 
@@ -525,16 +526,6 @@ def edit_settings(config: dict) -> dict:
     console.print("\n[bold cyan]Settings Editor[/bold cyan]")
     console.print("[dim]Select the category you want to change[/dim]\n")
 
-    all_categories = ["llm", "search", "rag", "cache", "osint", "memory", "hallucination", "ui"]
-
-    # Category selection
-    category_choice = Prompt.ask(
-        "[cyan]Which category do you want to change?[/cyan]",
-        choices=all_categories + ["all"],
-        default="all"
-    )
-    categories = all_categories if category_choice == "all" else [category_choice]
-
     editors = {
         "llm": _edit_llm_settings,
         "search": _edit_search_settings,
@@ -545,6 +536,12 @@ def edit_settings(config: dict) -> dict:
         "hallucination": _edit_hallucination_settings,
         "ui": _edit_ui_settings,
     }
+    choice = Prompt.ask(
+        "[cyan]Which category do you want to change?[/cyan]",
+        choices=[*editors, "all"],
+        default="all",
+    )
+    categories = editors if choice == "all" else [choice]
     for category in categories:
         editors[category](config)
 

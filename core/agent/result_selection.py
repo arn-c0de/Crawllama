@@ -1,9 +1,17 @@
 """One-based references into previously stored search results."""
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 _NO_RESULTS = "No previous search results available. Please perform a search first."
+
+
+SOURCE_FIELDS = ("url", "title", "snippet")
+
+
+def valid_source_fields(row: object) -> TypeGuard[dict[str, Any]]:
+    """Legacy rows can omit display fields, but supplied values must be text."""
+    return isinstance(row, dict) and all(isinstance(row.get(key, ""), str) for key in SOURCE_FIELDS)
 
 
 def _number_error(number: object, count: int) -> str | None:

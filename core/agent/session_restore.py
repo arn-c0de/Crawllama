@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
-from core.agent.result_selection import result_url
+from core.agent.result_selection import result_url, valid_source_fields
 from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_START
 from utils.sanitize import sanitize_url_for_logging
 
@@ -74,9 +74,7 @@ def _results_and_pages(
     if not isinstance(pages, dict):
         pages = {}
     for number, result in enumerate(rows[:MAX_RESTORED_RESULTS], start=1):
-        if not isinstance(result, dict) or not all(
-            isinstance(result.get(key, ""), str) for key in ("title", "url", "snippet")
-        ):
+        if not valid_source_fields(result):
             continue
         results.append(result)
         # Match the saved 1-based position first. Invalid rows removed above
@@ -102,6 +100,10 @@ def restore_session(data: object, *, max_history: int, max_pages: int) -> Restor
     """Recover usable entries from untrusted JSON without changing live state."""
     if not isinstance(data, dict):
         raise ValueError("Session file is not a JSON object")
+
+    fields = {"conversation_history", "last_search_results", "last_search_query", "loaded_pages_cache", "last_content"}
+    if data and fields.isdisjoint(data):
+        raise ValueError("Unrecognized session document")
 
     results, pages = _results_and_pages(
         data.get("last_search_results"), data.get("loaded_pages_cache"), max_pages

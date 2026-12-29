@@ -13,14 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
 from arena.redact import contains_pii, redact
-from arena.schema import RunResult
-from arena.store import _write_secure
+from arena.store import atomic_writer
 
 
 class DatasetExportError(RuntimeError):
@@ -30,7 +30,7 @@ class DatasetExportError(RuntimeError):
 class Eligibility(BaseModel):
     """The training-eligibility contract (plan §23). All must hold to export."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True, validate_assignment=True)
 
     license_ok: bool = False
     consent_recorded: bool = False
@@ -73,80 +73,86 @@ def _guard(eligibility: Eligibility) -> None:
         )
 
 
-def _write_jsonl(rows: list[dict], out_path: Path) -> int:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_secure(out_path, "".join(json.dumps(row) + "\n" for row in rows))
-    return len(rows)
+def _sanitized_row(record: SftRecord | DpoRecord) -> dict:
+    """Apply the same recursive check to content, metadata keys and metadata values."""
+    if isinstance(record, SftRecord):
+        row = {
+            "messages": [
+                {"role": "user", "content": record.prompt},
+                {"role": "assistant", "content": record.response},
+            ],
+            "meta": record.lineage,
+        }
+    else:
+        row = {
+            "prompt": record.prompt,
+            "chosen": record.chosen,
+            "rejected": record.rejected,
+            "meta": record.lineage,
+        }
+    sanitized = redact(row)
+    if contains_pii(sanitized):
+        raise DatasetExportError("Residual personal data or secrets detected after redaction")
+    return sanitized
+
+
+def _export(
+    records: Iterable[SftRecord | DpoRecord],
+    eligibility: Eligibility,
+    path: Path,
+    record_type: type[SftRecord] | type[DpoRecord],
+    force: bool,
+) -> int:
+    _guard(eligibility)
+    count = 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_writer(path) as output:
+        for index, record in enumerate(records, 1):
+            if not isinstance(record, record_type):
+                raise DatasetExportError(f"Unexpected record type at row {index}")
+            if force is not True and record.is_eval is not False:
+                continue
+            try:
+                row = _sanitized_row(record)
+                if isinstance(record, DpoRecord) and row["chosen"] == row["rejected"]:
+                    continue
+                line = json.dumps(row, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                raise DatasetExportError(f"Invalid dataset record at row {index}") from None
+            output.write(line + "\n")
+            count += 1
+        # A streaming source may have revoked approval while yielding rows.
+        _guard(eligibility)
+    return count
 
 
 def export_sft(
-    records: list[SftRecord],
+    records: Iterable[SftRecord],
     eligibility: Eligibility,
     out_path: str | os.PathLike[str],
     *,
     force: bool = False,
 ) -> int:
-    """Export SFT rows. Refuses ineligible data regardless of ``force``."""
-    _guard(eligibility)  # force cannot bypass this
-    usable = [r for r in records if force or not r.is_eval]
-    rows = [
-        {
-            "messages": [
-                {"role": "user", "content": redact(r.prompt)},
-                {"role": "assistant", "content": redact(r.response)},
-            ],
-            "meta": redact(r.lineage),
-        }
-        for r in usable
-    ]
-    return _write_jsonl(rows, Path(out_path))
+    """Export SFT rows. Refuses ineligible data regardless of force."""
+    return _export(records, eligibility, Path(out_path), SftRecord, force)
 
 
 def export_dpo(
-    records: list[DpoRecord],
+    records: Iterable[DpoRecord],
     eligibility: Eligibility,
     out_path: str | os.PathLike[str],
     *,
     force: bool = False,
 ) -> int:
-    """Export preference (DPO) pairs. Refuses ineligible data regardless of force."""
-    _guard(eligibility)
-    usable = [r for r in records if (force or not r.is_eval) and r.chosen != r.rejected]
-    rows = [
-        {
-            "prompt": redact(r.prompt),
-            "chosen": redact(r.chosen),
-            "rejected": redact(r.rejected),
-            "meta": redact(r.lineage),
-        }
-        for r in usable
-    ]
-    return _write_jsonl(rows, Path(out_path))
+    """Export preference pairs whose sanitized alternatives are distinct."""
+    return _export(records, eligibility, Path(out_path), DpoRecord, force)
 
 
-def check_redaction(records: list[SftRecord | DpoRecord]) -> bool:
-    """True when no residual PII remains after redaction across all records."""
-    for r in records:
-        parts = [getattr(r, "prompt", "")]
-        parts += [getattr(r, "response", ""), getattr(r, "chosen", ""), getattr(r, "rejected", "")]
-        if any(contains_pii(redact(p)) for p in parts if p):
-            return False
+def check_redaction(records: Iterable[SftRecord | DpoRecord]) -> bool:
+    """Audit the same fields that would be written, including all lineage data."""
+    try:
+        for record in records:
+            _sanitized_row(record)
+    except (DatasetExportError, RecursionError):
+        return False
     return True
-
-
-def sft_records_from_results(
-    results: list[RunResult], *, run_id: str, is_eval: bool = True
-) -> list[SftRecord]:
-    """Build SFT records from a run's results, with source lineage."""
-    out: list[SftRecord] = []
-    for r in results:
-        query = str(r.structured_output.get("query") or r.structured_output.get("answer") or r.scenario_id)
-        out.append(
-            SftRecord(
-                prompt=query,
-                response=r.raw_output,
-                lineage={"run_id": run_id, "scenario_id": r.scenario_id, "driver": r.driver},
-                is_eval=is_eval,
-            )
-        )
-    return out

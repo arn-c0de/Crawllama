@@ -138,26 +138,6 @@ class ProxyValidator:
         """
         return any(self.proxies.values())
 
-    @staticmethod
-    def parse_proxy_url(proxy_url: str) -> dict[str, str]:
-        """
-        Parse proxy URL and extract components.
-
-        Args:
-            proxy_url: Proxy URL (e.g., "http://user:pass@proxy.com:8080")
-
-        Returns:
-            Dictionary with proxy components
-        """
-        parsed = urlparse(proxy_url)
-        return {
-            "scheme": parsed.scheme,
-            "hostname": parsed.hostname,
-            "port": parsed.port,
-            "username": parsed.username,
-            "password": parsed.password
-        }
-
     def get_no_proxy_list(self) -> list[str]:
         """
         Get list of hosts that should bypass proxy.
@@ -222,24 +202,3 @@ def _ipv6_in_no_proxy(hostname: str, entries: list[str], port: int | None = None
         except ValueError:
             continue
     return False
-
-
-def get_proxy_config() -> dict[str, str | None]:
-    """
-    Get validated proxy configuration.
-
-    Returns:
-        Dictionary with proxy configuration
-    """
-    validator = ProxyValidator.load_from_env()
-
-    if validator.is_configured():
-        results = validator.validate_proxies()
-        if all(results.values()):
-            logger.info("All proxies validated successfully")
-            return validator.get_proxies()
-        else:
-            logger.warning("Some proxies failed validation, proceeding without proxy")
-            return {}
-
-    return {}

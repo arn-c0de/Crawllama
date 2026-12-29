@@ -11,21 +11,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from arena.drivers._fakes import FakeLLM
+from arena.drivers._fakes import FakeLLM, offline_agent_config
 from arena.drivers.base import Driver, DriverContext, DriverResult
 from core import telemetry
-
-
-def _isolated_config(context: DriverContext) -> dict[str, Any]:
-    return {
-        "llm": {"provider": "ollama", "model": "fake"},  # no network at construction
-        "rag": {"enabled": False},
-        "cache": {"enabled": False},
-        "paths": {
-            "session_file": str(context.workdir / "session.json"),
-            "embeddings_dir": str(context.workdir / "embeddings"),
-        },
-    }
 
 
 class AgentDriver(Driver):
@@ -38,7 +26,7 @@ class AgentDriver(Driver):
         query = str(scenario_input.get("query", ""))
 
         telemetry.emit("agent.started", **{"arena.driver": self.name})
-        agent = SearchAgent(_isolated_config(context), enable_web=False)
+        agent = SearchAgent(offline_agent_config(context.workdir), enable_web=False)
         agent.llm = FakeLLM(answer)
         out = agent.query(query, use_tools=False)
         telemetry.emit("agent.completed", **{"arena.driver": self.name})

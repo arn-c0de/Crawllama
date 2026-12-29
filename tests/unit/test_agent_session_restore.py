@@ -65,3 +65,17 @@ def test_result_cap_and_disabled_cache():
     restored = restore_session(data, max_history=0, max_pages=0)
     assert len(restored.last_search_results) == 50
     assert restored.loaded_pages_cache == {}
+
+
+def test_snapshot_isolates_nested_metadata_across_repeated_rollbacks(tmp_path):
+    session = SessionManager(tmp_path / "session.json")
+    session.set_search_results([{"url": "a", "metadata": {"tags": ["original"]}}], "q")
+    session.loaded_pages_cache[1] = {"content": "page", "links": ["a"]}
+    snapshot = session.snapshot()
+
+    for _ in range(2):
+        session.last_search_results[0]["metadata"]["tags"].append("temporary")
+        session.loaded_pages_cache[1]["links"].clear()
+        session.restore(snapshot)
+        assert session.last_search_results[0]["metadata"]["tags"] == ["original"]
+        assert session.loaded_pages_cache[1]["links"] == ["a"]

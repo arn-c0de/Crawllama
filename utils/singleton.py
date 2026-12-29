@@ -35,9 +35,15 @@ class _LazySingleton(Generic[T]):
 
     def cache_clear(self) -> None:
         """Drop the instance; the next call creates a new one (tests)."""
+        self.take()
+
+    def take(self) -> T | None:
+        """Detach the current instance atomically for cleanup outside the lock."""
         with self._lock:
+            instance = self._instance
             self._instance = None
             self._created = False
+            return instance
 
 
 def lazy_singleton(factory: Callable[[], T]) -> _LazySingleton[T]:

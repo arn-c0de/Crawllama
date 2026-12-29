@@ -37,7 +37,10 @@ STORE_FLAG=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --profile) PROFILE="$2"; shift 2 ;;
+        --profile)
+            # without a value "shift 2" fails and the loop would never end
+            [[ $# -ge 2 ]] || { echo "--profile needs a value" >&2; exit 2; }
+            PROFILE="$2"; shift 2 ;;
         --profile=*) PROFILE="${1#*=}"; shift ;;
         --live) RUN_LIVE=1; shift ;;
         --eval) EVAL_SUITE="answers-full"; shift ;;

@@ -6,13 +6,12 @@ from pathlib import Path
 from tkinter import ttk
 
 try:
+    from ..result_parser import FAILED_STATUSES
     from ..theme import DarkTheme
 except ImportError:  # executed directly as a script: no parent package
     sys.path.insert(0, str(Path(__file__).parent.parent))
+    from result_parser import FAILED_STATUSES
     from theme import DarkTheme
-
-# Result statuses that count as a failure (the runner reports error/timeout too)
-FAILED_STATUSES = ('failed', 'error', 'timeout')
 
 # Icon shown next to the most recently completed test
 STATUS_ICONS = {
@@ -76,7 +75,7 @@ class ProgressPanel(ttk.Frame):
         # Details label
         self.details_label = tk.Label(
             main_frame,
-            text="0/0 tests (0%)",
+            text=progress_text(0, 0),
             font=('Arial', 9),
             fg='#9ca3af'
         )
@@ -139,7 +138,7 @@ class ProgressPanel(ttk.Frame):
         self.total = 0
         self.progressbar['value'] = 0
         self.status_label.config(text="Ready", fg=DarkTheme.INDICATOR_SKIPPED)
-        self.details_label.config(text="0/0 tests (0%)")
+        self.details_label.config(text=progress_text(0, 0))
 
     def _update_details(self):
         """Update details label."""
@@ -204,7 +203,7 @@ class DetailedProgressPanel(ttk.Frame):
         # Progress label
         self.progress_label = tk.Label(
             stats_frame,
-            text="0/0 tests (0%)",
+            text=progress_text(0, 0),
             font=('Arial', 9),
             bg=DarkTheme.BG_DARK,
             fg=DarkTheme.TEXT_SECONDARY

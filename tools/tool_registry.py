@@ -68,7 +68,7 @@ class ToolRegistry:
                 except Exception as e:
                     # Keep other tools available and don't retry initialization
                     # on every request when the dependency or index is missing.
-                    logger.warning("RAG initialization failed: %s", e)
+                    logger.warning("RAG initialization failed (%s)", type(e).__name__)
                     self.rag_enabled = False
             return self._rag_manager
 
@@ -226,7 +226,7 @@ class ToolRegistry:
         try:
             return bool(manager.add_documents(texts, metadatas))
         except Exception as e:
-            logger.error(f"Failed to add documents to RAG: {e}")
+            logger.error("Failed to add documents to RAG (%s)", type(e).__name__)
             return False
 
     def get_rag_stats(self) -> dict:

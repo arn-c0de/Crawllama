@@ -8,7 +8,6 @@ from core.agent.response_cache import cache_entry, restore_answer
 from core.agent.session import SessionManager
 from core.cache import CacheManager
 
-
 QUESTION = "explain how maple trees produce their sap"
 ANSWER = "The second study [2] describes the process."
 SOURCES = [

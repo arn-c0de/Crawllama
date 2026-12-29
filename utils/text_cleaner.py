@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import warnings
+from functools import lru_cache
 
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
@@ -126,7 +127,7 @@ class TextCleaner:
             try:
                 return len(self.encoding.encode(text))
             except Exception as e:
-                logger.warning(f"tiktoken encoding failed: {e}")
+                logger.warning("Token estimation failed (%s)", type(e).__name__)
                 return rough_token_count(text)
         else:
             return rough_token_count(text)
@@ -143,33 +144,36 @@ class TextCleaner:
         Returns:
             Truncated text
         """
-        if not text:
-            return text
-        
-        estimated_tokens = self.estimate_tokens(text)
-        
-        if estimated_tokens <= max_tokens:
-            return text
-        
-        # Use tiktoken for accurate truncation if available
+        if max_tokens <= 0 or not text:
+            return ""
+
         if self.encoding is not None:
             try:
                 tokens = self.encoding.encode(text)
-                truncated_tokens = tokens[:max_tokens]
-                truncated = self.encoding.decode(truncated_tokens)
-                logger.debug(f"Truncated by tokens: {estimated_tokens} -> {len(truncated_tokens)} tokens")
-                return truncated + ellipsis
-            except Exception as e:
-                logger.warning(f"tiktoken truncation failed: {e}")
-                # Fall through to approximate method
-        
-        # Fallback: approximate truncation
-        max_chars = max_tokens * CHARS_PER_TOKEN
-        truncated = _cut_at_word_boundary(text, max_chars, min_keep=max_chars // 2)
+                if len(tokens) <= max_tokens:
+                    return text
+                marker_size = len(self.encoding.encode(ellipsis))
+                if marker_size >= max_tokens:
+                    ellipsis, marker_size = "", 0
+                # A token boundary can fall inside a multibyte character.
+                for end in range(max_tokens - marker_size, 0, -1):
+                    prefix = self.encoding.decode(tokens[:end])
+                    if text.startswith(prefix):
+                        candidate = prefix + ellipsis
+                        if len(self.encoding.encode(candidate)) <= max_tokens:
+                            return candidate
+                return ellipsis
+            except Exception as exc:
+                logger.warning("Token truncation failed (%s)", type(exc).__name__)
 
-        logger.debug(f"Truncated by tokens (approximate): {estimated_tokens} -> ~{max_tokens} tokens")
-        return truncated + ellipsis
-    
+        max_chars = max_tokens * CHARS_PER_TOKEN
+        if len(text) <= max_chars:
+            return text
+        if len(ellipsis) >= max_chars:
+            ellipsis = ""
+        keep = max_chars - len(ellipsis)
+        return _cut_at_word_boundary(text, keep, min_keep=keep // 2) + ellipsis
+
     def truncate_by_chars(self, text: str, max_chars: int, ellipsis: str = "...") -> str:
         """
         Truncate text to maximum character length, breaking at word boundaries.
@@ -305,23 +309,10 @@ class TextCleaner:
         return _URL_RE.sub('', text)
 
 
-# Global instance for convenient access
-_text_cleaner_instance = None
-
+@lru_cache(maxsize=16)
 def get_text_cleaner(model_name: str = "gpt-3.5-turbo") -> TextCleaner:
-    """
-    Get or create global TextCleaner instance.
-    
-    Args:
-        model_name: Model name for tokenizer
-        
-    Returns:
-        TextCleaner instance
-    """
-    global _text_cleaner_instance
-    if _text_cleaner_instance is None:
-        _text_cleaner_instance = TextCleaner(model_name)
-    return _text_cleaner_instance
+    """Reuse the tokenizer for each model without pinning the first model globally."""
+    return TextCleaner(model_name)
 
 
 # ============================================================================

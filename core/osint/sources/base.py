@@ -1,10 +1,15 @@
 """Base classes and data models for breach sources."""
 from __future__ import annotations
 
+import functools
 import logging
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
+
+import requests
 
 logger = logging.getLogger("crawllama")
 
@@ -38,6 +43,32 @@ class BreachResult:
     source: str
     metadata: dict[str, object] = field(default_factory=dict)
 
+    @classmethod
+    def email_hit(
+        cls,
+        name: str,
+        *,
+        source: str,
+        description: str,
+        title: str | None = None,
+        breach_date: str = "Unknown",
+        is_verified: bool = False,
+        data_classes: list[str] | None = None,
+        metadata: dict[str, object] | None = None,
+    ) -> BreachResult:
+        """A sensitive hit for an email address; *title* defaults to *name*."""
+        return cls(
+            name=name,
+            title=name if title is None else title,
+            breach_date=breach_date,
+            description=description,
+            data_classes=["Email addresses"] if data_classes is None else data_classes,
+            is_verified=is_verified,
+            is_sensitive=True,
+            source=source,
+            metadata={} if metadata is None else metadata,
+        )
+
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
             "Name": self.name,
@@ -52,6 +83,25 @@ class BreachResult:
         if self.metadata:
             data["Metadata"] = self.metadata
         return data
+
+
+def guarded_query(label: str) -> Callable:
+    """Make a source query method record any exception and return ``[]``.
+
+    The failure is logged at DEBUG as ``"<label> failed: ..."``; without this
+    guard ``BreachSource.query`` would log the same failure at ERROR.
+    """
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(self, *args, **kwargs):
+            try:
+                return func(self, *args, **kwargs)
+            except Exception as exc:
+                self._record_failure(exc)
+                logger.debug(f"{label} failed: {type(exc).__name__}")
+                return []
+        return wrapper
+    return decorator
 
 
 class BreachSource(ABC):
@@ -80,7 +130,7 @@ class BreachSource(ABC):
             results = self._query(email)
             return results or []
         except Exception as exc:
-            logger.error(f"Breach source '{self.name}' query failed: {exc}")
+            logger.error(f"Breach source '{self.name}' query failed: {type(exc).__name__}")
             self._record_failure(exc)
             return []
 
@@ -96,6 +146,17 @@ class BreachSource(ABC):
         if response.status_code not in no_data_codes:
             self._record_failure(f"HTTP {response.status_code}")
         return False
+
+    def _request(self, method: str, url: str, **kwargs) -> requests.Response | None:
+        """Send the request, wait out the rate limit, return the response if usable.
+
+        ``None`` means "no data" or a recorded failure (see ``_response_ok``).
+        ``requests.get``/``requests.post`` and ``time.sleep`` are looked up at
+        call time, so replacing them on the modules takes effect.
+        """
+        response = getattr(requests, method)(url, **kwargs)
+        time.sleep(self.rate_limit_delay)
+        return response if self._response_ok(response) else None
 
     def health_check(self) -> SourceHealth:
         """Check source health. Never raises; returns unavailable on error."""

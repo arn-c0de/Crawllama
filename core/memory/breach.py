@@ -3,9 +3,12 @@ Breach intelligence mixin for the memory store.
 Handles breach/vulnerability data for email addresses.
 """
 
+from copy import deepcopy
+
 from utils.logger import Logger
 
 from .constants import find_email_entry, now_iso
+from .persistence import serialized_update
 
 logger = Logger.get(__name__)
 
@@ -33,6 +36,7 @@ class BreachIntelMixin:
         """Stored entry for *email* (already normalized), or None."""
         return find_email_entry(self.data, email)
 
+    @serialized_update
     def update_email_breach_info(self, email: str, breach_info: dict, vuln_info: dict | None = None) -> bool:
         """
         Update breach/vulnerability information for an email.
@@ -55,7 +59,6 @@ class BreachIntelMixin:
 
         metadata = dict(entry.get("metadata") or {})
         stored = dict(metadata.get("breach_data") or {})
-        metadata["breach_data"] = stored
         now = now_iso()
         stored['last_attempted'] = now
 
@@ -94,6 +97,7 @@ class BreachIntelMixin:
                 'breach_sources': vuln_info.get('breach_sources', [])[:MAX_STORED_BREACH_SOURCES]
             }
 
+        metadata["breach_data"] = deepcopy(stored)
         emails = self.data["emails"].copy()
         emails[emails.index(entry)] = {**entry, "metadata": metadata, "last_updated": now}
         if not self._replace_category("emails", emails):
@@ -169,7 +173,7 @@ class BreachIntelMixin:
                 summary['status'] = 'UNKNOWN'
             result['breach_summary'] = summary
 
-        return result
+        return deepcopy(result)
 
     def format_email_breach_report(self, email: str) -> str:
         """

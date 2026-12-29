@@ -136,3 +136,34 @@ def test_clear_all_only_clears_each_store_once(tmp_path, monkeypatch):
     store.clear_all.assert_called_once()
     agent.cache.clear.assert_called_once()
     assert not MemoryStore(store.memory_file).get_all_notes()
+
+
+def test_external_change_during_memory_serialization_wins(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "memory.json"
+    store = MemoryStore(str(path))
+    assert store.add_note("initial")
+    original = store.data
+    dump = json.dump
+
+    def replace(*args, **kwargs):
+        dump(*args, **kwargs)
+        path.write_text('{"notes":[{"text":"external"}]}')
+
+    monkeypatch.setattr(json, "dump", replace)
+    assert not store.add_note("stale")
+    assert store.data is original
+    assert not list(tmp_path.glob("*.tmp"))
+    store.refresh_if_changed()
+    assert [row["text"] for row in store.get_all_notes()] == ["external"]
+
+
+def test_export_cannot_replace_active_memory(tmp_path):
+    path = tmp_path / "memory.json"
+    store = MemoryStore(str(path))
+    assert store.add_note("saved")
+    before = path.read_bytes()
+    assert not store.export_to_json(str(path))
+    assert path.read_bytes() == before
+    assert store.add_note("next")

@@ -6,7 +6,10 @@ of various system components like performance trackers, alert systems, loaders, 
 import logging
 import threading
 from collections.abc import Callable
+from functools import partial
 from typing import Any
+
+from utils.pending_loads import PendingLoads
 
 logger = logging.getLogger("crawllama")
 
@@ -21,6 +24,7 @@ class GlobalRegistry:
     # registry and the API holding different instances.
     _delegated: set[str] = set()
     _lock = threading.Lock()
+    _loads = PendingLoads(_lock)
     
     @classmethod
     def register_factory(cls, name: str, factory: Callable[[], Any]) -> None:
@@ -32,6 +36,7 @@ class GlobalRegistry:
             factory: Factory function that creates the instance
         """
         with cls._lock:
+            cls._loads.invalidate(name)
             cls._factories[name] = factory
             cls._delegated.discard(name)
             logger.debug(f"Registered factory: {name}")
@@ -52,26 +57,20 @@ class GlobalRegistry:
             ValueError: If no factory registered and none provided
         """
         with cls._lock:
-            # Return cached instance if available
             if name in cls._instances:
-                logger.debug(f"Using cached instance: {name}")
                 return cls._instances[name]
-            
-            if name in cls._delegated and factory is None:
-                return cls._factories[name]()
-
-            # Get factory
-            factory_func = factory or cls._factories.get(name)
-            if factory_func is None:
+            create = cls._factories.get(name) if factory is None else factory
+            if create is None:
                 raise ValueError(f"No factory registered for '{name}'")
-            
-            # Create and cache instance
-            logger.info(f"Creating instance: {name}")
-            instance = factory_func()
-            cls._instances[name] = instance
-            
-            return instance
-    
+            if name in cls._delegated and factory is None:
+                load = create
+            else:
+                def publish(instance):
+                    cls._instances[name] = instance
+
+                load = cls._loads.reserve(name, create, publish)
+        return load()
+
     @classmethod
     def set(cls, name: str, instance: Any) -> None:
         """
@@ -82,6 +81,7 @@ class GlobalRegistry:
             instance: Instance to store
         """
         with cls._lock:
+            cls._loads.invalidate(name)
             cls._instances[name] = instance
             logger.debug(f"Set instance: {name}")
     
@@ -94,47 +94,37 @@ class GlobalRegistry:
             name: Specific instance name, or None for all
         """
         with cls._lock:
-            if name:
-                if name in cls._instances:
-                    del cls._instances[name]
-                    logger.info(f"Cleared instance: {name}")
-            else:
+            cls._loads.invalidate(name)
+            if name is None:
                 cls._instances.clear()
-                logger.info("Cleared all instances")
+            else:
+                cls._instances.pop(name, None)
             delegated = [n for n in cls._delegated if name in (None, n)]
-        for delegated_name in delegated:
-            # Reset the underlying singleton too (outside the registry lock:
-            # its cache_clear takes its own lock). Shut the current instance
-            # down first, so plugin shutdown/cleanup hooks run and their
-            # modules leave sys.modules instead of lingering unreachable.
-            singleton = _DELEGATED_SINGLETONS.get(delegated_name, lambda: None)()
-            peek = getattr(singleton, "peek", None)
-            current = peek() if peek else None
-            shutdown = getattr(current, "shutdown_all", None)
-            if callable(shutdown):
+        for key in delegated:
+            if key not in _SHARED:
+                continue
+            current = _accessor(key).take()
+            cleanup = _CLEANUP.get(key)
+            if current is not None and cleanup:
                 try:
-                    shutdown()
-                except Exception as e:
-                    logger.error(f"Error shutting down {delegated_name}: {e}")
-            cache_clear = getattr(singleton, "cache_clear", None)
-            if cache_clear:
-                cache_clear()
-    
-    @classmethod
-    def has(cls, name: str) -> bool:
-        """Check if instance exists in registry."""
-        with cls._lock:
-            return name in cls._instances or cls._delegated_is_initialized(name)
+                    cleanup(current)
+                except Exception as exc:
+                    logger.error("Error shutting down %s (%s)", key, type(exc).__name__)
 
     @classmethod
-    def _delegated_is_initialized(cls, name: str) -> bool:
-        singleton = _DELEGATED_SINGLETONS.get(name)
-        return name in cls._delegated and singleton is not None and singleton().peek() is not None
+    def has(cls, name: str) -> bool:
+        """Check existence without initializing a component."""
+        with cls._lock:
+            if name in cls._instances:
+                return True
+            delegated = name in cls._delegated
+        return delegated and name in _SHARED and _accessor(name).peek() is not None
 
     @classmethod
     def register_delegated(cls, name: str, factory: Callable[[], Any]) -> None:
         """Register a factory that is a singleton itself (see ``_delegated``)."""
         with cls._lock:
+            cls._loads.invalidate(name)
             cls._factories[name] = factory
             cls._delegated.add(name)
             cls._instances.pop(name, None)
@@ -143,58 +133,39 @@ class GlobalRegistry:
     def list_instances(cls) -> list:
         """Get list of all registered instance names."""
         with cls._lock:
-            return list(cls._instances) + [
-                name for name in cls._delegated
-                if name not in cls._instances and cls._delegated_is_initialized(name)
-            ]
-    
+            names = list(cls._instances)
+            delegated = sorted(cls._delegated.difference(names))
+        return names + [name for name in delegated if cls.has(name)]
+
     @classmethod
-    def list_factories(cls) -> list:
-        """Get list of all registered factory names."""
-        return list(cls._factories.keys())
+    def list_factories(cls) -> list[str]:
+        with cls._lock:
+            return list(cls._factories)
 
 
-# ========== Pre-registered Factories ==========
-
-def _create_performance_tracker():
-    """Factory for PerformanceTracker."""
-    from core.health import PerformanceTracker
-    return PerformanceTracker()
-
-
-def _create_alert_system():
-    """Factory for AlertSystem."""
-    from core.health import AlertSystem
-    return AlertSystem()
-
-
-def _create_system_monitor():
-    """Factory for SystemMonitor."""
-    from core.health import SystemMonitor
-    monitor = SystemMonitor(update_interval=1.0)
-    monitor.start()
-    return monitor
+# Resolve accessors lazily so importing the registry starts no components.
+_SHARED = {
+    "plugin_manager": "core.plugins",
+    "unified_loader": "core.unified_loader",
+    "performance_tracker": "core.health.integration",
+    "alert_system": "core.health.integration",
+    "system_monitor": "core.health.integration",
+}
+_CLEANUP = {
+    "plugin_manager": lambda manager: manager.shutdown_all(),
+    "system_monitor": lambda monitor: monitor.stop(),
+    "unified_loader": lambda loader: loader.clear_cache(),
+}
 
 
-def _create_unified_loader():
-    """Factory for UnifiedLoader."""
-    from core.unified_loader import UnifiedLoader
-    return UnifiedLoader()
+def _accessor(name: str):
+    from importlib import import_module
+
+    return getattr(import_module(_SHARED[name]), f"get_{name}")
 
 
-def _create_plugin_manager():
-    """Factory for PluginManager (the same instance the API uses)."""
-    from core.plugins import get_plugin_manager as _shared_plugin_manager
-    return _shared_plugin_manager()
-
-
-def _shared_plugin_manager_singleton():
-    """The lazy singleton behind ``_create_plugin_manager`` (for clearing it)."""
-    from core.plugins import get_plugin_manager as _shared_plugin_manager
-    return _shared_plugin_manager
-
-
-_DELEGATED_SINGLETONS = {"plugin_manager": _shared_plugin_manager_singleton}
+def _shared_instance(name: str):
+    return _accessor(name)()
 
 
 def _create_safe_fetcher():
@@ -204,30 +175,12 @@ def _create_safe_fetcher():
 
 
 # Register default factories
-GlobalRegistry.register_factory("performance_tracker", _create_performance_tracker)
-GlobalRegistry.register_factory("alert_system", _create_alert_system)
-GlobalRegistry.register_factory("system_monitor", _create_system_monitor)
-GlobalRegistry.register_factory("unified_loader", _create_unified_loader)
-GlobalRegistry.register_delegated("plugin_manager", _create_plugin_manager)
+for _name in _SHARED:
+    GlobalRegistry.register_delegated(_name, partial(_shared_instance, _name))
 GlobalRegistry.register_factory("safe_fetcher", _create_safe_fetcher)
 
 
 # ========== Convenience Functions ==========
-
-def get_performance_tracker():
-    """Get or create global PerformanceTracker instance."""
-    return GlobalRegistry.get("performance_tracker")
-
-
-def get_alert_system():
-    """Get or create global AlertSystem instance."""
-    return GlobalRegistry.get("alert_system")
-
-
-def get_system_monitor():
-    """Get or create global SystemMonitor instance."""
-    return GlobalRegistry.get("system_monitor")
-
 
 def get_unified_loader():
     """Get or create global UnifiedLoader instance."""
@@ -237,8 +190,3 @@ def get_unified_loader():
 def get_plugin_manager():
     """Get or create global PluginManager instance."""
     return GlobalRegistry.get("plugin_manager")
-
-
-def get_safe_fetcher():
-    """Get or create global SafeFetcher instance."""
-    return GlobalRegistry.get("safe_fetcher")
