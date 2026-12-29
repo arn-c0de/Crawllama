@@ -7,8 +7,14 @@ import re
 from rich.panel import Panel
 
 from _version import __version__ as VERSION
-from cli.bootstrap import fetch_local_ollama_models, save_config
-from cli.context_display import show_context_status
+from cli.bootstrap import (
+    _with_default_tag,
+    active_config_path,
+    config_for_saving,
+    fetch_local_ollama_models,
+    save_config,
+)
+from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.providers import configured_provider
 from cli.settings_editor import edit_settings, show_settings
@@ -41,7 +47,6 @@ COMMAND_DESCRIPTIONS = {
     "exit": "Exit",
     "quit": "Exit",
 }
-BUILTIN_COMMANDS = tuple(COMMAND_DESCRIPTIONS)
 
 _COMMAND_LIKE = re.compile(r"^[A-Za-z][\w-]*$")
 
@@ -96,8 +101,16 @@ def _report_unknown_command(query: str) -> bool:
     return True
 
 
-def _print_interactive_banner() -> None:
+def _print_interactive_banner(*, enable_web: bool = True) -> None:
     """Show the interactive mode welcome banner with the current version."""
+    if not enable_web:
+        console.print(Panel.fit(
+            f"[bold cyan]CrawlLama v{VERSION}[/bold cyan]\n"
+            "Web search and multi-hop routing disabled.\n"
+            "Type [yellow]/help[/yellow] for commands or [yellow]/exit[/yellow] to quit.",
+            border_style="cyan",
+        ))
+        return
     console.print(Panel.fit(
         f"[bold cyan]CrawlLama v{VERSION} - AI Search Agent with Adaptive Intelligence[/bold cyan]\n"
         "Intelligent agent selection based on query complexity.\n\n"
@@ -144,7 +157,7 @@ def _print_help() -> None:
         "  [cyan]/restart[/cyan]           - Restart agent (reload config)\n"
         "  [cyan]/plugins[/cyan]           - Show loaded plugins and their commands\n"
         "  [cyan]/exit, /quit[/cyan]        - Exit program\n\n"
-        "[bold yellow][AI] Adaptive Intelligence (Always Active):[/bold yellow]\n"
+        "[bold yellow][AI] Adaptive Intelligence (when web search is enabled):[/bold yellow]\n"
         "  [dim]Automatically selects best agent based on query complexity:[/dim]\n"
         "  [dim]• [green]LOW[/green] complexity  → SearchAgent (fast, direct answers)[/dim]\n"
         "  [dim]• [yellow]MID[/yellow] complexity  → MultiHopAgent (1 hop, moderate reasoning)[/dim]\n"
@@ -241,18 +254,12 @@ def _cmd_clear_all(agent: SearchAgent) -> None:
     console.clear()
     console.print("[cyan]Clearing all data...[/cyan]\n")
 
-    # Clear session (conversation history + search results)
-    stats = agent.clear_session()
-    console.print("[green][OK] Session cleared:[/green]")
+    stats = agent.clear_session(clear_memory=True)
+    console.print("[green][OK] Session cleared[/green]")
     _print_deleted_session_counts(stats)
-
-    # Clear cache
-    cache_count = _clear_agent_cache(agent)
+    cache_count = stats["cache_files"] if agent.cache is not None else _clear_agent_cache(agent)
     console.print(f"[green][OK] Cache cleared: {cache_count} files deleted[/green]")
-
-    # Clear memory store (force clear regardless of auto_clear_on_clear setting)
-    memory_count = agent.clear_memory()
-    console.print(f"[green][OK] Memory Store cleared: {memory_count} entries deleted[/green]")
+    console.print(f"[green][OK] Memory Store cleared: {stats['memory_entries']} entries deleted[/green]")
 
     console.print("\n[bold green]✓ All data cleared successfully![/bold green]\n")
 
@@ -309,7 +316,10 @@ def _cmd_export_report(agent: SearchAgent, query: str) -> None:
     parts = query.strip().split()
     fmt = parts[1].lower() if len(parts) > 1 and parts[1].lower() in ("md", "txt") else "md"
 
-    result = export_report(agent.session.conversation_history, fmt)
+    result = export_report(
+        agent.session.conversation_history, fmt,
+        full_response=getattr(agent.session, "last_full_response", None),
+    )
 
     if result["success"]:
         console.print(f"[green][OK] Report exported ({result['format'].upper()}):[/green]")
@@ -330,7 +340,8 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     if not confirm("\n[cyan]Save settings?[/cyan]"):
         return None
 
-    save_config(agent.config)
+    # the file the session was started with, not ./config.json; without --model
+    save_config(config_for_saving(agent.config), active_config_path())
 
     if confirm("\n[cyan]Restart agent to apply changes?[/cyan]"):
         console.print("[yellow]Agent is restarting...[/yellow]")
@@ -372,7 +383,7 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
     if wanted == current:
         console.print(f"[yellow]Model is already {current}.[/yellow]")
         return None
-    if installed and wanted not in installed:
+    if installed and _with_default_tag(wanted) not in {_with_default_tag(m) for m in installed}:
         console.print(
             f"[red]Model '{wanted}' is not installed.[/red] "
             f"[dim]Run: ollama pull {wanted}[/dim]"
@@ -380,7 +391,7 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
         return None
 
     llm["model"] = wanted
-    save_config(agent.config)
+    save_config(config_for_saving(agent.config), active_config_path())
     console.print(f"[green]Model changed: {current} → {wanted}. Agent is restarting...[/green]")
     return "restart"
 
@@ -393,6 +404,21 @@ def _cmd_restart(agent: SearchAgent) -> None:
     if confirm("[cyan]Save session before restart?[/cyan]"):
         agent.save_session()
         console.print("[green][OK] Session saved[/green]")
+
+
+# Commands that only call ``handler(agent)``. Handlers are stored by name and
+# looked up at call time, so a replaced module attribute (tests) takes effect.
+_AGENT_COMMANDS = {
+    "clear": "_cmd_clear_session",
+    "stats": "_cmd_show_stats",
+    "status": "show_context_status",
+    "clear-cache": "_clear_cache",
+    "clear-memory": "_cmd_clear_memory",
+    "memory-clear": "_cmd_clear_memory",
+    "clear-all": "_cmd_clear_all",
+    "save": "_cmd_save_session",
+    "load": "_cmd_load_session",
+}
 
 
 def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
@@ -422,36 +448,12 @@ def _handle_interactive_command(agent: SearchAgent, query: str) -> str | None:
         _print_command_list()
         return "handled"
 
-    if command == "clear":
-        _cmd_clear_session(agent)
-        return "handled"
-
-    if command == "stats":
-        _cmd_show_stats(agent)
-        return "handled"
-
-    if command == "status":
-        show_context_status(agent)
-        return "handled"
-
-    if command == "clear-cache":
-        _clear_cache(agent)
-        return "handled"
-
-    if command in ["clear-memory", "memory-clear"]:
-        _cmd_clear_memory(agent)
-        return "handled"
-
-    if command == "clear-all":
-        _cmd_clear_all(agent)
-        return "handled"
-
-    if command == "save":
-        _cmd_save_session(agent)
-        return "handled"
-
-    if command == "load":
-        _cmd_load_session(agent)
+    handler_name = _AGENT_COMMANDS.get(command)
+    if handler_name:
+        try:
+            globals()[handler_name](agent)
+        except OSError:
+            console.print("[red]The command could not finish. Check file permissions and available disk space.[/red]")
         return "handled"
 
     # "speichere ab" is the German export keyword (kept to parse German user input)

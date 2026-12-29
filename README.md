@@ -72,7 +72,7 @@ uv sync
 uv sync --extra api        # FastAPI + Uvicorn server
 uv sync --extra osint      # phonenumbers, dnspython, ...
 uv sync --extra openai     # OpenAI SDK + httpx[socks] (also: anthropic, groq)
-uv sync --extra linkedin   # Optional LinkedIn API (review LinkedIn ToS)
+uv sync --extra linkedin   # Optional LinkedIn API (Python 3.12+, review LinkedIn ToS)
 uv sync --extra testing    # pytest suite + pytest-json-report
 uv sync --extra all        # All common runtime extras (excludes linkedin)
 
@@ -127,7 +127,7 @@ For full platform instructions, disk space estimates, and troubleshooting, see [
 # Direct query (adaptive routing picks SearchAgent or MultiHop automatically)
 ./run.sh "Compare Python and Rust for CLI tooling"
 
-# Offline mode / model override / Tor mode
+# Disable web search / model override / Tor mode
 ./run.sh --no-web "Explain photosynthesis"
 ./run.sh --model qwen3:4b "Quick summary of HTTP/3"
 TOR_MODE=1 ./run.sh "Check latest privacy news"
@@ -144,7 +144,7 @@ TOR_MODE=1 ./run.sh "Check latest privacy news"
 | Flag | Description |
 |------|-------------|
 | `--config PATH` | Path to configuration file (default: `config.json`) |
-| `--no-web` | Offline mode (disable web search) |
+| `--no-web` | Disable search tools and multi-hop routing. A configured cloud model still uses the network. |
 | `--model MODEL` | Override LLM model (e.g. `qwen3:8b`, `gpt-4o-mini`) |
 | `--debug` | Enable debug logging |
 | `--stats` | Print agent statistics and exit |

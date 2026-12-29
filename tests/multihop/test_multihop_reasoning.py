@@ -71,156 +71,82 @@ class TestMultiHopReasoning:
         assert agent.confidence_threshold == 0.7
         assert agent.graph is not None
 
-    @patch('core.llm_client.OllamaClient')
-    @patch('core.langgraph_agent.ToolRegistry')
-    def test_simple_query(self, mock_tool_reg, mock_ollama, mock_config):
-        """Test simple query that doesn't need multi-hop."""
+    @pytest.fixture
+    def make_agent(self, mock_config, mock_llm_client, mock_tool_registry):
         from core.langgraph_agent import MultiHopReasoningAgent
 
-        # Mock LLM responses
-        mock_ollama_instance = Mock()
-        mock_ollama_instance.generate = Mock(side_effect=[
-            "Initial search result",  # Initial search
-            "VOLLSTÄNDIG: JA\nFEHLENDE_INFO: None\nVERTRAUEN: 90",  # Analysis
-            "Final answer to the question"  # Synthesis
+        def build(replies, max_hops=3):
+            mock_llm_client.generate.side_effect = replies
+            with (
+                patch("core.llm_client.OllamaClient", return_value=mock_llm_client),
+                patch("core.langgraph_agent.ToolRegistry", return_value=mock_tool_registry),
+            ):
+                return MultiHopReasoningAgent(config=mock_config, max_hops=max_hops)
+
+        with patch("core.langgraph_agent.consult_plugin_tools", return_value=None):
+            yield build
+
+    def test_simple_query(self, make_agent):
+        agent = make_agent([
+            "COMPLETE: YES\nCONFIDENCE: 90",
+            "Final answer to the question",
+            "COMPLETE: YES\nQUALITY: 90",
         ])
-        mock_ollama.return_value = mock_ollama_instance
-
-        # Mock tool registry
-        mock_tool = Mock()
-        mock_tool.name = "web_search"
-        mock_tool.func = Mock(return_value="Search result")
-        mock_tool_reg_instance = Mock()
-        mock_tool_reg_instance.get_tools.return_value = [mock_tool]
-        mock_tool_reg.return_value = mock_tool_reg_instance
-
-        agent = MultiHopReasoningAgent(config=mock_config, max_hops=3)
-
         result = agent.query("Was ist Python?")
+        assert result["answer"] == "Final answer to the question"
+        assert result["steps"] == 1
+        assert result["search_queries"] == ["Was ist Python?"]
+        assert agent.llm.generate.call_count == 3
 
-        assert result["answer"] is not None
-        assert result["steps"] >= 0
-        assert isinstance(result["search_queries"], list)
-        assert isinstance(result["reasoning_path"], list)
-
-    @patch('core.llm_client.OllamaClient')
-    @patch('core.langgraph_agent.ToolRegistry')
-    def test_complex_multihop_query(self, mock_tool_reg, mock_ollama, mock_config):
-        """Test complex query requiring multiple hops."""
-        from core.langgraph_agent import MultiHopReasoningAgent
-
-        # Simulate multi-hop scenario
-        mock_ollama_instance = Mock()
-        # NOTE: markers must match the actual (English) analysis/critique prompts
-        # the agent emits (COMPLETE/CONFIDENCE). The search nodes call the tool,
-        # not the LLM, so only LLM (generate) calls appear here in order:
-        # analyze#1 -> follow-up-query -> analyze#2 -> synthesize -> critique
-        # (the router node makes no LLM call).
-        mock_ollama_instance.generate = Mock(side_effect=[
-            "COMPLETE: NO\nMISSING_INFO: Need more details\nCONFIDENCE: 40",  # analyze #1 -> continue
-            "Follow-up query",  # follow-up query generation
-            "COMPLETE: YES\nMISSING_INFO: None\nCONFIDENCE: 85",  # analyze #2 -> complete
-            "Comprehensive final answer",  # synthesis
-            "COMPLETE: YES\nQUALITY: 90\nIMPROVEMENT: None",  # critique
+    def test_complex_multihop_query(self, make_agent, mock_tool_registry):
+        agent = make_agent([
+            "COMPLETE: NO\nMISSING_INFO: Need more details\nCONFIDENCE: 40",
+            "Follow-up query",
+            "COMPLETE: YES\nCONFIDENCE: 85",
+            "Comprehensive final answer",
+            "COMPLETE: YES\nQUALITY: 90",
         ])
-        mock_ollama.return_value = mock_ollama_instance
+        mock_tool_registry.get_tools()[0].func.side_effect = [
+            [{"title": "Python", "url": "https://example.com/python", "snippet": "First source"}],
+            [{"title": "JavaScript", "url": "https://example.com/js", "snippet": "Second source"}],
+        ]
+        question = "Compare Python and JavaScript for web development"
+        result = agent.query(question)
+        assert result["steps"] == 2
+        assert result["search_queries"] == [question, "Follow-up query"]
+        assert result["answer"] == "Comprehensive final answer"
+        prompt = agent.llm.generate.call_args_list[3].args[0]
+        assert "First source" in prompt and "Second source" in prompt
 
-        # Mock tool
-        mock_tool = Mock()
-        mock_tool.name = "web_search"
-        mock_tool.func = Mock(return_value=[
-            {"title": "Python vs JavaScript", "url": "https://example.com/python-js", "snippet": "Comparison of Python and JavaScript for web development."},
-            {"title": "Web Development Languages", "url": "https://example.com/web-langs", "snippet": "Overview of popular web development languages."}
-        ])
-        mock_tool_reg_instance = Mock()
-        mock_tool_reg_instance.get_tools.return_value = [mock_tool]
-        mock_tool_reg.return_value = mock_tool_reg_instance
-
-        agent = MultiHopReasoningAgent(config=mock_config, max_hops=3)
-
-        result = agent.query("Compare Python and JavaScript for web development")
-
-        # Should have performed multiple steps
-        assert result["steps"] >= 2
-        assert len(result["search_queries"]) >= 2
-        assert result["answer"] is not None
-
-    @patch('core.llm_client.OllamaClient')
-    @patch('core.langgraph_agent.ToolRegistry')
-    def test_max_hops_limit(self, mock_tool_reg, mock_ollama, mock_config):
-        """Test that agent respects max hops limit."""
-        from core.langgraph_agent import MultiHopReasoningAgent
-
-        # Always say we need more info
-        mock_ollama_instance = Mock()
-        mock_ollama_instance.generate = Mock(side_effect=[
-            "",
-            "VOLLSTÄNDIG: NEIN\nFEHLENDE_INFO: Need more\nVERTRAUEN: 30",
+    def test_max_hops_limit(self, make_agent):
+        agent = make_agent([
+            "COMPLETE: NO\nCONFIDENCE: 30",
             "query 1",
-            "",
-            "VOLLSTÄNDIG: NEIN\nFEHLENDE_INFO: Still need more\nVERTRAUEN: 40",
-            "query 2",
-            "",
-            "VOLLSTÄNDIG: NEIN\nFEHLENDE_INFO: Still need more\nVERTRAUEN: 50",
-            "Final answer despite low confidence"  # Synthesis
-        ])
-        mock_ollama.return_value = mock_ollama_instance
-
-        mock_tool = Mock()
-        mock_tool.name = "web_search"
-        mock_tool.func = Mock(return_value="Result")
-        mock_tool_reg_instance = Mock()
-        mock_tool_reg_instance.get_tools.return_value = [mock_tool]
-        mock_tool_reg.return_value = mock_tool_reg_instance
-
-        agent = MultiHopReasoningAgent(config=mock_config, max_hops=2)
-
+            "COMPLETE: NO\nCONFIDENCE: 40",
+            "Final answer despite low confidence",
+            "COMPLETE: NO\nQUALITY: 30",
+        ], max_hops=2)
         result = agent.query("Complex question")
+        assert result["answer"] == "Final answer despite low confidence"
+        assert result["steps"] == 2
+        assert result["search_queries"] == ["Complex question", "query 1"]
+        assert agent.llm.generate.call_count == 5
 
-        # Should not exceed max_hops
-        assert result["steps"] <= 2
-
-    @patch('core.llm_client.OllamaClient')
-    @patch('core.langgraph_agent.ToolRegistry')
-    def test_confidence_improvement(self, mock_tool_reg, mock_ollama, mock_config):
-        """Test that confidence increases with more information."""
-        from core.langgraph_agent import MultiHopReasoningAgent
-
-        confidences = []
-
-        def mock_generate(prompt, **kwargs):
-            if "VERTRAUEN" in prompt or "QUALITÄT" in prompt:
-                # Simulate increasing confidence
-                if len(confidences) == 0:
-                    confidences.append(50)
-                    return "VOLLSTÄNDIG: NEIN\nVERTRAUEN: 50"
-                else:
-                    confidences.append(85)
-                    return "VOLLSTÄNDIG: JA\nVERTRAUEN: 85"
-            elif "Folge-Suchanfrage" in prompt:
-                return "specific follow-up query"
-            elif "Synthesise" in prompt or "Antworte" in prompt:
-                return "Final comprehensive answer"
-            else:
-                return "KOMPLEX"
-
-        mock_ollama_instance = Mock()
-        mock_ollama_instance.generate = Mock(side_effect=mock_generate)
-        mock_ollama.return_value = mock_ollama_instance
-
-        mock_tool = Mock()
-        mock_tool.name = "web_search"
-        mock_tool.func = Mock(return_value="Informative result")
-        mock_tool_reg_instance = Mock()
-        mock_tool_reg_instance.get_tools.return_value = [mock_tool]
-        mock_tool_reg.return_value = mock_tool_reg_instance
-
-        agent = MultiHopReasoningAgent(config=mock_config, max_hops=3)
-
+    def test_confidence_improvement(self, make_agent):
+        agent = make_agent([
+            "COMPLETE: YES\nCONFIDENCE: 60",
+            "First answer",
+            "COMPLETE: NO\nQUALITY: 50",
+            "specific follow-up query",
+            "COMPLETE: YES\nCONFIDENCE: 80",
+            "Final comprehensive answer",
+            "COMPLETE: YES\nQUALITY: 85",
+        ])
         result = agent.query("Question requiring research")
-
-        # Confidence should improve
-        assert result["confidence"] > 0
+        assert result["steps"] == 2
+        assert result["answer"] == "Final comprehensive answer"
+        assert result["confidence"] == pytest.approx(.85)
+        assert agent.llm.generate.call_count == 7
 
 
 class TestParallelSearch:

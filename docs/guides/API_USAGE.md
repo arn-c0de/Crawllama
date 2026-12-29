@@ -209,7 +209,7 @@ curl -X POST http://localhost:8000/query \
 
 **Request Parameters:**
 - `query` (string, required): Search query
-- `use_tools` (boolean): Enable web search (default: true)
+- `use_tools` defaults to `true`. Set it to `false` to skip search tools, page retrieval and multi-hop reasoning. The configured model can still receive the question and saved context.
 - `use_multihop` (boolean): Use multi-hop reasoning (default: false)
 - `max_hops` (integer): Maximum reasoning hops, 1-5 (default: 3)
 
@@ -226,6 +226,10 @@ curl -X POST http://localhost:8000/query \
 }
 ```
 
+With tools disabled, `quelle 2` lists the saved title and URL. A question such as
+`Summarize source 2` uses that source’s saved snippet and matching cached page.
+A leading `<` requests the same behavior even when tools are enabled.
+
 #### `POST /query-adaptive` - Adaptive Query
 
 Lets the Adaptive Hopping System pick the best agent automatically based on query complexity (LOW/MID/HIGH), with confidence-based escalation.
@@ -241,6 +245,7 @@ curl -X POST http://localhost:8000/query-adaptive \
 
 **Request Parameters:**
 - `query` (string, required): Search query
+- `use_tools` defaults to `true`. Setting it to `false` forces one direct attempt, even with `force_complexity` set to `high`.
 - `force_complexity` (string, optional): Override automatic complexity detection
 - `enable_escalation` (boolean, optional): Allow escalation to a stronger agent on low confidence
 

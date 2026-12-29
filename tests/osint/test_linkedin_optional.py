@@ -131,6 +131,27 @@ class TestLinkedInApiWithMockedPackage:
         assert result[0]["name"] == "John Doe"
         assert result[0]["public_id"] == "john-doe"
 
+    def test_missing_search_fields_remain_strings(self):
+        client = MagicMock()
+        client.search_people.return_value = [{"name": None, "jobtitle": None, "location": None}]
+        with (
+            patch.object(linkedin_api_intel, "is_ready", return_value=True),
+            patch.object(linkedin_api_intel, "_get_client", return_value=client),
+        ):
+            assert linkedin_api_intel.search_people("test") == [
+                {"name": "", "headline": "", "location": "", "public_id": ""},
+            ]
+
+    def test_auth_failure_does_not_log_credentials(self, monkeypatch, caplog):
+        monkeypatch.setenv("LINKEDIN_EMAIL", "user@example.org")
+        monkeypatch.setenv("LINKEDIN_PASSWORD", "sample-secret")
+        monkeypatch.setattr(linkedin_api_intel, "LINKEDIN_API_AVAILABLE", True)
+        client = MagicMock(side_effect=RuntimeError("sample-secret"))
+        monkeypatch.setattr(linkedin_api_intel, "Linkedin", client, raising=False)
+        assert linkedin_api_intel._get_client() is None
+        client.assert_called_once()
+        assert "sample-secret" not in caplog.text
+
     def test_search_people_handles_api_error(self):
         mock_client = MagicMock()
         mock_client.search_people.side_effect = Exception("Search failed")
@@ -191,12 +212,14 @@ class TestSocialIntelLinkedInIntegration:
         social = SocialIntelligence()
         social.linkedin_api_ready = True
 
-        with patch.object(linkedin_api_intel, "get_profile", return_value={}):
+        with (
+            patch.object(linkedin_api_intel, "get_profile", return_value={}),
+            patch.object(social, "_probe_profile_url", return_value=True) as probe,
+        ):
             result = await social._check_platform_presence("test-user", "linkedin")
 
-        # API returned empty, so 'linkedin_api' was tried
-        assert "linkedin_api" in result["methods_tried"]
-        # It should have continued to try web scraping methods
+        assert result["methods_tried"][0] == "linkedin_api"
+        probe.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_non_linkedin_platforms_unaffected(self):
@@ -204,14 +227,13 @@ class TestSocialIntelLinkedInIntegration:
         social = SocialIntelligence()
         social.linkedin_api_ready = True
 
-        with patch.object(linkedin_api_intel, "get_profile") as mock_get:
-            # This will likely timeout/fail on the HTTP request, but
-            # we're just checking that get_profile is NOT called for github
-            try:
-                await social._check_platform_presence("test-user", "github")
-            except Exception:
-                pass
-            mock_get.assert_not_called()
+        with (
+            patch.object(linkedin_api_intel, "get_profile") as mock_get,
+            patch.object(social, "_probe_profile_url", return_value=True) as probe,
+        ):
+            await social._check_platform_presence("test-user", "github")
+        mock_get.assert_not_called()
+        probe.assert_awaited_once()
 
     def test_report_reflects_api_mode(self):
         """Report header changes based on LinkedIn API availability."""

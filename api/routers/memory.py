@@ -1,21 +1,21 @@
 """Memory-store endpoints (remember / recall / stats / forget)."""
 
+from collections.abc import Callable
+from copy import deepcopy
+from typing import TypeVar
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from api import runtime
-from api.dependencies import (
-    check_rate_limit,
-    get_principal_id,
-    verify_csrf_token,
-    verify_role,
-)
+from api.constants import MEMORY_CATEGORY_SINGULAR
+from api.dependencies import USER_WRITE, check_rate_limit, get_principal_id
 from api.errors import http_errors, require_available
 from api.models import ForgetRequest, MemoryRequest
 from api.validation import validate_memory_category
 from core.memory_store import MemoryStore, get_memory_store
-from core.rbac_manager import Role
 
 router = APIRouter()
+T = TypeVar("T")
 
 # Store method name patterns per singular category ("{}" is the category name)
 _METHOD_PATTERNS = {
@@ -25,19 +25,11 @@ _METHOD_PATTERNS = {
 }
 # Notes have their own "add" verb instead of remember_note()
 _METHOD_OVERRIDES = {('remember', 'note'): 'add_note'}
-_SINGULAR = {
-    'email': 'email', 'emails': 'email',
-    'phone': 'phone', 'phones': 'phone',
-    'ip': 'ip', 'ips': 'ip',
-    'username': 'username', 'usernames': 'username',
-    'domain': 'domain', 'domains': 'domain',
-    'note': 'note', 'notes': 'note',
-}
 
 
 def _store_method(store: MemoryStore, action: str, category: str):
     """Resolve the memory-store method for an action on a category, or raise 400."""
-    singular = _SINGULAR.get(category.lower())
+    singular = MEMORY_CATEGORY_SINGULAR.get(category.lower())
     if singular is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -47,105 +39,87 @@ def _store_method(store: MemoryStore, action: str, category: str):
     return getattr(store, name)
 
 
-def _require_memory_store() -> MemoryStore:
-    require_available(runtime.memory_store, "Memory store not available")
-    return get_memory_store()
+def _outcome(success: bool, ok: str, failed: str, **fields) -> dict:
+    """Response for a store operation; *fields* sit between status and message."""
+    return {
+        "status": "success" if success else "failed",
+        **fields,
+        "message": ok if success else failed,
+    }
+
+
+async def _run_memory(principal_id: str, detail: str, operation: Callable[[MemoryStore], T]) -> T:
+    """Resolve the caller's store inside the worker holding its file lock."""
+    def run():
+        require_available(runtime.memory_store, "Memory store not available")
+        return operation(get_memory_store())
+
+    with http_errors(detail):
+        return await runtime.run_memory_operation(run, principal_id=principal_id)
 
 
 @router.get("/memory", dependencies=[Depends(check_rate_limit)])
-def get_memory(principal_id: str = Depends(get_principal_id)):
+async def get_memory(principal_id: str = Depends(get_principal_id)):
     """Get all memory store entries."""
-    with http_errors("Failed to retrieve memory data"), runtime.principal_memory(principal_id):
-        store = _require_memory_store()
-
-        return {
-            "status": "success",
-            "data": store.get_all()
-        }
+    data = await _run_memory(principal_id, "Failed to retrieve memory data", lambda store: deepcopy(store.get_all()))
+    return {"status": "success", "data": data}
 
 
-@router.post("/memory/remember", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
-def remember(request: MemoryRequest, principal_id: str = Depends(get_principal_id)):
+@router.post("/memory/remember", dependencies=USER_WRITE)
+async def remember(request: MemoryRequest, principal_id: str = Depends(get_principal_id)):
     """Remember a value in memory store."""
-    with http_errors("Failed to store memory"), runtime.principal_memory(principal_id):
-        store = _require_memory_store()
-
-        # Validate category
+    def write(store: MemoryStore):
         validate_memory_category(request.category)
+        return _store_method(store, "remember", request.category)(request.value)
 
-        method = _store_method(store, 'remember', request.category)
-        success = method(request.value)
-
-        return {
-            "status": "success" if success else "failed",
-            "category": request.category,
-            "value": request.value,
-            "message": f"Remembered {request.category}: {request.value}" if success else "Failed to remember"
-        }
+    success = await _run_memory(principal_id, "Failed to store memory", write)
+    return _outcome(
+        success, f"Remembered {request.category}: {request.value}", "Failed to remember",
+        category=request.category, value=request.value,
+    )
 
 
 @router.get("/memory/recall/{category}", dependencies=[Depends(check_rate_limit)])
-def recall(category: str, principal_id: str = Depends(get_principal_id)):
+async def recall(category: str, principal_id: str = Depends(get_principal_id)):
     """Recall values from memory store by category."""
-    with http_errors("Failed to retrieve memory"), runtime.principal_memory(principal_id):
-        store = _require_memory_store()
-
-        # Validate category
+    def read(store: MemoryStore):
         validate_memory_category(category)
+        return deepcopy(_store_method(store, "recall", category)())
 
-        results = _store_method(store, 'recall', category)()
-
-        return {
-            "status": "success",
-            "category": category,
-            "count": len(results),
-            "results": results
-        }
+    results = await _run_memory(principal_id, "Failed to retrieve memory", read)
+    return {"status": "success", "category": category, "count": len(results), "results": results}
 
 
 @router.get("/memory/stats", dependencies=[Depends(check_rate_limit)])
-def memory_stats(principal_id: str = Depends(get_principal_id)):
+async def memory_stats(principal_id: str = Depends(get_principal_id)):
     """Get memory store statistics."""
-    with http_errors("Failed to get memory statistics"), runtime.principal_memory(principal_id):
-        store = _require_memory_store()
-
-        summary = store.get_summary()
-
-        return {
-            "status": "success",
-            "summary": summary
-        }
+    summary = await _run_memory(principal_id, "Failed to get memory statistics", lambda store: store.get_summary())
+    return {"status": "success", "summary": summary}
 
 
-@router.delete("/memory/forget", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
-def forget(request: ForgetRequest, principal_id: str = Depends(get_principal_id)):
+@router.delete("/memory/forget", dependencies=USER_WRITE)
+async def forget(request: ForgetRequest, principal_id: str = Depends(get_principal_id)):
     """Forget values from memory store."""
-    with http_errors("Failed to delete memory data"), runtime.principal_memory(principal_id):
-        store = _require_memory_store()
-
+    def delete(store: MemoryStore):
         if request.category == "all":
             # Clear all memory
             success = store.clear_all()
-            return {
-                "status": "success" if success else "failed",
-                "message": "All memory cleared" if success else "Failed to clear memory"
-            }
+            return _outcome(success, "All memory cleared", "Failed to clear memory")
 
         validate_memory_category(request.category)
 
         if request.value is not None:
             success = _store_method(store, 'forget', request.category)(request.value)
-            return {
-                "status": "success" if success else "failed",
-                "category": request.category,
-                "value": request.value,
-                "message": f"Deleted {request.category}: {request.value}" if success else "Value not found"
-            }
+            return _outcome(
+                success, f"Deleted {request.category}: {request.value}", "Value not found",
+                category=request.category, value=request.value,
+            )
 
         # Forget entire category
         success = store.clear_category(request.category)
-        return {
-            "status": "success" if success else "failed",
-            "category": request.category,
-            "message": f"Cleared {request.category} category" if success else "Failed to clear category"
-        }
+        return _outcome(
+            success, f"Cleared {request.category} category", "Failed to clear category",
+            category=request.category,
+        )
+
+    return await _run_memory(principal_id, "Failed to delete memory data", delete)

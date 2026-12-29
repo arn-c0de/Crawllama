@@ -1,34 +1,29 @@
 """Cache and session management endpoints."""
-import asyncio
-
 from fastapi import APIRouter, Depends, HTTPException
 
 from api import runtime
 from api.dependencies import (
+    ADMIN_WRITE,
+    USER_WRITE,
     check_rate_limit,
     get_principal_id,
-    verify_csrf_token,
-    verify_role,
 )
 from api.errors import http_errors
-from core.rbac_manager import Role
 
 router = APIRouter()
 
 
 async def _run_agent_session_op(method_name: str, principal_id: str):
     """Run an agent session method off the event loop, serialized with queries."""
-    return await asyncio.to_thread(
-        runtime.run_with_agent_lock, getattr(runtime.agent, method_name), principal_id=principal_id
-    )
+    return await runtime.run_agent_operation(getattr(runtime.agent, method_name), principal_id=principal_id)
 
 
-@router.post("/cache/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))])
+@router.post("/cache/clear", dependencies=ADMIN_WRITE)
 async def clear_cache():
     """Clear application cache."""
     with http_errors("Failed to clear cache"):
         if runtime.agent and runtime.agent.cache:
-            count = runtime.agent.cache.clear()
+            count = await runtime.run_agent_operation(runtime.agent.cache.clear)
             return {"status": "success", "message": f"Cache cleared ({count} entries)"}
         return {"status": "info", "message": "No cache to clear"}
 
@@ -38,7 +33,7 @@ async def cache_stats():
     """Get cache statistics."""
     with http_errors("Failed to get cache stats"):
         if runtime.agent and runtime.agent.cache:
-            stats = runtime.agent.cache.get_stats()
+            stats = await runtime.run_agent_operation(runtime.agent.cache.get_stats)
             return {
                 "status": "success",
                 "data": stats
@@ -50,7 +45,7 @@ async def cache_stats():
         }
 
 
-@router.post("/session/clear", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
+@router.post("/session/clear", dependencies=USER_WRITE)
 async def clear_session(principal_id: str = Depends(get_principal_id)):
     """Clear conversation session."""
     with http_errors("Failed to clear session"):
@@ -64,7 +59,7 @@ async def clear_session(principal_id: str = Depends(get_principal_id)):
         }
 
 
-@router.post("/session/save", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
+@router.post("/session/save", dependencies=USER_WRITE)
 async def save_session(principal_id: str = Depends(get_principal_id)):
     """Save current session."""
     with http_errors("Failed to save session"):
@@ -78,7 +73,7 @@ async def save_session(principal_id: str = Depends(get_principal_id)):
         }
 
 
-@router.post("/session/load", dependencies=[Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))])
+@router.post("/session/load", dependencies=USER_WRITE)
 async def load_session(principal_id: str = Depends(get_principal_id)):
     """Load saved session."""
     with http_errors("Failed to load session"):

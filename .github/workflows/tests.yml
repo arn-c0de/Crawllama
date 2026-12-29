@@ -14,15 +14,20 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --extra all --extra testing
+        run: uv sync --locked --all-extras
+
+      - name: Verify installed dependencies and package review list
+        run: |
+          uv pip check
+          uv run --no-sync python scripts/check_packages.py --check --output config/packages_to_check.txt
 
       - name: Lint (ruff)
         run: uv run --with ruff ruff check .

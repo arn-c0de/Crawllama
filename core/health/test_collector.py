@@ -7,11 +7,13 @@ from pathlib import Path
 from typing import Any
 
 # Category folders below the test directory, in discovery order
-CATEGORY_DIRS = ('unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'other')
+CATEGORY_DIRS = ('unit', 'integration', 'osint', 'quality', 'robustness', 'multihop', 'security', 'arena', 'other')
 
 
 class TestCollector:
     """Discovers and collects all test files in the project."""
+
+    __test__ = False  # Also imported into pytest modules under its original name.
 
     def __init__(self, test_dir: str = "tests"):
         """
@@ -79,15 +81,23 @@ class TestCollector:
 
         # Extract test functions
         functions = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name.startswith('test_'):
-                # Extract docstring
-                docstring = ast.get_docstring(node)
-                functions.append({
-                    'name': node.name,
-                    'docstring': docstring or '',
-                    'line': node.lineno
-                })
+
+        def collect(nodes, class_path: tuple[str, ...]) -> None:
+            for node in nodes:
+                if isinstance(node, ast.ClassDef):
+                    collect(node.body, class_path + (node.name,))
+                elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and node.name.startswith('test_')):
+                    functions.append({
+                        'name': node.name,
+                        # pytest node id below the file: a method needs its
+                        # class ("TestX::test_y"), or pytest cannot find it
+                        'node_id': '::'.join(class_path + (node.name,)),
+                        'docstring': ast.get_docstring(node) or '',
+                        'line': node.lineno
+                    })
+
+        collect(tree.body, ())
 
         # Extract module docstring
         module_docstring = ast.get_docstring(tree)
@@ -117,11 +127,12 @@ class TestCollector:
         """
         # First check if file is in a category subdirectory
         if filepath:
-            path_parts = Path(filepath).parts
-            # Check if any parent directory matches a category
-            for category in CATEGORY_DIRS:
-                if category in path_parts:
-                    return category
+            # Prefer the nearest category, ignoring unrelated checkout parents.
+            for parent in Path(filepath).parents:
+                if parent == self.test_dir:
+                    break
+                if parent.name in CATEGORY_DIRS:
+                    return parent.name
         
         # Fall back to filename-based categorization
         filename_lower = filename.lower()
@@ -160,23 +171,6 @@ class TestCollector:
             Total number of test functions
         """
         return sum(test['function_count'] for test in test_files)
-
-    def filter_by_category(self, test_files: list[dict[str, Any]],
-                          category: str) -> list[dict[str, Any]]:
-        """
-        Filter test files by category.
-
-        Args:
-            test_files: List of test file information
-            category: Category to filter by
-
-        Returns:
-            Filtered list of test files
-        """
-        if category.lower() == 'all':
-            return test_files
-
-        return [test for test in test_files if test['category'] == category]
 
 
 if __name__ == "__main__":

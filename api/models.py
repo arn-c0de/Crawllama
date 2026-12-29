@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from api.constants import MAX_QUERY_LENGTH
+from core.robustness import normalize_query_text
 from utils.validators import sanitize_query
 
 MAX_COMPANY_NAME_LENGTH = 200
@@ -39,12 +40,25 @@ def _optional_code(value: str | None, normalize, pattern: str, error: str) -> st
     return sanitized
 
 
-class QueryRequest(BaseModel):
-    """Query request model."""
+class _QueryOptions(BaseModel):
+    """Input shared by standard and adaptive queries."""
     query: SanitizedQuery = Field(..., description="Search query", min_length=1, max_length=MAX_QUERY_LENGTH)
+    use_tools: bool = Field(True, description="Allow search tools, page retrieval and multi-hop reasoning")
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def normalize_query(cls, value):
+        # Normalize before markup validation and routing, without allowing
+        # oversized input to pass the field length check by collapsing spaces.
+        if isinstance(value, str) and len(value) <= MAX_QUERY_LENGTH:
+            return normalize_query_text(value)
+        return value
+
+
+class QueryRequest(_QueryOptions):
+    """Query request model."""
     use_multihop: bool = Field(False, description="Use multi-hop reasoning")
     max_hops: int | None = Field(3, description="Maximum reasoning hops", ge=1, le=5)
-    use_tools: bool = Field(True, description="Enable web search tools")
     stream: bool = Field(False, description="Stream response (not yet implemented, reserved for future use)")
 
 
@@ -59,9 +73,8 @@ class QueryResponse(BaseModel):
     cached: bool = False
 
 
-class AdaptiveQueryRequest(BaseModel):
+class AdaptiveQueryRequest(_QueryOptions):
     """Adaptive query request model."""
-    query: SanitizedQuery = Field(..., description="Search query", min_length=1, max_length=MAX_QUERY_LENGTH)
     force_complexity: str | None = Field(None, description="Force complexity level: low, mid, high")
     enable_escalation: bool = Field(True, description="Enable confidence-based escalation")
 

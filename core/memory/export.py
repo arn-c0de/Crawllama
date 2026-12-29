@@ -13,6 +13,7 @@ from utils.logger import Logger
 from utils.private_files import private_file_writer
 
 from .constants import CATEGORIES
+from .validation import entry_key, validate_memory_data
 
 logger = Logger.get(__name__)
 
@@ -33,8 +34,7 @@ class ExportImportMixin:
             True on success
         """
         try:
-            with private_file_writer(filepath) as f:
-                json.dump(self.data, f, indent=2, ensure_ascii=False)
+            self._write_data(filepath)
             logger.info(f"Exported memory to {filepath}")
             return True
         except Exception as e:
@@ -62,8 +62,7 @@ class ExportImportMixin:
             txt_file = export_path / f"memory_export_{timestamp}.txt"
 
             # Export JSON (complete data); both files hold PII -> owner-only
-            with private_file_writer(json_file) as f:
-                json.dump(self.data, f, indent=2, ensure_ascii=False)
+            self._write_data(json_file)
 
             # Export human-readable text
             with private_file_writer(txt_file) as f:
@@ -112,7 +111,7 @@ class ExportImportMixin:
             ('emails', "EMAILS", "📧", _entry_value, self._write_email_details),
             ('phones', "PHONE NUMBERS", "📱", _entry_value,
              _metadata_lines(("country", "Country"), ("carrier", "Carrier"))),
-            ('ips', "IP ADDRESSES", "🌐", _entry_value, _metadata_lines(("location", "Location"))),
+            ('ips', "IP ADDRESSES", "🌐", _entry_value, _write_ip_location),
             ('usernames', "USERNAMES", "👤", _entry_value, _write_platforms),
             ('domains', "DOMAINS", "🔗", _entry_value, _no_details),
             ('notes', "NOTES", "📝", _note_preview, _write_note_category),
@@ -175,29 +174,26 @@ class ExportImportMixin:
         """
         try:
             with open(filepath, encoding='utf-8') as f:
-                imported_data = json.load(f)
+                imported_data = validate_memory_data(json.load(f))
 
             if merge:
-                # Merge data
+                candidate = self.data.copy()
                 for category in CATEGORIES:
-                    items = imported_data.get(category)
-                    if not isinstance(items, list):
+                    if not imported_data.get(category):
                         continue
-                    target = self.data.setdefault(category, [])
-                    # Notes are keyed by 'text', all other categories by 'value'
-                    key = 'text' if category == 'notes' else 'value'
-                    seen = {item.get(key) for item in target if isinstance(item, dict)}
-                    for item in items:
-                        if isinstance(item, dict) and key in item and item[key] not in seen:
+                    key = entry_key(category)
+                    target = self.data[category].copy()
+                    seen = {item[key] for item in target}
+                    for item in imported_data[category]:
+                        if item[key] not in seen:
                             target.append(item)
                             seen.add(item[key])
+                    candidate[category] = target
             else:
-                # Replace data, keeping the required default structure
-                data = self._default_data()
-                data.update(imported_data)
-                self.data = data
+                candidate = self._default_data() | imported_data
 
-            self._save()
+            if not self._commit_data(candidate):
+                return False
             logger.info(f"Imported memory from {filepath}")
             return True
         except Exception as e:
@@ -226,6 +222,17 @@ def _metadata_lines(*fields: tuple[str, str]) -> Callable[[TextIO, dict], None]:
             if metadata.get(key):
                 f.write(f"   {label}: {metadata[key]}\n")
     return write
+
+
+def _write_ip_location(f: TextIO, entry: dict) -> None:
+    """IP lookups store a ``geolocation`` dict (city, country); ``location`` is the legacy text."""
+    metadata = entry.get('metadata', {})
+    location = metadata.get('location')
+    geo = metadata.get('geolocation')
+    if not location and isinstance(geo, dict):
+        location = ", ".join(str(geo[k]) for k in ('city', 'region', 'country') if geo.get(k))
+    if location:
+        f.write(f"   Location: {location}\n")
 
 
 def _write_platforms(f: TextIO, entry: dict) -> None:

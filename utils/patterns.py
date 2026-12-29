@@ -4,7 +4,10 @@ One canonical copy of patterns that several modules need, so fixes (such as
 the former ``[A-Z|a-z]`` TLD class, which also matched a literal "|") cannot
 drift between copies.
 """
+import functools
 import re
+from collections.abc import Iterable, Iterator
+from typing import Any
 
 # E-mail address inside free text (word-bounded).
 # SECURITY (ReDoS): the parts are bounded by the RFC 5321 limits (local part 64,
@@ -48,3 +51,44 @@ def strip_control_chars(text: str) -> str:
     bytes are inert text.
     """
     return _CONTROL_CHARS_RE.sub("", text)
+
+
+def keyword_regex(keywords: Iterable[str], whole_word: bool = False) -> re.Pattern:
+    """Compile keywords into one regex anchored at word starts.
+
+    Prefix matching keeps inflections ("instructions", "rules") while
+    avoiding hits inside other words ("list" in "English", "tell" in
+    "intelligence"). ``whole_word`` also anchors the end.
+    """
+    end = r"\b" if whole_word else ""
+    return re.compile(r"\b(?:" + "|".join(map(re.escape, keywords)) + ")" + end)
+
+
+def contains_any_word(text: str, phrases: list[str]) -> bool:
+    """Match lowercase phrases at word boundaries, ignoring case in the input."""
+    return bool(phrases) and _whole_word_regex(tuple(phrases)).search(text.lower()) is not None
+
+
+@functools.lru_cache(maxsize=32)
+def _whole_word_regex(phrases: tuple[str, ...]) -> re.Pattern:
+    """One compiled alternation per phrase list (the lists are module constants)."""
+    return keyword_regex(phrases, whole_word=True)
+
+
+def unique_by_url(results: Iterable[Any], *, strip: bool = False) -> Iterator[dict]:
+    """Yield the result dicts with a not-yet-seen, non-empty ``url``, in order.
+
+    ``strip`` compares the URLs without surrounding whitespace. Items that
+    are not dicts are skipped.
+    """
+    seen: set[str] = set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        url = result.get("url") or ""
+        if strip:
+            url = url.strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        yield result

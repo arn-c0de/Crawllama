@@ -126,11 +126,15 @@ def test_audit_search_returns_newest_first(tmp_path):
     from core.audit_logger import AuditLogger
 
     audit = AuditLogger(log_dir=str(tmp_path))
-    for i in range(5):
-        audit.log_event("api_request", f"action-{i}", "user", "success")
-    audit.handler.flush()
-    events = audit.search_logs(limit=2)
-    assert [e["action"] for e in events] == ["action-4", "action-3"]
+    try:
+        for i in range(5):
+            audit.log_event("api_request", f"action-{i}", "user", "success")
+        audit.handler.flush()
+        events = audit.search_logs(limit=2)
+        assert [e["action"] for e in events] == ["action-4", "action-3"]
+    finally:
+        audit.logger.removeHandler(audit.handler)
+        audit.handler.close()
 
 
 def test_clean_html_does_not_repeat_nested_text():

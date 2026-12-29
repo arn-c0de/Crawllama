@@ -1,9 +1,10 @@
 """Memory command handlers for OSINTTool (remember / recall / forget).
 
-Bound onto OSINTTool as methods in tools.osint_tool; each takes the tool
-instance as first arg and dispatches via the tables below.
+OSINTTool inherits them from OSINTMemoryOpsMixin; each handler dispatches via
+the tables below on ``self.memory``.
 """
 import logging
+from collections.abc import Callable
 
 logger = logging.getLogger("crawllama")
 
@@ -39,111 +40,110 @@ _FORGET_DISPATCH = {
 }
 
 
-def _handle_remember(osint_tool, parsed) -> dict:
-    """Handle remember operation (dispatch by remember_type)."""
-    remember_type = parsed.remember_type.lower()
-    value = parsed.remember_value
+def _run_typed_memory_op(
+    operation: str,
+    type_: str,
+    value,
+    run: Callable[[], tuple[bool, str] | None],
+) -> dict:
+    """Run a remember/forget command and build its result dict.
 
+    *run* returns ``(success, message)``, or None for an unknown type. An
+    exception becomes an ``Error: ...`` message and is logged.
+    """
     result = {
-        'operation': 'remember',
-        'type': remember_type,
+        'operation': operation,
+        'type': type_,
         'value': value,
         'success': False
     }
-
     try:
-        if remember_type == 'note':
-            result['success'] = osint_tool.memory.add_note(value)
-            result['message'] = "Note added successfully"
-        elif remember_type in _REMEMBER_DISPATCH:
+        outcome = run()
+        if outcome is None:
+            result['message'] = f"Unknown {operation} type: {type_}"
+        else:
+            result['success'], result['message'] = outcome
+    except Exception as e:
+        result['message'] = f"Error: {e}"
+        logger.error(f"{operation.capitalize()} operation failed: {e}")
+    return result
+
+
+class OSINTMemoryOpsMixin:
+    """remember / recall / forget handlers; the host class provides ``self.memory``."""
+
+    def _handle_remember(self, parsed) -> dict:
+        """Handle remember operation (dispatch by remember_type)."""
+        remember_type = parsed.remember_type.lower()
+        value = parsed.remember_value
+
+        def run() -> tuple[bool, str] | None:
+            if remember_type == 'note':
+                saved = self.memory.add_note(value)
+                return saved, "Note added successfully" if saved else "Could not save note"
+            if remember_type not in _REMEMBER_DISPATCH:
+                return None
             method_name, label = _REMEMBER_DISPATCH[remember_type]
-            success = getattr(osint_tool.memory, method_name)(value)
-            result['success'] = success
-            result['message'] = (
+            success = getattr(self.memory, method_name)(value)
+            return success, (
                 f"{label} {value} remembered" if success
                 else f"{label} {value} already in memory"
             )
-        else:
-            result['message'] = f"Unknown remember type: {remember_type}"
 
-    except Exception as e:
-        result['message'] = f"Error: {e}"
-        logger.error(f"Remember operation failed: {e}")
+        return _run_typed_memory_op('remember', remember_type, value, run)
 
-    return result
+    def _handle_recall(self, parsed) -> dict:
+        """Handle recall operation (search, full dump, or single category)."""
+        category = parsed.recall_category.lower() if parsed.recall_category else 'all'
+        query = parsed.recall_query
 
+        result = {
+            'operation': 'recall',
+            'category': category,
+            'query': query,
+            'data': {}
+        }
 
-def _handle_recall(osint_tool, parsed) -> dict:
-    """Handle recall operation (search, full dump, or single category)."""
-    category = parsed.recall_category.lower() if parsed.recall_category else 'all'
-    query = parsed.recall_query
+        try:
+            if query:
+                # Search across all categories
+                result['data'] = self.memory.search(query)
+                result['message'] = f"Search results for '{query}'"
+            elif category == 'all':
+                # Summary first, then every category
+                result['data'] = {
+                    'summary': self.memory.get_summary(),
+                    **{name: getattr(self.memory, getter)() for name, (getter, _label) in _RECALL_GETTERS.items()},
+                }
+                result['message'] = "All stored data retrieved"
+            elif category in _RECALL_GETTERS:
+                getter, label = _RECALL_GETTERS[category]
+                items = getattr(self.memory, getter)()
+                result['data'][category] = items
+                result['message'] = f"Retrieved {len(items)} {label}"
+            else:
+                result['message'] = f"Unknown category: {category}"
 
-    result = {
-        'operation': 'recall',
-        'category': category,
-        'query': query,
-        'data': {}
-    }
+        except Exception as e:
+            result['message'] = f"Error: {e}"
+            result['error'] = str(e)
+            logger.error(f"Recall operation failed: {e}")
 
-    try:
-        if query:
-            # Search across all categories
-            result['data'] = osint_tool.memory.search(query)
-            result['message'] = f"Search results for '{query}'"
-        elif category == 'all':
-            # Get summary of all data
-            result['data'] = {
-                'summary': osint_tool.memory.get_summary(),
-                'emails': osint_tool.memory.get_all_emails(),
-                'phones': osint_tool.memory.get_all_phones(),
-                'ips': osint_tool.memory.get_all_ips(),
-                'usernames': osint_tool.memory.get_all_usernames(),
-                'domains': osint_tool.memory.get_all_domains(),
-                'notes': osint_tool.memory.get_all_notes()
-            }
-            result['message'] = "All stored data retrieved"
-        elif category in _RECALL_GETTERS:
-            getter, label = _RECALL_GETTERS[category]
-            items = getattr(osint_tool.memory, getter)()
-            result['data'][category] = items
-            result['message'] = f"Retrieved {len(items)} {label}"
-        else:
-            result['message'] = f"Unknown category: {category}"
+        return result
 
-    except Exception as e:
-        result['message'] = f"Error: {e}"
-        result['error'] = str(e)
-        logger.error(f"Recall operation failed: {e}")
+    def _handle_forget(self, parsed) -> dict:
+        """Handle forget operation (dispatch by forget_type)."""
+        forget_type = parsed.forget_type.lower()
+        value = parsed.forget_value
 
-    return result
-
-
-def _handle_forget(osint_tool, parsed) -> dict:
-    """Handle forget operation (dispatch by forget_type)."""
-    forget_type = parsed.forget_type.lower()
-    value = parsed.forget_value
-
-    result = {
-        'operation': 'forget',
-        'type': forget_type,
-        'value': value,
-        'success': False
-    }
-
-    try:
-        if forget_type == 'all':
-            result['success'] = osint_tool.memory.clear_all()
-            result['message'] = "All memory cleared"
-        elif forget_type in _FORGET_DISPATCH:
+        def run() -> tuple[bool, str] | None:
+            if forget_type == 'all':
+                cleared = self.memory.clear_all()
+                return cleared, "All memory cleared" if cleared else "Could not clear memory"
+            if forget_type not in _FORGET_DISPATCH:
+                return None
             method_name, ok_msg, fail_msg = _FORGET_DISPATCH[forget_type]
-            success = getattr(osint_tool.memory, method_name)(value)
-            result['success'] = success
-            result['message'] = (ok_msg if success else fail_msg).format(v=value)
-        else:
-            result['message'] = f"Unknown forget type: {forget_type}"
+            success = getattr(self.memory, method_name)(value)
+            return success, (ok_msg if success else fail_msg).format(v=value)
 
-    except Exception as e:
-        result['message'] = f"Error: {e}"
-        logger.error(f"Forget operation failed: {e}")
-
-    return result
+        return _run_typed_memory_op('forget', forget_type, value, run)

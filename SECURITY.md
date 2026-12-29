@@ -156,8 +156,15 @@ We monitor dependencies regularly:
 pip-audit
 safety check
 
-# Or with our script
-python scripts/check_packages.py
+# Check the lockfile and installed package requirements
+uv lock --check
+uv pip check
+
+# Check the review list against pyproject.toml
+python scripts/check_packages.py --check --output config/packages_to_check.txt
+
+# Refresh the review list after editing dependencies
+python scripts/check_packages.py --output config/packages_to_check.txt
 ```
 
 **Automatic updates:** Dependabot is enabled and creates PRs for security updates.

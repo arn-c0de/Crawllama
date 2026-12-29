@@ -5,13 +5,13 @@ Handles remember/forget/get/clear/search for all data categories.
 
 import ipaddress
 import re
-from datetime import datetime
 from typing import Any
 
 from utils.logger import Logger
 from utils.patterns import digits_only
+from utils.sanitize import sanitize_for_logging as _log_id
 
-from .constants import CATEGORIES, DEFAULT_USER_ID
+from .constants import CATEGORIES, DEFAULT_USER_ID, find_email_entry, now_iso
 
 logger = Logger.get(__name__)
 
@@ -80,15 +80,18 @@ class OperationsMixin:
         return {
             'value': value,
             **extra,
-            'added_at': datetime.now().isoformat(),
+            'added_at': now_iso(),
             'user_id': user_id,
-            'metadata': metadata or {},
+            'metadata': dict(metadata or {}),
         }
 
-    def _store_entry(self, category: str, entry: dict) -> None:
-        """Append *entry* to *category* and persist the store."""
-        self.data[category].append(entry)
-        self._save()
+    def _replace_category(self, category: str, entries: list[dict]) -> bool:
+        """Stage a replacement without modifying the currently committed lists."""
+        return self._commit_data({**self.data, category: entries})
+
+    def _store_entry(self, category: str, entry: dict) -> bool:
+        """Append one entry only if the updated store can be persisted."""
+        return self._replace_category(category, [*self.data[category], entry])
 
     def _store_if_new(self, category: str, entry: dict, user_id: str, is_duplicate=None) -> bool:
         """Store *entry* unless *category* already holds it; True if stored.
@@ -102,8 +105,7 @@ class OperationsMixin:
         if any(is_duplicate(e) for e in self.data[category]):
             return False
         self._enforce_quotas(category, user_id)
-        self._store_entry(category, entry)
-        return True
+        return self._store_entry(category, entry)
 
     def remember_email(self, email: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
         """
@@ -115,7 +117,7 @@ class OperationsMixin:
             user_id: User identifier for quota tracking
 
         Returns:
-            True if added, False if already exists or quota exceeded
+            True if added, False for a duplicate or failed write
 
         Raises:
             ValueError: If the value is invalid or a quota is exceeded
@@ -131,21 +133,26 @@ class OperationsMixin:
         sanitized_email = self._sanitize_email_for_logging(email)
 
         # Check if already exists
-        existing_entry = next((e for e in self.data['emails'] if e['value'] == entry['value']), None)
+        existing_entry = find_email_entry(self.data, entry['value'])
         if existing_entry:
             # Update metadata if provided
             if metadata:
-                existing_entry['metadata'].update(metadata)
-                existing_entry['last_updated'] = datetime.now().isoformat()
-                self._save()
-                logger.info(f"Updated email metadata: {sanitized_email}")
+                emails = self.data['emails'].copy()
+                emails[emails.index(existing_entry)] = {
+                    **existing_entry,
+                    'metadata': {**existing_entry.get('metadata', {}), **metadata},
+                    'last_updated': now_iso(),
+                }
+                if self._replace_category('emails', emails):
+                    logger.info(f"Updated email metadata: {sanitized_email}")
             else:
                 logger.info(f"Email {sanitized_email} already in memory")
             return False
 
         self._enforce_quotas('emails', user_id)
 
-        self._store_entry('emails', entry)
+        if not self._store_entry('emails', entry):
+            return False
         logger.info(f"Remembered email: {sanitized_email} (user: {user_id})")
         return True
 
@@ -159,7 +166,7 @@ class OperationsMixin:
             user_id: User identifier for quota tracking
 
         Returns:
-            True if added, False if already exists or quota exceeded
+            True if added, False for a duplicate or failed write
 
         Raises:
             ValueError: If the value is invalid or a quota is exceeded
@@ -182,7 +189,6 @@ class OperationsMixin:
             'phones', entry, user_id,
             lambda p: self._normalize_phone(p['value']) == normalized_phone,
         ):
-            logger.info(f"Phone {sanitized_phone} already in memory")
             return False
         logger.info(f"Remembered phone: {sanitized_phone} (user: {user_id})")
         return True
@@ -197,7 +203,7 @@ class OperationsMixin:
             user_id: User identifier for quota tracking
 
         Returns:
-            True if added, False if already exists or quota exceeded
+            True if added, False for a duplicate or failed write
 
         Raises:
             ValueError: If the value is invalid or a quota is exceeded
@@ -208,9 +214,8 @@ class OperationsMixin:
         entry = self._new_entry(ip, user_id, metadata)
 
         if not self._store_if_new('ips', entry, user_id, lambda item: _ip_matches(item['value'], ip)):
-            logger.info(f"IP {ip} already in memory")
             return False
-        logger.info(f"Remembered IP: {ip} (user: {user_id})")
+        logger.info(f"Remembered IP: {_log_id(ip)} (user: {user_id})")
         return True
 
     def remember_username(self, username: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
@@ -223,7 +228,7 @@ class OperationsMixin:
             user_id: User identifier for quota tracking
 
         Returns:
-            True if added, False if already exists or quota exceeded
+            True if added, False for a duplicate or failed write
 
         Raises:
             ValueError: If the value is invalid or a quota is exceeded
@@ -233,9 +238,8 @@ class OperationsMixin:
         entry = self._new_entry(username.strip(), user_id, metadata)
 
         if not self._store_if_new('usernames', entry, user_id):
-            logger.info(f"Username {username} already in memory")
             return False
-        logger.info(f"Remembered username: {username} (user: {user_id})")
+        logger.info(f"Remembered username: {_log_id(username)} (user: {user_id})")
         return True
 
     def remember_domain(self, domain: str, metadata: dict | None = None, user_id: str = DEFAULT_USER_ID) -> bool:
@@ -248,7 +252,7 @@ class OperationsMixin:
             user_id: User identifier for quota tracking
 
         Returns:
-            True if added, False if already exists or quota exceeded
+            True if added, False for a duplicate or failed write
 
         Raises:
             ValueError: If the value is invalid or a quota is exceeded
@@ -260,7 +264,6 @@ class OperationsMixin:
         entry = self._new_entry(domain.lower().strip(), user_id, metadata)
 
         if not self._store_if_new('domains', entry, user_id):
-            logger.info("Domain already in memory")  # lgtm[py/clear-text-logging-sensitive-data] - Domain content is not logged to avoid leaking data
             return False
         logger.info("Remembered domain (user redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - User identifiers are not logged
         return True
@@ -291,13 +294,14 @@ class OperationsMixin:
             'text': note,
             'category': category,
             'user_id': user_id,
-            'added_at': datetime.now().isoformat()
+            'added_at': now_iso()
         }
 
         if metadata:
-            entry['metadata'] = metadata
+            entry['metadata'] = metadata.copy()
 
-        self._store_entry('notes', entry)
+        if not self._store_entry('notes', entry):
+            return False
         # Note bodies may contain PII/sensitive content — log only length, not text.
         logger.info(f"Added note ({len(note)} chars, category: {category}, user: {user_id})")
         return True
@@ -312,9 +316,7 @@ class OperationsMixin:
         kept = [e for e in entries if not matches(e)]
         if len(kept) == len(entries):
             return False
-        self.data[category] = kept
-        self._save()
-        return True
+        return self._replace_category(category, kept)
 
     def forget_email(self, email: str) -> bool:
         """Remove an email from memory."""
@@ -344,7 +346,7 @@ class OperationsMixin:
             pass  # not an address: only an identical stored value can match
         if not self._remove_matching('ips', lambda item: _ip_matches(item['value'], ip)):
             return False
-        logger.info(f"Forgot IP: {ip}")
+        logger.info(f"Forgot IP: {_log_id(ip)}")
         return True
 
     def forget_username(self, username: str) -> bool:
@@ -352,7 +354,7 @@ class OperationsMixin:
         username = username.strip()
         if not self._remove_matching('usernames', lambda u: u['value'] == username):
             return False
-        logger.info(f"Forgot username: {username}")
+        logger.info(f"Forgot username: {_log_id(username)}")
         return True
 
     def forget_domain(self, domain: str) -> bool:
@@ -374,10 +376,10 @@ class OperationsMixin:
 
     def clear_all(self) -> bool:
         """Clear all memory data."""
-        created_at = self.data.get('created_at')
-        self.data = self._default_data()
-        self.data['created_at'] = created_at
-        self._save()
+        candidate = self._default_data()
+        candidate['created_at'] = self.data.get('created_at')
+        if not self._commit_data(candidate):
+            return False
         logger.info("Cleared all memory")
         return True
 
@@ -397,8 +399,8 @@ class OperationsMixin:
         if category not in self.data and f"{category}s" in self.data:
             category = f"{category}s"
         if category in self.data and isinstance(self.data[category], list):
-            self.data[category] = []
-            self._save()
+            if not self._replace_category(category, []):
+                return False
             logger.info("Cleared category: %s", category)  # lgtm[py/log-injection] - parameterized logging; false positive
             return True
         return False

@@ -338,33 +338,6 @@ def _warn_deprecated(old_name: str, method_name: str) -> None:
     )
 
 
-def extract_contact_info(html: str) -> dict:
-    """
-    DEPRECATED: Use TextCleaner.extract_contact_info() instead.
-    Extract contact information from HTML.
-    """
-    _warn_deprecated("extract_contact_info", "extract_contact_info")
-    return get_text_cleaner().extract_contact_info(html)
-
-
-def clean_html(html: str, max_length: int | None = 8000) -> str:
-    """
-    DEPRECATED: Use TextCleaner.clean_html() instead.
-    Extract clean text from HTML.
-    """
-    _warn_deprecated("clean_html", "clean_html")
-    return get_text_cleaner().clean_html(html, max_length)
-
-
-def truncate_text(text: str, max_chars: int = 1000, ellipsis: str = "...") -> str:
-    """
-    DEPRECATED: Use TextCleaner.truncate_by_chars() instead.
-    Truncate text to maximum length, breaking at word boundaries.
-    """
-    _warn_deprecated("truncate_text", "truncate_by_chars")
-    return get_text_cleaner().truncate_by_chars(text, max_chars, ellipsis)
-
-
 def clean_whitespace(text: str) -> str:
     """
     DEPRECATED: Use TextCleaner.clean_whitespace() instead.
@@ -372,24 +345,6 @@ def clean_whitespace(text: str) -> str:
     """
     _warn_deprecated("clean_whitespace", "clean_whitespace")
     return get_text_cleaner().clean_whitespace(text)
-
-
-def extract_urls(text: str) -> list:
-    """
-    DEPRECATED: Use TextCleaner.extract_urls() instead.
-    Extract URLs from text.
-    """
-    _warn_deprecated("extract_urls", "extract_urls")
-    return get_text_cleaner().extract_urls(text)
-
-
-def remove_urls(text: str) -> str:
-    """
-    DEPRECATED: Use TextCleaner.remove_urls() instead.
-    Remove URLs from text.
-    """
-    _warn_deprecated("remove_urls", "remove_urls")
-    return get_text_cleaner().remove_urls(text)
 
 
 # ============================================================================
@@ -444,3 +399,16 @@ def extract_text_from_docx(docx_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE
         raise RuntimeError("python-docx not installed. Please add to requirements.txt.") from None
     doc = docx.Document(docx_path)
     return "\n".join([para.text for para in doc.paragraphs])
+
+
+def truncate_at_word(text: str, max_chars: int, *, rstrip: bool = False, ellipsis: str = "...") -> str:
+    """Shorten ``text`` to ``max_chars`` at the last space and append ``ellipsis``.
+
+    Text within the limit is returned unchanged. ``rstrip`` removes whitespace
+    left in front of the ellipsis. Without any space in the kept part the hard
+    cut at ``max_chars`` stands.
+    """
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars].rsplit(" ", 1)[0]
+    return (cut.strip() if rstrip else cut) + ellipsis

@@ -1,11 +1,10 @@
 """Ollama LLM client with streaming support, retry logic, and hallucination detection."""
 import atexit
-import json
 import logging
-import re
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,13 +13,10 @@ from tenacity import Retrying, before_sleep_log, retry_if_exception_type, stop_a
 
 from core import telemetry
 from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
+from core.ollama_response import decision_text, generate_text, iter_generate_chunks, retry_budget
 from core.prompt_budget import fit_prompt_to_budget
 
 from .hallu_detect import HallucinationResult, get_detector
-
-#: upper bound for the one retry after reasoning used up the answer budget
-_MAX_RETRY_BUDGET = 16384
-_THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
 
 logger = logging.getLogger("crawllama")
 
@@ -28,6 +24,16 @@ logger = logging.getLogger("crawllama")
 _MODEL_ENDPOINTS = frozenset({"generate", "chat", "embeddings", "embed"})
 #: how long Ollama keeps the model loaded after the last request (Ollama default: 5m)
 DEFAULT_KEEP_ALIVE = "10m"
+
+@contextmanager
+def _log_request_errors(label: str) -> Iterator[None]:
+    """Log a failed Ollama request as "<label> failed: ..." and re-raise it."""
+    try:
+        yield
+    except requests.RequestException as e:
+        logger.error(f"{label} failed: {e}")
+        raise
+
 
 # Retain one client per used model until it is unloaded, including after a CLI restart.
 _pending_unloads: dict[tuple[str, str], "OllamaClient"] = {}
@@ -228,7 +234,11 @@ class OllamaClient:
             stream=stream,
             timeout=self.timeout if timeout is None else timeout,
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError:
+            response.close()
+            raise
         if endpoint in _MODEL_ENDPOINTS:
             self._model_used = True
             model_key = (self.base_url, self.model)
@@ -329,15 +339,13 @@ class OllamaClient:
 
     def _iter_stream(self, payload: dict[str, Any]) -> Iterator[str]:
         """Yield the text chunks of a streaming ``/api/generate`` call until done."""
-        response = self._post("generate", payload, stream=True)
-        for line in response.iter_lines():
-            if not line:
-                continue
-            chunk_data = json.loads(line)
-            if "response" in chunk_data:
-                yield chunk_data["response"]
-            if chunk_data.get("done", False):
-                break
+        started_ns = time.monotonic_ns()
+        with closing(self._post("generate", payload, stream=True)) as response:
+            for reply, text in iter_generate_chunks(response.iter_lines()):
+                if reply.get("done"):
+                    self._emit_usage(reply, started_ns)
+                if "response" in reply:
+                    yield text
 
     def _ensure_connection(self) -> bool:
         """
@@ -431,28 +439,21 @@ class OllamaClient:
         if stream:
             generated_text = self._stream_generate(payload)
         else:
-            started_ns = time.monotonic_ns()
-            result = self._post("generate", payload).json()
-            generated_text = result.get("response", "")
+            result, generated_text = self._post_generate(payload)
             if self._reasoning_used_up_budget(result, generated_text, purpose):
                 # A reasoning model spent the whole num_predict on thinking and
                 # wrote no answer: retry once with a larger budget instead of
                 # returning an empty string (shown as "an error occurred").
                 budget = int(payload["options"].get("num_predict") or self.max_tokens or 4096)
-                payload["options"]["num_predict"] = min(budget * 2, _MAX_RETRY_BUDGET)
+                # never below the first attempt: a configured budget above the
+                # cap (e.g. max_tokens 18000) would otherwise retry with less
+                payload["options"]["num_predict"] = retry_budget(budget)
                 logger.warning("Reasoning used the whole budget (%d tokens) - retrying with %d",
                                budget, payload["options"]["num_predict"])
-                self._emit_usage(result, started_ns)
-                started_ns = time.monotonic_ns()
-                result = self._post("generate", payload).json()
-                generated_text = result.get("response", "")
-            # Capture provider-reported usage before discarding the raw JSON.
-            # Never affects the returned text.
-            self._emit_usage(result, started_ns)
+                _, generated_text = self._post_generate(payload)
 
-        if purpose == "decision" and "<think>" in generated_text:
-            # reasoning that leaked into the text (older Ollama) is not part of a decision
-            generated_text = _THINK_BLOCK.sub("", generated_text).strip()
+        if purpose == "decision":
+            generated_text = decision_text(generated_text)
 
         # Hallucination detection (final answers only; never on routing decisions)
         if self.hallu_enabled and generated_text and purpose == "answer":
@@ -463,6 +464,14 @@ class OllamaClient:
                 generated_text += f"\n\n⚠️ [Quality Warning: Response may contain inaccuracies - confidence: {hallu_result.confidence_score:.2f}]"
 
         return generated_text
+
+    def _post_generate(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """One non-streaming generate call: the raw reply and its text."""
+        started_ns = time.monotonic_ns()
+        result = self._post("generate", payload).json()
+        text = generate_text(result)
+        self._emit_usage(result, started_ns)
+        return result, text
 
     @staticmethod
     def _reasoning_used_up_budget(result: dict[str, Any], text: str, purpose: str) -> bool:
@@ -484,11 +493,8 @@ class OllamaClient:
         Returns:
             Complete generated text
         """
-        try:
+        with _log_request_errors("Streaming"):
             return "".join(self._iter_stream(payload))
-        except requests.RequestException as e:
-            logger.error(f"Streaming failed: {e}")
-            raise
 
     def stream_generate(
         self,
@@ -516,15 +522,11 @@ class OllamaClient:
 
         payload = self._generate_payload(prompt, system_prompt, True, **kwargs)
 
-        try:
+        with _log_request_errors("Streaming"):
             for text in self._iter_stream(payload):
                 if callback:
                     callback(text)
                 yield text
-
-        except requests.RequestException as e:
-            logger.error(f"Streaming failed: {e}")
-            raise
 
     def chat(
         self,
@@ -557,13 +559,9 @@ class OllamaClient:
             "options": self._build_options(**kwargs),
         }
 
-        try:
+        with _log_request_errors("Chat"):
             result = self._post("chat", payload).json()
             return result.get("message", {}).get("content", "")
-
-        except requests.RequestException as e:
-            logger.error(f"Chat failed: {e}")
-            raise
 
     def get_embeddings(self, text: str) -> list:
         """
@@ -577,13 +575,9 @@ class OllamaClient:
         """
         self._ensure_connection()  # raises if Ollama is unreachable
 
-        try:
+        with _log_request_errors("Embeddings"):
             result = self._post("embeddings", {"model": self.model, "prompt": text}, timeout=30).json()
             return result.get("embedding", [])
-
-        except requests.RequestException as e:
-            logger.error(f"Embeddings failed: {e}")
-            raise
 
     def _check_hallucination(self, response: str, prompt: str, system_prompt: str | None = None) -> HallucinationResult:
         """

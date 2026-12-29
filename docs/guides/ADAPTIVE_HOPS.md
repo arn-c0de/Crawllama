@@ -244,7 +244,7 @@ The Adaptive Hopping System is already wired into CrawlLama — no manual patchi
 - **CLI (`main.py`):** Initialized automatically at startup via `initialize_adaptive_system()` and used for every interactive/direct non-OSINT query (OSINT queries and numbered result references route directly to `SearchAgent`).
 - **REST API (`api/startup.py`, `api/models.py`, `api/routers/query.py`):**
   - Initialized during FastAPI startup and stored on `api.runtime.adaptive_query_processor` (together with `performance_tracker`).
-  - Exposed at `POST /query-adaptive` using Pydantic v2 schemas `AdaptiveQueryRequest` (`query`, `force_complexity`, `enable_escalation`) and `AdaptiveQueryResponse` (`answer`, `confidence`, `strategy`, `metadata`, `steps`, `search_queries`, `reasoning_path`).
+  - Exposed at `POST /query-adaptive` using Pydantic v2 schemas `AdaptiveQueryRequest` (`query`, `force_complexity`, `enable_escalation`, `use_tools`) and `AdaptiveQueryResponse` (`answer`, `confidence`, `strategy`, `metadata`, `steps`, `search_queries`, `reasoning_path`).
   - Serializes per-principal agent access and runs blocking LLM/web calls via `asyncio.to_thread(...)`.
   - Uses separate cache keys for tool-less vs. tool-enabled queries so an escalated `LOW → MID` retry always performs web search instead of hitting a tool-less cache entry.
 

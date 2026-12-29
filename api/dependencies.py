@@ -324,3 +324,11 @@ def get_principal_id(request: Request, api_key: str = Depends(verify_api_key)) -
     """Dependency: the principal the authenticated key acts for (see verify_api_key)."""
     principal_id = getattr(request.state, "principal_id", None)
     return principal_id or principal_for_key(api_key)
+
+
+# Route guard sets. The order is the order in which a client sees errors:
+# 429 (rate limit) before 403 (CSRF) before 403 (role).
+ADMIN_READ = [Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))]
+ADMIN_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))]
+USER_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))]
+AUTHENTICATED_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token)]

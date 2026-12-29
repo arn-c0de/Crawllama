@@ -65,6 +65,12 @@ The website example.com offers the following main sections:
 ```
 
 #### Option B: URLs Only (Context-Only Mode)
+
+Use a bare list such as `<quelle 1 2 3` or `<sources 1-3` to display saved
+titles and URLs without fetching pages or calling the model. For a question
+such as `<Compare sources 1 and 2`, the configured model receives the available
+session context. No new pages are fetched. Omit `<` to request page loading.
+
 ```
 : <quelle 1 2 3
 ```

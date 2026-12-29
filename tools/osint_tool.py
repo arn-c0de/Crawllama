@@ -10,6 +10,7 @@ Provides unified interface to OSINT features:
 
 import ipaddress
 import logging
+import re
 from collections.abc import Callable
 
 from core.llm_client import OllamaClient
@@ -29,8 +30,9 @@ from core.osint._common import run_async
 from tools.osint_formatting import (
     _format_intelligence_sections,
 )
-from tools.osint_memory_ops import _handle_forget, _handle_recall, _handle_remember
+from tools.osint_memory_ops import OSINTMemoryOpsMixin
 from utils.privacy import redact_email, redact_ip_address, redact_phone_number
+from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
 
@@ -45,7 +47,7 @@ def _reusable(value: str | None, analysis: dict | None) -> dict[str, dict]:
     return {}
 
 
-class OSINTTool:
+class OSINTTool(OSINTMemoryOpsMixin):
     """Unified OSINT tool for agent."""
 
     def __init__(self, llm_client: OllamaClient, config: dict | None = None):
@@ -170,7 +172,9 @@ class OSINTTool:
 
         # Domain intelligence
         if parsed.domain:
-            intelligence['domain'] = self.analyze_domain(parsed.domain, user_id)
+            # process_query already reserved the general_osint slot for this
+            # query; reserving a second one here would halve the hourly limit
+            intelligence['domain'] = self.analyze_domain(parsed.domain, user_id, _reserved=True)
 
         # IP intelligence
         if parsed.ip:
@@ -344,7 +348,7 @@ class OSINTTool:
         logger.info(f"Batch analysis complete: {results['analyzed']}/{results['total']} successful")
         return results
 
-    def analyze_domain(self, domain: str, user_id: str = "default") -> dict:
+    def analyze_domain(self, domain: str, user_id: str = "default", _reserved: bool = False) -> dict:
         """
         Analyze domain with IP geolocation.
 
@@ -355,11 +359,11 @@ class OSINTTool:
         Returns:
             Domain intelligence results
         """
-        denied = self._compliance_denial(domain, user_id, 'general_osint')
+        denied = None if _reserved else self._compliance_denial(domain, user_id, 'general_osint')
         if denied:
             return denied
 
-        logger.info(f"Analyzing domain: {domain}")
+        logger.info(f"Analyzing domain: {sanitize_for_logging(domain, 'domain')}")
         return self.domain_intel.analyze_domain(domain)
 
     def analyze_ip(self, ip: str, user_id: str = "default") -> dict:
@@ -397,7 +401,7 @@ class OSINTTool:
         if denied:
             return denied
 
-        logger.info(f"Analyzing social username: {username}")
+        logger.info(f"Analyzing social username: {sanitize_for_logging(username, 'user_id')}")
         return self.social_intel.search_username_across_platforms(username, platforms)
 
     def discover_social_profiles_by_email(self, email: str, user_id: str = "default") -> dict:
@@ -518,7 +522,7 @@ class OSINTTool:
             if matched:
                 return query_type
 
-        if self._is_username_query(getattr(parsed_query, 'terms', None) or parsed_query.text):
+        if self._is_username_query(parsed_query.text):
             return 'social_intelligence'
         if parsed_query.site or parsed_query.inurl or parsed_query.intext:
             return 'advanced_search'
@@ -538,7 +542,11 @@ class OSINTTool:
             return False
 
         lowered = query_terms.lower()
-        if any(indicator in lowered for indicator in _SOCIAL_INDICATORS):
+        # "@handle" only as a whole query: "write to bob@acme.com please"
+        # contains an "@" too and is no social lookup
+        if any(indicator in lowered for indicator in _SOCIAL_INDICATORS if indicator != '@'):
+            return True
+        if re.fullmatch(r'@[\w.-]{2,30}', query_terms.strip()):
             return True
 
         # A single handle-like token ("john_doe", "jdoe92"). Plain words such as
@@ -605,7 +613,6 @@ class OSINTTool:
         """
         query_terms = (
             getattr(parsed_query, 'username', None)
-            or getattr(parsed_query, 'terms', None)
             or parsed_query.text
             or ""
         )
@@ -616,7 +623,7 @@ class OSINTTool:
             username = username.replace(indicator, '')
         username = username.strip()
 
-        logger.info(f"Executing social intelligence search for: {username}")
+        logger.info(f"Executing social intelligence search for: {sanitize_for_logging(username, 'user_id')}")
 
         try:
             # Search for username across social platforms
@@ -684,7 +691,6 @@ def osint_search(query: str, config: dict | None = None) -> str:
         >>> "Email Intelligence" in result
         True
     """
-    from core.llm_client import OllamaClient
 
     llm_config = config.get('llm', {}) if config else {}
     llm = OllamaClient(
@@ -708,9 +714,3 @@ def osint_search(query: str, config: dict | None = None) -> str:
     ]
     output.extend(_format_intelligence_sections(result))
     return "\n".join(output)
-
-
-# Bind methods to OSINTTool class
-OSINTTool._handle_remember = _handle_remember
-OSINTTool._handle_recall = _handle_recall
-OSINTTool._handle_forget = _handle_forget

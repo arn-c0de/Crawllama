@@ -1,7 +1,6 @@
 """Robustness utilities for error handling, retries, and timeouts."""
 import functools
 import logging
-import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -14,10 +13,6 @@ MAX_QUERY_LENGTH = 5000
 
 class RobustnessError(Exception):
     """Base exception for robustness-related errors."""
-
-
-class RobustnessTimeoutError(RobustnessError):
-    """Raised when an operation times out (robustness module)."""
 
 
 class RetryError(RobustnessError):
@@ -169,6 +164,11 @@ def validate_input(
     return True, None
 
 
+def normalize_query_text(query: str) -> str:
+    """Normalize whitespace and nulls identically before routing and answering."""
+    return " ".join(query.replace("\x00", "").split())
+
+
 def sanitize_query(query: str) -> str:
     """
     Sanitize user query to prevent issues.
@@ -185,11 +185,7 @@ def sanitize_query(query: str) -> str:
     if not query or not isinstance(query, str):
         return ""
 
-    # Remove excessive whitespace
-    query = " ".join(query.split())
-
-    # Remove null bytes
-    query = query.replace('\x00', '')
+    query = normalize_query_text(query)
 
     # Trim to reasonable length
     if len(query) > MAX_QUERY_LENGTH:
@@ -197,60 +193,6 @@ def sanitize_query(query: str) -> str:
         query = query[:MAX_QUERY_LENGTH]
 
     return query.strip()
-
-
-def with_timeout(
-    timeout_seconds: float,
-    default: Any = None
-) -> Callable:
-    """
-    Decorator to add timeout to a function (simple implementation).
-
-    Note: This is a basic implementation. For production use,
-    consider using concurrent.futures or signal-based timeouts.
-
-    Args:
-        timeout_seconds: Maximum execution time in seconds
-        default: Default return value on timeout
-
-    Returns:
-        Decorated function
-
-    Example:
-        @with_timeout(timeout_seconds=5.0, default="Timeout")
-        def slow_function():
-            time.sleep(10)
-            return "Done"
-    """
-    def decorator(func: Callable) -> Callable:
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs) -> Any:
-            result = [default]
-            exception = [None]
-
-            def target():
-                try:
-                    result[0] = func(*args, **kwargs)
-                except Exception as e:
-                    exception[0] = e
-
-            thread = threading.Thread(target=target, daemon=True)
-            thread.start()
-            thread.join(timeout=timeout_seconds)
-
-            if thread.is_alive():
-                logger.warning(
-                    f"{func.__name__} timed out after {timeout_seconds}s"
-                )
-                return default
-
-            if exception[0]:
-                raise exception[0]
-
-            return result[0]
-
-        return wrapper
-    return decorator
 
 
 class HealthCheck:

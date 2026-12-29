@@ -1,0 +1,67 @@
+"""Restoring an untrusted JSON session keeps only usable state."""
+
+import pytest
+
+from core.agent.session import SessionManager
+from core.agent.session_restore import restore_session
+
+
+@pytest.mark.parametrize("raw", ["{", "null", "[]"])
+def test_failed_load_keeps_active_conversation(tmp_path, raw):
+    session = SessionManager(tmp_path / "session.json")
+    session.record_history("previous", "full answer", 4)
+    session.session_file.write_text(raw)
+    assert not session.load()
+    assert session.last_full_response == "full answer"
+    assert session.conversation_history == [{"query": "previous", "response": "full"}]
+
+
+def test_successful_load_forgets_previous_export(tmp_path):
+    session = SessionManager(tmp_path / "session.json", cache_namespace="alice")
+    session.record_history("other", "private answer", 5)
+    session.session_file.write_text('{"last_search_query":"new"}')
+    assert session.load()
+    assert session.last_search_query == "new"
+    assert session.last_full_response == ""
+    assert session.cache_namespace == "alice"
+
+
+def test_recover_valid_fields_and_newest_valid_history():
+    data = {
+        "conversation_history": [
+            {"query": "first", "response": "one"},
+            {"query": "second", "response": "two"},
+            {"query": [], "response": "three"},
+        ],
+        "last_content": {"subject": "topic", "summary": [], "unknown": "value"},
+        "last_search_query": 42,
+    }
+    restored = restore_session(data, max_history=1, max_pages=3)
+    assert restored.last_content == {"subject": "topic", "summary": None, "type": None}
+    assert restored.last_search_query == ""
+    assert restored.conversation_history == [{"query": "second", "response": "two"}]
+
+
+def test_compaction_tracks_original_numbers_and_skips_malformed_pages():
+    data = {
+        "last_search_results": [{"url": "a"}, {"url": 2}, {"url": "c"}, {"url": "d"}],
+        "loaded_pages_cache": {
+            "1": {"title": "missing content"},
+            "2": {"content": "wrong source"},
+            "3": {"content": "source c"},
+            "4": {"content": "source d", "cached_at": 1},
+        },
+    }
+    restored = restore_session(data, max_history=1, max_pages=3)
+    assert restored.loaded_pages_cache == {2: {"content": "source c"}}
+    assert restored.last_search_results[1] == {"url": "c"}
+
+
+def test_result_cap_and_disabled_cache():
+    data = {
+        "last_search_results": [{"title": str(i)} for i in range(60)],
+        "loaded_pages_cache": {"1": {"content": "ignore"}},
+    }
+    restored = restore_session(data, max_history=0, max_pages=0)
+    assert len(restored.last_search_results) == 50
+    assert restored.loaded_pages_cache == {}

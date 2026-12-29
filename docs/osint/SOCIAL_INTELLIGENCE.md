@@ -138,10 +138,11 @@ By default, LinkedIn profile detection uses **web scraping** (no extra dependenc
 ### Optional: LinkedIn API
 - Provides richer profile data (connections, industry, full summary)
 - Requires a LinkedIn account (email + password)
+- The optional API client requires Python 3.12 or later. Python 3.11 uses the web fallback.
 
 **Installation:**
 ```bash
-uv sync --extra linkedin   # installs linkedin-api==2.3.1 + lxml>=6.1.0 (XXE fix)
+uv sync --extra linkedin
 ```
 
 **Configuration (environment variables in `.env`):**

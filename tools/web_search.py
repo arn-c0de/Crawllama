@@ -5,21 +5,37 @@ import os
 import re
 import time
 from collections.abc import Callable
+from itertools import chain
 
 import requests
 from ddgs import DDGS
 
-from tools.page_reader import filter_prompt_injection
 from tools.search_ranking import (
+    DEFAULT_RANKING_PROFILE,
+    DEFAULT_REGION,
+    NO_SEARCH_RESULTS,
     rerank_results,
     resolve_query_settings,
     resolve_ranking_profile,  # noqa: F401 - re-exported (tests import it from here)
 )
 from utils import tor_mode
+from utils.content_sanitizer import filter_prompt_injection
 from utils.domain_blacklist import filter_safe_urls
+from utils.patterns import unique_by_url
+from utils.text_cleaner import truncate_at_word
 from utils.validators import host_matches_domain, url_host
 
 logger = logging.getLogger("crawllama")
+
+
+def _describe_error(exc: BaseException) -> str:
+    """Exception text that is safe to log.
+
+    The message of a requests/DDGS error contains the request URL and with it
+    the user's search query (``...?q=<query>``), which must not reach the log.
+    """
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
 
 # Length caps for result fields that flow into the LLM prompt
 _MAX_TITLE_CHARS = 180
@@ -56,9 +72,7 @@ def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> s
     # Strip prompt-injection payloads (decodes obfuscation, filters patterns).
     cleaned = filter_prompt_injection(cleaned)
 
-    if len(cleaned) > max_chars:
-        cleaned = cleaned[:max_chars].rsplit(" ", 1)[0].strip() + "..."
-    return cleaned
+    return truncate_at_word(cleaned, max_chars, rstrip=True)
 
 
 def _safe_search_result(title: str, url: str, snippet: str, **extra: str) -> dict[str, str]:
@@ -123,18 +137,7 @@ def _merge_unique_results(
     secondary: list[dict[str, str]],
 ) -> list[dict[str, str]]:
     """Merge search results without duplicate URLs."""
-    merged: list[dict[str, str]] = []
-    seen_urls = set()
-
-    for bucket in (primary, secondary):
-        for item in bucket:
-            url = (item.get("url") or "").strip()
-            if not url or url in seen_urls:
-                continue
-            seen_urls.add(url)
-            merged.append(item)
-
-    return merged
+    return list(unique_by_url(chain(primary, secondary), strip=True))
 
 
 def _promote_domain_matches(
@@ -183,9 +186,9 @@ def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float 
         try:
             return work()
         except (ConnectionError, TimeoutError, OSError) as e:
-            logger.warning(f"DDGS {label} connection error on attempt {attempt + 1}/{max_retries + 1}: {e}")
+            logger.warning(f"DDGS {label} connection error on attempt {attempt + 1}/{max_retries + 1}: {_describe_error(e)}")
         except Exception as e:
-            logger.error(f"DDGS {label} failed with unexpected error: {e}")
+            logger.error(f"DDGS {label} failed with unexpected error: {_describe_error(e)}")
         if attempt < max_retries:
             logger.info(f"Retrying {label} in {delay}s...")
             time.sleep(delay)
@@ -244,9 +247,9 @@ def _collect_text_results(
 def web_search(
     query: str,
     max_results: int = 3,
-    region: str = "de-de",
+    region: str = DEFAULT_REGION,
     safesearch: str = "moderate",
-    ranking_profile: str = "balanced",
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
 ) -> list[dict[str, str]]:
     """
     Search the web using DuckDuckGo.
@@ -295,50 +298,7 @@ def web_search(
         return reranked_results
 
     except Exception as e:
-        logger.error(f"Web search failed with critical error: {e}")
-        return []
-
-
-def web_search_news(
-    query: str,
-    max_results: int = 5
-) -> list[dict[str, str]]:
-    """
-    Search for news articles.
-
-    Args:
-        query: Search query
-        max_results: Maximum number of results
-
-    Returns:
-        List of news articles
-    """
-    logger.info("Starting news search")
-
-    try:
-        def _do_news_search():
-            collected = []
-            with DDGS(proxy=tor_mode.ddgs_proxy()) as ddgs:
-                news_results = ddgs.news(query, max_results=max_results)
-                for r in news_results:
-                    collected.append(_safe_search_result(
-                        title=r.get("title", ""),
-                        url=r.get("url", ""),
-                        snippet=r.get("body", ""),
-                        date=r.get("date", ""),
-                        source=r.get("source", ""),
-                    ))
-            return collected
-
-        results = _ddgs_with_retry(_do_news_search, "news search")
-        if results is None:
-            return []
-
-        logger.info(f"Found {len(results)} news articles")
-        return results
-
-    except Exception as e:
-        logger.error(f"News search failed with critical error: {e}")
+        logger.error(f"Web search failed with critical error: {_describe_error(e)}")
         return []
 
 
@@ -353,7 +313,7 @@ def format_search_results(results: list[dict[str, str]]) -> str:
         Formatted string
     """
     if not results:
-        return "No search results found."
+        return NO_SEARCH_RESULTS
 
     formatted = []
     for i, result in enumerate(results, 1):
@@ -441,7 +401,7 @@ def _run_api_search(
         )
 
     except Exception as e:
-        logger.error(f"{provider} search failed: {e}")
+        logger.error(f"{provider} search failed: {_describe_error(e)}")
         raise
 
 
@@ -449,7 +409,7 @@ def brave_search(
     query: str,
     max_results: int = 3,
     api_key: str | None = None,
-    ranking_profile: str = "balanced",
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
 ) -> list[dict[str, str]]:
     """
     Search using Brave Search API as fallback.
@@ -480,7 +440,7 @@ def serper_search(
     query: str,
     max_results: int = 3,
     api_key: str | None = None,
-    ranking_profile: str = "balanced",
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
 ) -> list[dict[str, str]]:
     """
     Search using Serper API as fallback.
@@ -551,9 +511,9 @@ def _supplement_missing_domains(
 def search_with_fallback(
     query: str,
     max_results: int = 3,
-    region: str = "de-de",
+    region: str = DEFAULT_REGION,
     safesearch: str = "moderate",
-    ranking_profile: str = "balanced",
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
 ) -> list[dict[str, str]]:
     """
     Search with automatic fallback to alternative providers.
@@ -599,18 +559,18 @@ def search_with_fallback(
             results = _promote_domain_matches(results, domain_candidates)
             return results[:max_results]
     except Exception as e:
-        logger.warning(f"DuckDuckGo failed, trying fallback: {e}")
+        logger.warning(f"DuckDuckGo failed, trying fallback: {_describe_error(e)}")
 
     # Try Brave
     try:
         return brave_search(cleaned_query, max_results, ranking_profile=effective_profile)
     except Exception as e:
-        logger.warning(f"Brave search failed, trying Serper: {e}")
+        logger.warning(f"Brave search failed, trying Serper: {_describe_error(e)}")
 
     # Try Serper
     try:
         return serper_search(cleaned_query, max_results, ranking_profile=effective_profile)
     except Exception as e:
-        logger.error(f"All search providers failed: {e}")
+        logger.error(f"All search providers failed: {_describe_error(e)}")
 
     return []

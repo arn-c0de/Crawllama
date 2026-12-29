@@ -22,26 +22,18 @@ Example Usage:
 """
 import secrets
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
 from utils.logger import Logger
-from utils.redis_utils import SecurityStoreUnavailable, connect_redis
+from utils.redis_utils import connect_redis, security_store_errors
 from utils.singleton import lazy_singleton
 
 logger = Logger.get(__name__)
 
-
-@contextmanager
-def _token_store_errors() -> Iterator[None]:
-    """Report any failure of the Redis token store as SecurityStoreUnavailable."""
-    try:
-        yield
-    except Exception as error:
-        raise SecurityStoreUnavailable("CSRF token storage temporarily unavailable") from error
+# Raised (as SecurityStoreUnavailable) when the Redis token store fails.
+_TOKEN_STORE_DOWN = "CSRF token storage temporarily unavailable"
 
 
 class CSRFManager:
@@ -76,8 +68,8 @@ class CSRFManager:
         """Generate a 256-bit CSRF token and store it for the given API key."""
         token = secrets.token_urlsafe(32)
         if self.redis_client is not None:
-            with _token_store_errors():
-                self.redis_client.setex(f"csrf:{user_id}", self.token_expiry, token)
+            with security_store_errors(_TOKEN_STORE_DOWN):
+                self.redis_client.set(f"csrf:{user_id}", token, ex=self.token_expiry)
         else:
             with self._memory_lock:
                 self.memory_tokens[user_id] = (token, time.monotonic() + self.token_expiry)
@@ -89,7 +81,7 @@ class CSRFManager:
             return False
 
         if self.redis_client is not None:
-            with _token_store_errors():
+            with security_store_errors(_TOKEN_STORE_DOWN):
                 stored_token = self.redis_client.get(f"csrf:{user_id}")
             return stored_token is not None and secrets.compare_digest(token, stored_token)
 
@@ -106,7 +98,7 @@ class CSRFManager:
     def revoke_token(self, user_id: str) -> bool:
         """Revoke the current token and report whether it existed."""
         if self.redis_client is not None:
-            with _token_store_errors():
+            with security_store_errors(_TOKEN_STORE_DOWN):
                 return self.redis_client.delete(f"csrf:{user_id}") > 0
 
         with self._memory_lock:

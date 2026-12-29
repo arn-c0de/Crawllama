@@ -11,6 +11,22 @@ logger = logging.getLogger("crawllama")
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3:8b"
 
+DEFAULT_MODELS = {
+    "ollama": DEFAULT_OLLAMA_MODEL,
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-opus-4-8",
+    "groq": "llama-3.3-70b-versatile",
+}
+
+
+def default_model_for(provider: str) -> str:
+    """Resolve the same default for CLI prompts, clients and token budgets."""
+    try:
+        return DEFAULT_MODELS[provider.lower()]
+    except KeyError:
+        raise ValueError(f"Unknown provider: {provider}") from None
+
+
 # Model name -> total context window in tokens
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     # OpenAI

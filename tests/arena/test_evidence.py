@@ -22,8 +22,7 @@ def test_block_network_raises_on_connect():
     with block_network():
         with pytest.raises(NetworkAccessError):
             socket.create_connection(("example.com", 80), timeout=1)
-        s = socket.socket()
-        with pytest.raises(NetworkAccessError):
+        with socket.socket() as s, pytest.raises(NetworkAccessError):
             s.connect(("1.1.1.1", 53))
 
 

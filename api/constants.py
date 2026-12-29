@@ -22,8 +22,13 @@ FORBIDDEN_PLUGIN_NAMES = frozenset({
     "com1", "com2", "lpt1", "lpt2",  # Windows reserved names
 })
 
-# ----- Memory category whitelist -----
-VALID_MEMORY_CATEGORIES = {
-    "email", "phone", "ip", "username", "domain", "note",
-    "emails", "phones", "ips", "usernames", "domains", "notes",
+# ----- Memory categories: accepted spelling -> singular store category -----
+MEMORY_CATEGORY_SINGULAR = {
+    "email": "email", "emails": "email",
+    "phone": "phone", "phones": "phone",
+    "ip": "ip", "ips": "ip",
+    "username": "username", "usernames": "username",
+    "domain": "domain", "domains": "domain",
+    "note": "note", "notes": "note",
 }
+VALID_MEMORY_CATEGORIES = frozenset(MEMORY_CATEGORY_SINGULAR)

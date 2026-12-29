@@ -743,26 +743,24 @@ def test_sanitize_helpers_edge_cases():
     assert "hunter2" not in logged and "bob" not in logged and "proxy.example:8080" in logged
 
 
-def _breach_store(metadata=None):
-    from core.memory.breach import BreachIntelMixin
+def _breach_store(tmp_path):
+    from core.memory.store import MemoryStore
 
-    store = BreachIntelMixin()
-    store.data = {"emails": [{"value": "a@b.de", "metadata": metadata or {}}]}
-    store._save = lambda: None
-    store._sanitize_email_for_logging = lambda e: "***"
+    store = MemoryStore(str(tmp_path / "memory.json"))
+    assert store.remember_email("a@b.de")
     return store
 
 
-def test_inconclusive_breach_check_is_not_safe():
-    store = _breach_store()
+def test_inconclusive_breach_check_is_not_safe(tmp_path):
+    store = _breach_store(tmp_path)
     store.update_email_breach_info("a@b.de", {"pwned": False, "inconclusive": True},
                                    {"vulnerable": False, "inconclusive": True})
     assert store.get_email_with_breach_info("a@b.de")["breach_summary"]["status"] == "UNKNOWN"
     assert "UNKNOWN" in store.format_email_breach_report("a@b.de")
 
 
-def test_inconclusive_check_keeps_earlier_compromised_result():
-    store = _breach_store()
+def test_inconclusive_check_keeps_earlier_compromised_result(tmp_path):
+    store = _breach_store(tmp_path)
     store.update_email_breach_info("a@b.de", {"pwned": True, "breach_count": 2})
     store.update_email_breach_info("a@b.de", {"pwned": False, "inconclusive": True})
     assert store.get_email_with_breach_info("a@b.de")["breach_summary"]["status"] == "COMPROMISED"

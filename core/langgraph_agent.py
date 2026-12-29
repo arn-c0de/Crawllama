@@ -1,15 +1,20 @@
 """LangGraph-based agent for multi-hop reasoning and complex query handling."""
 import logging
-import re
 from enum import Enum
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from core.cloud_llm_client import create_llm_client_from_config
-from core.model_registry import DEFAULT_OLLAMA_MODEL
+from core.agent.answers import is_usable_answer, multihop_failure
+from core.agent.multihop_search import followup_query, search_evidence, web_search_refusal
+from core.cloud_llm_client import create_budgeted_llm_client
+from core.decision_markers import (
+    marker_line as _marker_line,
+    parse_marker_flag as _parse_marker_flag,
+    parse_marker_score as _parse_marker_score,
+)
 from core.plugins.routing import consult_plugin_tools
-from core.prompt_budget import compute_token_budgets
+from core.robustness import normalize_query_text
 from tools.tool_registry import ToolRegistry
 from utils.text_cleaner import get_text_cleaner
 
@@ -20,6 +25,13 @@ _PROMPT_OVERHEAD_TOKENS = 200
 # Output budgets of the short helper calls (analysis/critique, follow-up query)
 _DECISION_MAX_TOKENS = 200
 _FOLLOWUP_QUERY_MAX_TOKENS = 48
+
+
+def _require_generation(value: object) -> str:
+    """Reject missing text and provider failure notices before reusing them."""
+    if not is_usable_answer(value):
+        raise ValueError("Invalid multi-hop model output")
+    return value
 
 
 class ReasoningState(TypedDict):
@@ -35,41 +47,11 @@ class ReasoningState(TypedDict):
     current_step: int
     max_steps: int
     needs_more_info: bool
+    search_exhausted: bool
     answer: str | None
     search_queries: list[str]
     confidence: float
     reasoning_path: list[str]
-
-
-def _parse_marker_flag(text: str, marker: str, default: bool) -> bool:
-    """Read a YES/NO marker line (``MARKER: YES``) from LLM output."""
-    # Case-insensitive: "Complete: no" must not fall back to the default.
-    upper = text.upper()
-    marker = marker.upper()
-    if marker not in upper:
-        return default
-    return re.search(r"\bYES\b", upper.split(marker, 1)[1].split("\n", 1)[0]) is not None
-
-
-def _parse_marker_score(text: str, marker: str, default: float) -> float:
-    """Read a 0-100 score line (``MARKER: 85``) from LLM output as 0.0-1.0.
-
-    Accepts "85", "85/100", "8.5/10" and "0.85"; the result is clamped to 0-1.
-    """
-    upper = text.upper()
-    marker = marker.upper()
-    if marker not in upper:
-        return default
-    raw = upper.split(marker, 1)[1].split("\n", 1)[0]
-    match = re.search(r"(\d+(?:\.\d+)?)(?:\s*/\s*(\d+(?:\.\d+)?))?", raw)
-    if not match:
-        return default
-    value = float(match.group(1))
-    if match.group(2) and float(match.group(2)) > 0:
-        value /= float(match.group(2))
-    elif value > 1:
-        value /= 100.0
-    return max(0.0, min(1.0, value))
 
 
 class NodeType(str, Enum):
@@ -80,7 +62,6 @@ class NodeType(str, Enum):
     FOLLOW_UP = "follow_up"
     SYNTHESIZE = "synthesize"
     CRITIQUE = "critique"
-    END = "end"
 
 
 class MultiHopReasoningAgent:
@@ -118,9 +99,10 @@ class MultiHopReasoningAgent:
         self.confidence_threshold = confidence_threshold
         self.enable_critique = enable_critique
 
-        llm_config = config.get("llm", {})
-        self.provider = llm_config.get("provider", "ollama")
-        self._init_llm_client(llm_config)
+        self.llm, self.provider, model_name, self.context_window, self._response_reserve = (
+            create_budgeted_llm_client(config.get("llm", {}))
+        )
+        self.text_cleaner = get_text_cleaner(model_name)
 
         rag_config = config.get("rag", {})
         self.tool_registry = ToolRegistry(
@@ -138,24 +120,28 @@ class MultiHopReasoningAgent:
         """Limit a hop count to 1..MAX_HOPS_CEILING."""
         return max(1, min(int(max_hops), cls.MAX_HOPS_CEILING))
 
+    def _generate(self, prompt: str, **kwargs: Any) -> str:
+        return _require_generation(self.llm.generate(prompt, **kwargs))
+
     def _web_search_tool(self):
         """The registry's web search tool, or None if web search is unavailable."""
         return next((t for t in self.tool_registry.get_tools() if t.name == "web_search"), None)
 
-    def _init_llm_client(self, llm_config: dict[str, Any]) -> None:
-        """Create the LLM client and set context window, response reserve and text cleaner."""
-        model_name = llm_config.get("model", DEFAULT_OLLAMA_MODEL)
-        self.context_window, safe_llm_max_tokens, self._response_reserve = compute_token_budgets(
-            llm_config, self.provider, model_name
-        )
-        self.text_cleaner = get_text_cleaner(model_name)
+    def _search_into_state(self, state: ReasoningState, query: str, label: str) -> bool:
+        """Record only successful searches as sources for synthesis."""
+        web_search = self._web_search_tool()
+        if web_search is None:
+            return False
+        evidence = search_evidence(web_search.func(query))
+        if evidence is None:
+            return False
+        state["context"].append(f"{label}: {evidence}")
+        state["search_queries"].append(query)
+        return True
 
-        self.llm = create_llm_client_from_config(
-            llm_config,
-            model=model_name,
-            max_tokens=safe_llm_max_tokens,
-            context_window=self.context_window,
-        )
+    @staticmethod
+    def _has_steps_left(state: ReasoningState) -> bool:
+        return not state.get("search_exhausted", False) and state["current_step"] < state["max_steps"]
 
     def _compute_context_budget(self) -> int:
         """Compute the max prompt-context tokens, reserving room for the response."""
@@ -209,7 +195,6 @@ class MultiHopReasoningAgent:
         # Define edges
         workflow.set_entry_point(NodeType.ROUTER)
 
-        # Router decides: simple query -> initial_search, complex -> initial_search
         workflow.add_edge(NodeType.ROUTER, NodeType.INITIAL_SEARCH)
 
         # Initial search -> analyze
@@ -225,8 +210,11 @@ class MultiHopReasoningAgent:
             }
         )
 
-        # Follow-up -> analyze (loop for multi-hop)
-        workflow.add_edge(NodeType.FOLLOW_UP, NodeType.ANALYZE)
+        workflow.add_conditional_edges(
+            NodeType.FOLLOW_UP,
+            self._after_follow_up,
+            {"analyze": NodeType.ANALYZE, "synthesize": NodeType.SYNTHESIZE, "end": END},
+        )
 
         # Synthesize -> critique or end
         if self.enable_critique:
@@ -269,14 +257,7 @@ class MultiHopReasoningAgent:
         query = state["query"]
         logger.info("Starting initial search")
 
-        web_search = self._web_search_tool()
-
-        if web_search:
-            search_result = web_search.func(query)
-            state["context"].append(f"Initial search: {search_result}")
-            state["search_queries"].append(query)
-        else:
-            state["context"].append("Initial search: No web search tool available")
+        found = self._search_into_state(state, query, "Initial search")
 
         # Loaded plugin tools (one short decision; no LLM call when none are loaded)
         plugin_result = consult_plugin_tools(self.llm.generate, query)
@@ -284,6 +265,11 @@ class MultiHopReasoningAgent:
             tool_name, output = plugin_result
             state["context"].append(f"Plugin tool {tool_name}: {output}")
             state["reasoning_path"].append(f"Consulted plugin tool '{tool_name}'")
+
+        if not found:
+            if not plugin_result:
+                raise ValueError("No initial search evidence")
+            state["search_exhausted"] = True
 
         state["current_step"] += 1
         state["reasoning_path"].append(f"Step {state['current_step']}: Initial search completed")
@@ -322,19 +308,19 @@ COMPLETE: YES/NO
 MISSING_INFO: [what's missing]
 CONFIDENCE: [0-100]"""
 
-        analysis = self.llm.generate(analysis_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
+        analysis = self._generate(analysis_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
         state["reasoning_path"].append(f"Analysis: {analysis[:200]}...")
 
         # Parse analysis. SECURITY/cost: if the model's COMPLETE marker is
         # missing/unparseable, fail safe toward STOPPING rather than burning
         # another hop (each hop is a live search + synthesis).
-        if "COMPLETE:" not in analysis.upper():  # same test as _parse_marker_flag
+        if _marker_line(analysis, "COMPLETE:") is None:
             logger.warning("Analysis missing COMPLETE marker; stopping to bound cost")
         is_complete = _parse_marker_flag(analysis, "COMPLETE:", default=True)
         confidence = _parse_marker_score(analysis, "CONFIDENCE:", default=0.5)
 
         state["confidence"] = confidence
-        state["needs_more_info"] = not is_complete and state["current_step"] < state["max_steps"]
+        state["needs_more_info"] = not is_complete and self._has_steps_left(state)
 
         logger.info(f"Analysis complete: complete={is_complete}, confidence={confidence:.2f}")
 
@@ -350,7 +336,7 @@ CONFIDENCE: [0-100]"""
         Returns:
             Next node: "continue" or "synthesize"
         """
-        if state["needs_more_info"] and state["current_step"] < state["max_steps"]:
+        if state["needs_more_info"] and self._has_steps_left(state):
             return "continue"
         return "synthesize"
 
@@ -367,7 +353,7 @@ CONFIDENCE: [0-100]"""
         logger.info(f"Follow-up search (step {state['current_step']})")
 
         # Generate follow-up query
-        context = "\n".join(state["context"][-2:])  # Last 2 context items
+        context = self._truncate_context(state["context"][-2:])
 
         followup_prompt = f"""Original question: {state['query']}
 
@@ -377,21 +363,26 @@ Previous information:
 Generate a specific follow-up search query to find missing information.
 Respond only with the search query."""
 
-        followup_query = self.llm.generate(
+        reply = self._generate(
             followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS
-        ).strip()
-
-        web_search = self._web_search_tool()
-
-        if web_search and followup_query:
-            search_result = web_search.func(followup_query)
-            state["context"].append(f"Follow-up search: {search_result}")
-            state["search_queries"].append(followup_query)
+        )
+        query = followup_query(reply, state["search_queries"])
+        if not query or not self._search_into_state(state, query, "Follow-up search"):
+            state["search_exhausted"] = True
+            state["needs_more_info"] = False
+            state["reasoning_path"].append("Follow-up stopped without new evidence")
+            return state
 
         state["current_step"] += 1
-        state["reasoning_path"].append(f"Step {state['current_step']}: Follow-up search for '{followup_query[:50]}...'")
-
+        state["reasoning_path"].append(f"Step {state['current_step']}: Follow-up search completed")
         return state
+
+    @staticmethod
+    def _after_follow_up(state: ReasoningState) -> str:
+        """Keep a critiqued answer if nothing changed, otherwise synthesize once."""
+        if not state["search_exhausted"]:
+            return "analyze"
+        return "end" if state["answer"] else "synthesize"
 
     def _synthesize_node(self, state: ReasoningState) -> ReasoningState:
         """
@@ -418,7 +409,7 @@ Synthesize a comprehensive, precise answer to the original question.
 Use all available information and structure the answer clearly.
 Cite relevant sources."""
 
-        answer = self.llm.generate(synthesis_prompt)
+        answer = self._generate(synthesis_prompt)
         state["answer"] = answer
 
         state["reasoning_path"].append(f"Synthesis: Generated answer ({len(answer)} chars)")
@@ -453,14 +444,14 @@ COMPLETE: YES/NO
 QUALITY: [0-100]
 IMPROVEMENT: [what's missing]"""
 
-        critique = self.llm.generate(critique_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
+        critique = self._generate(critique_prompt, purpose="decision", max_tokens=_DECISION_MAX_TOKENS)
 
         # Parse critique
         is_good = _parse_marker_flag(critique, "COMPLETE:", default=True)
         quality = _parse_marker_score(critique, "QUALITY:", default=state["confidence"])
 
         state["confidence"] = quality
-        state["needs_more_info"] = not is_good and state["current_step"] < state["max_steps"]
+        state["needs_more_info"] = not is_good and self._has_steps_left(state)
 
         state["reasoning_path"].append(f"Critique: Quality={quality:.2f}, Complete={is_good}")
 
@@ -477,7 +468,7 @@ IMPROVEMENT: [what's missing]"""
             Next node: "improve" or "end"
         """
         if (state["confidence"] < self.confidence_threshold and
-            state["current_step"] < state["max_steps"] and
+            self._has_steps_left(state) and
             state.get("needs_more_info", False)):
             return "improve"
         return "end"
@@ -496,13 +487,29 @@ IMPROVEMENT: [what's missing]"""
         """
         logger.info("Processing multi-hop query")
 
+        user_query = normalize_query_text(user_query)
+        if not user_query:
+            return multihop_failure("EmptyQuery")
+        refusal = web_search_refusal(user_query)
+        if refusal:
+            reason, message = refusal
+            return {
+                "answer": message,
+                "refused": True,
+                "confidence": 1.0,
+                "steps": 0,
+                "search_queries": [],
+                "reasoning_path": [f"Refused: {reason}"],
+            }
+
         # Initialize state
         initial_state: ReasoningState = {
             "query": user_query,
             "context": [],
             "current_step": 0,
-            "max_steps": self._clamp_hops(max_hops) if max_hops else self.max_hops,
+            "max_steps": self._clamp_hops(max_hops) if max_hops is not None else self.max_hops,
             "needs_more_info": True,
+            "search_exhausted": False,
             "answer": None,
             "search_queries": [],
             "confidence": 0.0,
@@ -512,9 +519,12 @@ IMPROVEMENT: [what's missing]"""
         # Run graph
         try:
             final_state = self.graph.invoke(initial_state)
+            # An interrupted graph may still contain an earlier synthesis.
+            if final_state.get("error") or final_state.get("__interrupt__"):
+                raise RuntimeError("Incomplete multi-hop graph run")
 
             return {
-                "answer": final_state.get("answer", "No answer generated"),
+                "answer": _require_generation(final_state.get("answer")),
                 "confidence": final_state.get("confidence", 0.0),
                 "steps": final_state.get("current_step", 0),
                 "search_queries": final_state.get("search_queries", []),
@@ -522,14 +532,8 @@ IMPROVEMENT: [what's missing]"""
             }
 
         except Exception as e:
-            logger.error(f"Multi-hop reasoning failed: {e}")
-            return {
-                "answer": f"Error during reasoning: {e}",
-                "confidence": 0.0,
-                "steps": 0,
-                "search_queries": [],
-                "reasoning_path": [f"Error: {e}"]
-            }
+            logger.error("Multi-hop reasoning failed (%s)", type(e).__name__)
+            return multihop_failure(type(e).__name__)
 
 
 # Standard tuning shared by every entry point (CLI and API) so they reason

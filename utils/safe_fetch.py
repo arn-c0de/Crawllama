@@ -24,6 +24,9 @@ from utils.validators import (
 
 logger = Logger.get(__name__)
 
+# User-Agent sent by the fetcher unless the caller configures another one
+DEFAULT_USER_AGENT = "CrawlLama/1.0 (AI Research Tool)"
+
 # Only ordinary negotiation headers travel to a different origin. Custom
 # headers may contain service-specific tokens under arbitrary names.
 _CROSS_ORIGIN_HEADERS = {"accept", "accept-language", "accept-encoding", "user-agent"}
@@ -135,7 +138,7 @@ class SafeFetcher:
         use_blacklist: bool = True,
         use_robots: bool = True,
         use_proxy: bool = True,
-        user_agent: str = "CrawlLama/1.0 (AI Research Tool)",
+        user_agent: str = DEFAULT_USER_AGENT,
         circuit_breaker_timeout: int = 300,  # 5 minutes default
         allowed_domains: set[str] | None = None,
         requests_per_second: float = 1.0,
@@ -821,21 +824,6 @@ def safe_get(url: str, **kwargs) -> requests.Response | None:
     """
     fetcher = get_safe_fetcher()
     return fetcher.get(url, **kwargs)
-
-
-def safe_post(url: str, **kwargs) -> requests.Response | None:
-    """
-    Perform safe POST request with global fetcher.
-
-    Args:
-        url: URL to fetch
-        **kwargs: Additional arguments
-
-    Returns:
-        Response or None
-    """
-    fetcher = get_safe_fetcher()
-    return fetcher.post(url, **kwargs)
 
 
 def configure_safe_fetcher(**kwargs):

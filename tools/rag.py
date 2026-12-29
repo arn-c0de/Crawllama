@@ -2,12 +2,12 @@
 import functools
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import chromadb
 from chromadb.config import Settings
 
+from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, rank_hybrid, search_variants
 from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
@@ -15,18 +15,20 @@ logger = logging.getLogger("crawllama")
 # Collection settings: cosine distance, so relevance = 1 - distance
 _COLLECTION_METADATA = {"hnsw:space": "cosine"}
 
-# Punctuation stripped from query tokens before keyword matching
-_TOKEN_PUNCTUATION = ".,!?;:\"'()[]{}"
-
-# Keyword-score bonus when the whole query occurs verbatim in a document
-_EXACT_PHRASE_BONUS = 0.15
-
-
-def _dedupe_by_id(texts: list[str], metadatas: list[dict], ids: list[str]):
-    """Keep the first occurrence of each ID (order preserved)."""
+def _dedupe_by_id(
+    texts: list[str], metadatas: list[dict], ids: list[str]
+) -> tuple[list[str], list[dict], list[str]]:
+    """Keep the first document and metadata for each ID, in input order."""
     seen: set[str] = set()
-    kept = [(t, m, i) for t, m, i in zip(texts, metadatas, ids, strict=False) if not (i in seen or seen.add(i))]
-    return [t for t, _, _ in kept], [m for _, m, _ in kept], [i for _, _, i in kept]
+    documents, metadata, document_ids = [], [], []
+    for text, meta, doc_id in zip(texts, metadatas, ids, strict=True):
+        if doc_id in seen:
+            continue
+        seen.add(doc_id)
+        documents.append(text)
+        metadata.append(meta)
+        document_ids.append(doc_id)
+    return documents, metadata, document_ids
 
 
 def _fallback_stats() -> dict:
@@ -120,14 +122,14 @@ class RAGManager:
         self.client = None
         self.collection = None
 
-    @_chroma_guarded("skipping document addition", "Failed to add documents")
+    @_chroma_guarded("skipping document addition", "Failed to add documents", default=bool)
     def add_documents(
         self,
         texts: list[str],
         metadatas: list[dict] | None = None,
         ids: list[str] | None = None,
         use_batch: bool = True
-    ) -> None:
+    ) -> bool:
         """
         Add documents to the collection with optional batch processing.
 
@@ -139,76 +141,42 @@ class RAGManager:
         """
         if not texts:
             logger.warning("No texts to add")
-            return
+            return False
 
-        # Generate IDs if not provided
+        # Validate all rows before generating IDs or writing the first batch.
+        for name, values in (("metadatas", metadatas), ("ids", ids)):
+            if values is not None and len(values) != len(texts):
+                logger.warning("Expected %d %s entries, got %d", len(texts), name, len(values))
+                return False
+
         if ids is None:
             ids = [hmac_sha256_hex(text) for text in texts]
-
-        # Generate default metadata if not provided
         if metadatas is None:
             metadatas = [{"source": "unknown"} for _ in texts]
 
-        # Duplicate IDs (e.g. the same text twice) make Chroma reject the whole add
+        # Deduplicate across the whole request, including batch boundaries.
         texts, metadatas, ids = _dedupe_by_id(texts, metadatas, ids)
+        total = len(texts)
+        size = self.batch_size if use_batch else total
+        if size <= 0:
+            logger.warning("RAG batch size must be positive")
+            return False
 
-        # Use batch processing for large sets
-        if use_batch and len(texts) > self.batch_size:
-            logger.info(f"Using batch processing for {len(texts)} documents")
-            self._add_documents_batch(texts, metadatas, ids)
-        else:
-            self.collection.add(
-                documents=texts,
-                metadatas=metadatas,
-                ids=ids
-            )
-            logger.info(f"Added {len(texts)} documents to RAG")
+        # The Chroma guard stops on the first write error and returns False.
+        for start in range(0, total, size):
+            batch = slice(start, start + size)
+            self.collection.add(documents=texts[batch], metadatas=metadatas[batch], ids=ids[batch])
+            logger.info("Added %d/%d documents to RAG", min(start + size, total), total)
+        return True
 
-    def _add_documents_batch(
-        self,
-        texts: list[str],
-        metadatas: list[dict],
-        ids: list[str]
-    ) -> None:
-        """
-        Add documents in batches for better memory management.
-
-        Args:
-            texts: List of text documents
-            metadatas: List of metadata dicts
-            ids: List of document IDs
-        """
-        total_docs = len(texts)
-        added_count = 0
-
-        for i in range(0, total_docs, self.batch_size):
-            batch_end = min(i + self.batch_size, total_docs)
-            batch_texts = texts[i:batch_end]
-            batch_metadatas = metadatas[i:batch_end]
-            batch_ids = ids[i:batch_end]
-
-            try:
-                self.collection.add(
-                    documents=batch_texts,
-                    metadatas=batch_metadatas,
-                    ids=batch_ids
-                )
-                added_count += len(batch_texts)
-                logger.info(f"Batch progress: {added_count}/{total_docs} documents")
-
-            except Exception as e:
-                logger.error(f"Failed to add batch {i}-{batch_end}: {e}")
-                return  # Stop processing but don't crash
-
-        logger.info(f"Batch processing complete: {added_count} documents added")
-
-    @_chroma_guarded("returning empty search results", "RAG search failed", default=list)
     def search(
         self,
         query: str,
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         filter_metadata: dict | None = None,
-        min_relevance: float = 0.0
+        min_relevance: float = 0.0,
+        *,
+        raise_on_error: bool = False,
     ) -> list[dict]:
         """
         Semantic search for relevant documents with relevance filtering.
@@ -218,12 +186,26 @@ class RAGManager:
             top_k: Number of results to return
             filter_metadata: Optional metadata filter
             min_relevance: Minimum relevance score (0-1, based on 1-distance)
+            raise_on_error: Distinguish index errors from successful empty searches.
 
         Returns:
             List of result dictionaries with text, metadata, distance, relevance
         """
-        logger.info("RAG search (top_k=%s, min_relevance=%s)", top_k, min_relevance)
+        if top_k <= 0 or not query.strip():
+            return []
+        try:
+            if self.fallback_mode:
+                raise RuntimeError("Index unavailable")
+            return self._query_index(query, top_k, filter_metadata, min_relevance)
+        except Exception as exc:
+            logger.error("RAG search failed (%s)", type(exc).__name__)
+            if raise_on_error:
+                raise RuntimeError("Local index query failed") from None
+            return []
 
+    def _query_index(
+        self, query: str, top_k: int, filter_metadata: dict | None, min_relevance: float,
+    ) -> list[dict]:
         query_params = {
             "query_texts": [query],
             "n_results": top_k
@@ -241,7 +223,7 @@ class RAGManager:
             results["metadatas"][0],
             results["distances"][0],
             results["ids"][0],
-            strict=False,
+            strict=True,
         ):
             relevance = 1.0 - distance  # Convert distance to relevance score
 
@@ -249,7 +231,7 @@ class RAGManager:
             if relevance >= min_relevance:
                 formatted_results.append({
                     "text": text,
-                    "metadata": metadata,
+                    "metadata": metadata or {},
                     "distance": distance,
                     "relevance": relevance,
                     "id": doc_id,
@@ -261,7 +243,7 @@ class RAGManager:
     def multi_query_search(
         self,
         queries: list[str],
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         filter_metadata: dict | None = None,
         deduplicate: bool = True
     ) -> list[dict]:
@@ -277,47 +259,15 @@ class RAGManager:
         Returns:
             Combined list of unique results sorted by relevance
         """
-        logger.info(f"Multi-query search: {len(queries)} queries")
-
-        all_results = []
-        best_by_id: dict[str, dict] = {}
-
-        # Use ThreadPoolExecutor for parallel searches
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            future_to_query = {
-                executor.submit(self.search, query, top_k, filter_metadata): query
-                for query in queries
-            }
-
-            for future in as_completed(future_to_query):
-                try:
-                    results = future.result()
-
-                    if deduplicate:
-                        # Keep each document's BEST score: the futures finish in
-                        # arbitrary order, so "first seen" was a random variant.
-                        for result in results:
-                            kept = best_by_id.get(result["id"])
-                            if kept is None or result.get("relevance", 0) > kept.get("relevance", 0):
-                                best_by_id[result["id"]] = result
-                    else:
-                        all_results.extend(results)
-
-                except Exception as e:
-                    logger.error("Search failed (%s)", type(e).__name__)
-
-        all_results.extend(best_by_id.values())
-
-        # Sort by relevance
-        all_results.sort(key=lambda x: x.get("relevance", 0), reverse=True)
-
-        logger.info(f"Multi-query search complete: {len(all_results)} unique results")
-        return all_results[:top_k]  # Return top results
+        return search_variants(
+            queries, lambda query: self.search(query, top_k, filter_metadata),
+            top_k=top_k, max_workers=self.max_workers, deduplicate=deduplicate,
+        )
 
     def hybrid_search(
         self,
         query: str,
-        top_k: int = 5,
+        top_k: int = DEFAULT_TOP_K,
         semantic_weight: float = 0.7
     ) -> list[dict]:
         """
@@ -332,63 +282,11 @@ class RAGManager:
         Returns:
             Blended search results sorted by ``hybrid_score`` descending
         """
-        weight = max(0.0, min(1.0, float(semantic_weight)))
-        logger.info("Hybrid search (semantic_weight=%s)", weight)
-
-        # Generate query variants for better candidate recall
-        query_variants = [
-            query,
-            query.lower(),
-            " ".join(query.split()[:3])  # First 3 words
-        ]
-
-        # Retrieve a broader candidate pool before re-ranking
-        candidate_k = max(top_k * 2, top_k)
-        candidates = self.multi_query_search(
-            queries=query_variants,
-            top_k=candidate_k,
-            deduplicate=True
-        )
-
-        # Compute lexical keyword overlap + exact phrase bonus
-        query_lower = query.lower().strip()
-        query_tokens = {
-            stripped
-            for tok in query_lower.split()
-            if len(stripped := tok.strip(_TOKEN_PUNCTUATION)) >= 2
-        }
-
-        blended = []
-        for item in candidates:
-            text_lower = (item.get("text") or "").lower()
-            semantic_score = max(0.0, min(1.0, float(item.get("relevance", 0.0))))
-
-            if query_tokens:
-                matched = sum(1 for tok in query_tokens if tok in text_lower)
-                keyword_score = matched / len(query_tokens)
-                if query_lower and query_lower in text_lower:
-                    keyword_score = min(1.0, keyword_score + _EXACT_PHRASE_BONUS)
-            else:
-                keyword_score = 0.0
-
-            scored = dict(item)
-            scored["keyword_score"] = keyword_score
-            scored["hybrid_score"] = weight * semantic_score + (1.0 - weight) * keyword_score
-            blended.append(scored)
-
-        blended.sort(key=lambda r: r["hybrid_score"], reverse=True)
-        return blended[:top_k]
-
-    @_chroma_guarded("skipping document deletion", "Failed to delete documents")
-    def delete_documents(self, ids: list[str]) -> None:
-        """
-        Delete documents by ID.
-
-        Args:
-            ids: List of document IDs to delete
-        """
-        self.collection.delete(ids=ids)
-        logger.info(f"Deleted {len(ids)} documents")
+        if top_k <= 0 or not query.strip():
+            return []
+        variants = [query, query.lower(), " ".join(query.split()[:3])]
+        candidates = self.multi_query_search(variants, top_k=top_k * 2)
+        return rank_hybrid(query, candidates, top_k, semantic_weight)
 
     @_chroma_guarded("skipping collection clearing", "Failed to clear collection")
     def clear_collection(self) -> None:
@@ -427,11 +325,11 @@ def format_rag_results(results: list[dict], max_length: int = 300) -> str:
         Formatted string
     """
     if not results:
-        return "No relevant documents found."
+        return NO_DOCUMENTS
 
     formatted = []
     for i, result in enumerate(results, 1):
-        source = result["metadata"].get("source", "unknown")
+        source = (result.get("metadata") or {}).get("source", "unknown")
         relevance = result.get("relevance", 1.0 - result.get("distance", 1.0))
 
         # Truncate text intelligently (try to break at sentence)

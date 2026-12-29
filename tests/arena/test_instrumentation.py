@@ -142,13 +142,10 @@ def test_ollama_answer_identical_with_and_without_capture(monkeypatch):
 # Adaptive integration                                                         #
 # --------------------------------------------------------------------------- #
 class _FakeAgent:
-    """Minimal agent: returns a fixed low confidence so escalation triggers."""
+    """A short SearchAgent answer scores 0.3 and triggers escalation."""
 
-    def __init__(self, confidence):
-        self._c = confidence
-
-    def query(self, query):
-        return {"answer": f"answer for {query}", "confidence": self._c}
+    def query(self, query, use_tools):
+        return "short"
 
 
 def _make_processor():
@@ -161,8 +158,8 @@ def _make_processor():
         system_monitor=None,
     )
     return AdaptiveQueryProcessor(
-        agent=_FakeAgent(confidence=0.3),
-        multihop_agent=_FakeAgent(confidence=0.3),
+        agent=_FakeAgent(),
+        multihop_agent=_FakeAgent(),
         adaptive_manager=manager,
         max_escalation_attempts=2,
     )
@@ -172,7 +169,8 @@ def test_adaptive_emits_decision_and_escalation_events():
     processor = _make_processor()
     with EventCollector("s") as coll:
         resp = processor.process_query("complex query", force_complexity="low", enable_escalation=True)
-    assert resp["answer"]  # answer produced
+    assert resp["answer"] == "short"
+    assert resp["metadata"]["attempts"] == 2
     assert coll.has("adaptive.decision")
     assert coll.has("adaptive.escalated")
 

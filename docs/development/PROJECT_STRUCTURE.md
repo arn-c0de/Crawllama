@@ -22,7 +22,7 @@ Crawllama/
 ├── REFACTORING_IDEAS.md       # Codebase refactoring notes
 │
 ├── _version.py                # Single source of truth for __version__ (1.4.12)
-├── pyproject.toml             # Python metadata, extras & uv security overrides
+├── pyproject.toml             # Python metadata, extras & uv dependency constraints
 ├── uv.lock                    # Locked dependency versions
 ├── .env.example               # Environment variables template
 ├── config.json                # Local runtime configuration (git-ignored)
@@ -164,7 +164,9 @@ core/
 ├── adaptive_hops.py           # Complexity detection & strategy decisions
 ├── adaptive_integration.py    # AdaptiveQueryProcessor & confidence escalation
 ├── langgraph_agent.py         # LangGraph MultiHopReasoningAgent
+├── decision_markers.py       # Parse model decisions and confidence scores
 ├── llm_client.py              # Local Ollama client
+├── ollama_response.py         # Ollama response decoding and reasoning budgets
 ├── cloud_llm_client.py        # OpenAI, Anthropic, Groq clients & factory
 ├── model_registry.py          # Context-window lookup (longest-prefix matching)
 ├── prompt_budget.py           # Shared pre-flight prompt truncation
@@ -187,12 +189,22 @@ core/
 │
 ├── agent/                     # Modular SearchAgent package
 │   ├── agent.py               # SearchAgent coordinator
+│   ├── answers.py             # Answer validation and multi-hop session updates
 │   ├── constants.py           # Patterns, operators & refusal messages
 │   ├── context_builder.py     # Prompt/context assembly
+│   ├── followups.py           # Recent names and follow-up detection
 │   ├── intel_flow.py          # Intelligence extraction helpers
+│   ├── intents.py             # Memory intent detection and session routing
 │   ├── osint_flow.py          # OSINT query orchestration
 │   ├── result_flow.py         # Numbered result reference handling
-│   ├── session.py             # Session persistence
+│   ├── result_formatting.py   # Search snippets and numbered source lists
+│   ├── result_references.py   # Parse numbered lists, ranges and ordinals
+│   ├── result_selection.py    # One-based result selection and comparison targets
+│   ├── response_cache.py      # Cache rules and replay of numbered sources
+│   ├── search_query.py        # Search intent and term normalization
+│   ├── session.py             # Session persistence and adaptive retry snapshots
+│   ├── session_restore.py     # Validate saved history, results and cached pages
+│   ├── source_context.py      # Assemble selected saved sources without fetching pages
 │   └── tools_flow.py          # Web tool routing & final answer generation
 │
 ├── hallu/                     # Hallucination detection package
@@ -311,7 +323,6 @@ utils/
 ├── rate_limiter.py       # In-memory token-bucket rate limiter
 ├── redis_rate_limiter.py # Atomic (WATCH/MULTI) distributed Redis rate limiter
 ├── redis_utils.py        # Shared Redis connection helper (credential redaction)
-├── resource_monitor.py   # CPU/RAM resource monitoring
 ├── safe_fetch.py         # SSRF-safe HTTP client (pinned IP, redirect checks, retries)
 ├── sanitize.py           # Query & output sanitization
 ├── secure_config.py      # Fernet-encrypted config & API key setup

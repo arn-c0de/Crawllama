@@ -12,12 +12,12 @@ from typing import Any
 
 from core import telemetry
 from utils.private_files import private_file_writer
+from utils.units import BYTES_PER_MB
 
 logger = logging.getLogger("crawllama")
 
 # Maximum entries in the in-memory LRU cache
 _MEM_LRU_MAX = 128
-_BYTES_PER_MB = 1024 * 1024
 
 
 class CacheManager:
@@ -39,7 +39,7 @@ class CacheManager:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ttl = timedelta(hours=ttl_hours)
-        self.max_size_bytes = max_size_mb * _BYTES_PER_MB
+        self.max_size_bytes = max_size_mb * BYTES_PER_MB
         # In-memory LRU: key_hash -> (timestamp, content)
         self._mem_cache: OrderedDict[str, tuple[datetime, Any]] = OrderedDict()
         logger.info(f"Cache initialized: {self.cache_dir} (TTL: {ttl_hours}h, Max size: {max_size_mb}MB)")
@@ -74,7 +74,7 @@ class CacheManager:
     def _emit_lookup(outcome: str, tier: str, key_hash: str) -> None:
         telemetry.emit("cache.lookup", **{"outcome": outcome, "tier": tier, "arena.key_digest": key_hash[:12]})
 
-    def get(self, key: str) -> dict[str, Any] | None:
+    def get(self, key: str) -> Any:
         """
         Retrieve value from cache if not expired.
 
@@ -86,23 +86,47 @@ class CacheManager:
         Returns:
             Cached content or None if expired/not found
         """
-        key_hash = self._get_key(key)
-        found, content = self._mem_lookup(key_hash)
-        if found:
+        resolved, content, key_hash, cache_file = self._locate(key, emit_miss=True)
+        if resolved:
             return content
 
-        cache_file = self._entry_path(key_hash)
-        if not cache_file.exists():
-            logger.debug("Cache miss")
-            self._emit_lookup("miss", "disk", key_hash)
-            return None
+        raw = self._read_entry(cache_file)
+        return self._decode_entry(raw, cache_file, key_hash) if raw is not None else None
 
+    @staticmethod
+    def _read_entry(cache_file: Path) -> bytes | None:
+        """Keep I/O failures separate from corrupt data, which can be discarded."""
         try:
-            raw = cache_file.read_text(encoding="utf-8")
+            return cache_file.read_bytes()
+        except FileNotFoundError:
+            return None
         except OSError as e:
             logger.error(f"Cache read error: {e}")
             return None
-        return self._decode_entry(raw, cache_file, key_hash)
+
+    def _locate(self, key: str, *, emit_miss: bool) -> tuple[bool, Any, str, Path]:
+        """Answer a lookup without reading the disk where possible.
+
+        Returns ``(resolved, content, key_hash, cache_file)``. *resolved* is True
+        on a memory hit (content set) and when no disk entry exists (content
+        None); otherwise the caller reads *cache_file*. Only the sync ``get``
+        reports a disk miss to telemetry (*emit_miss*).
+        """
+        key_hash = self._get_key(key)
+        cache_file = self._entry_path(key_hash)
+        found, content = self._mem_lookup(key_hash)
+        if found:
+            return True, content, key_hash, cache_file
+        if not cache_file.exists():
+            logger.debug("Cache miss")
+            if emit_miss:
+                self._emit_lookup("miss", "disk", key_hash)
+            return True, None, key_hash, cache_file
+        return False, None, key_hash, cache_file
+
+    def _entry_files(self):
+        """All entry files currently on disk."""
+        return self.cache_dir.glob("*.json")
 
     def _mem_lookup(self, key_hash: str) -> tuple[bool, Any]:
         """Return (found, content) from the in-memory LRU, dropping expired entries."""
@@ -110,7 +134,7 @@ class CacheManager:
         if entry is None:
             return False, None
         ts, content = entry
-        if datetime.now() - ts > self.ttl:
+        if self._expired(ts):
             self._mem_cache.pop(key_hash, None)
             return False, None
         self._mem_cache.move_to_end(key_hash)
@@ -119,24 +143,40 @@ class CacheManager:
         self._emit_lookup("hit", "memory", key_hash)
         return True, content
 
-    def _decode_entry(self, raw: str, cache_file: Path, key_hash: str) -> Any:
-        """Decode a disk entry: TTL check, LRU promotion, corrupt-file cleanup."""
+    def _expired(self, timestamp: datetime) -> bool:
+        # Legacy entries have local naive times. ISO timestamps with an explicit
+        # offset need an aware clock on both disk and subsequent memory hits.
+        return datetime.now(timestamp.tzinfo) - timestamp > self.ttl
+
+    @staticmethod
+    def _parse_entry(raw: bytes | str) -> tuple[datetime, Any] | None:
         try:
             data = json.loads(raw)
-            cached_time = datetime.fromisoformat(data["timestamp"])
-            content = data["content"]
-        except (json.JSONDecodeError, KeyError, ValueError, TypeError) as e:
-            logger.error(f"Cache read error: {e}")
-            cache_file.unlink(missing_ok=True)  # Delete corrupted cache
-            self._emit_lookup("corrupt", "disk", key_hash)
+            return datetime.fromisoformat(data["timestamp"]), data["content"]
+        except (KeyError, ValueError, TypeError, RecursionError):
+            logger.warning("Ignoring corrupt cache entry")
             return None
 
-        if datetime.now() - cached_time > self.ttl:
-            logger.debug("Cache expired")
-            cache_file.unlink(missing_ok=True)  # Delete expired cache
-            self._emit_lookup("expired", "disk", key_hash)
+    def _discard_entry(self, cache_file: Path) -> bool:
+        self._mem_cache.pop(cache_file.stem, None)
+        try:
+            cache_file.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            logger.warning("Cache cleanup failed: %s", e)
+            return False
+
+    def _decode_entry(self, raw: bytes | str, cache_file: Path, key_hash: str) -> Any:
+        """Decode a disk entry: TTL check, LRU promotion, corrupt-file cleanup."""
+        entry = self._parse_entry(raw)
+        if entry is None or self._expired(entry[0]):
+            self._discard_entry(cache_file)
+            self._emit_lookup("corrupt" if entry is None else "expired", "disk", key_hash)
             return None
 
+        cached_time, content = entry
         self._mem_cache_put(key_hash, cached_time, content)
         self._touch(key_hash)
         logger.debug("Cache hit (disk)")
@@ -205,7 +245,7 @@ class CacheManager:
         # Single stat() pass: collect (path, size, mtime) tuples
         file_info = []
         total_size = 0
-        for f in self.cache_dir.glob("*.json"):
+        for f in self._entry_files():
             try:
                 st = f.stat()
                 file_info.append((f, st.st_size, st.st_mtime))
@@ -240,7 +280,7 @@ class CacheManager:
         if deleted_count > 0:
             logger.info(
                 f"Cache limit enforcement: deleted {deleted_count} old entries "
-                f"(freed {freed_bytes / _BYTES_PER_MB:.2f} MB)"
+                f"(freed {freed_bytes / BYTES_PER_MB:.2f} MB)"
             )
 
     def clear(self) -> int:
@@ -251,7 +291,7 @@ class CacheManager:
             Number of files deleted
         """
         count = 0
-        for cache_file in self.cache_dir.glob("*.json"):
+        for cache_file in self._entry_files():
             cache_file.unlink(missing_ok=True)
             count += 1
 
@@ -261,27 +301,19 @@ class CacheManager:
 
     def clear_expired(self) -> int:
         """
-        Clear only expired cache files.
+        Remove expired and corrupt entries from disk and memory.
 
         Returns:
-            Number of expired files deleted
+            Number of files deleted
         """
         count = 0
-        for cache_file in self.cache_dir.glob("*.json"):
-            try:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-
-                cached_time = datetime.fromisoformat(data["timestamp"])
-                if datetime.now() - cached_time > self.ttl:
-                    cache_file.unlink(missing_ok=True)
-                    count += 1
-
-            except FileNotFoundError:
-                continue  # removed concurrently (eviction, clear): not an error
-            except Exception as e:
-                logger.error(f"Error checking cache file {cache_file}: {e}")
-                cache_file.unlink(missing_ok=True)
-                count += 1
+        for cache_file in self._entry_files():
+            raw = self._read_entry(cache_file)
+            if raw is None:
+                continue
+            entry = self._parse_entry(raw)
+            if entry is None or self._expired(entry[0]):
+                count += int(self._discard_entry(cache_file))
 
         logger.info(f"Expired cache cleared: {count} files deleted")
         return count
@@ -294,7 +326,7 @@ class CacheManager:
             Dictionary with cache stats
         """
         sizes = []
-        for f in self.cache_dir.glob("*.json"):
+        for f in self._entry_files():
             try:
                 sizes.append(f.stat().st_size)
             except FileNotFoundError:
@@ -304,33 +336,23 @@ class CacheManager:
         return {
             "total_files": len(sizes),
             "total_size_bytes": total_size,
-            "total_size_mb": round(total_size / _BYTES_PER_MB, 2),
+            "total_size_mb": round(total_size / BYTES_PER_MB, 2),
             "memory_entries": len(self._mem_cache),
             "memory_max": _MEM_LRU_MAX,
             "cache_dir": str(self.cache_dir)
         }
 
-    async def async_get(self, key: str) -> dict[str, Any] | None:
+    async def async_get(self, key: str) -> Any:
         """
         Async version of get(), with the disk read offloaded to a thread.
 
         Checks in-memory LRU first, then falls back to disk.
         """
-        key_hash = self._get_key(key)
-        found, content = self._mem_lookup(key_hash)
-        if found:
+        resolved, content, key_hash, cache_file = self._locate(key, emit_miss=False)
+        if resolved:
             return content
-
-        cache_file = self._entry_path(key_hash)
-        if not cache_file.exists():
-            logger.debug("Cache miss")
-            return None
-        try:
-            raw = await asyncio.to_thread(cache_file.read_text, encoding="utf-8")
-        except OSError as e:
-            logger.error(f"Cache read error: {e}")
-            return None
-        return self._decode_entry(raw, cache_file, key_hash)
+        raw = await asyncio.to_thread(self._read_entry, cache_file)
+        return self._decode_entry(raw, cache_file, key_hash) if raw is not None else None
 
     async def async_set(self, key: str, content: Any) -> None:
         """

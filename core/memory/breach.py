@@ -3,15 +3,17 @@ Breach intelligence mixin for the memory store.
 Handles breach/vulnerability data for email addresses.
 """
 
-from datetime import datetime
-
 from utils.logger import Logger
+
+from .constants import find_email_entry, now_iso
 
 logger = Logger.get(__name__)
 
 # How many breach records / leak sources are kept per email.
 MAX_STORED_BREACHES = 5
 MAX_STORED_BREACH_SOURCES = 10
+
+_DIVIDER = '=' * 60
 
 
 def breach_name(breach: dict) -> str:
@@ -29,7 +31,7 @@ class BreachIntelMixin:
 
     def _find_email_entry(self, email: str) -> dict | None:
         """Stored entry for *email* (already normalized), or None."""
-        return next((e for e in self.data['emails'] if e['value'] == email), None)
+        return find_email_entry(self.data, email)
 
     def update_email_breach_info(self, email: str, breach_info: dict, vuln_info: dict | None = None) -> bool:
         """
@@ -51,16 +53,14 @@ class BreachIntelMixin:
             logger.warning(f"Email {sanitized_email} not found in memory for breach update")
             return False
 
-        # Initialize breach_data if not exists
-        if 'breach_data' not in entry['metadata']:
-            entry['metadata']['breach_data'] = {}
-
-        now = datetime.now().isoformat()
-        entry['metadata']['breach_data']['last_attempted'] = now
+        metadata = dict(entry.get("metadata") or {})
+        stored = dict(metadata.get("breach_data") or {})
+        metadata["breach_data"] = stored
+        now = now_iso()
+        stored['last_attempted'] = now
 
         # An inconclusive check (no source answered) says nothing: stored as
         # "not pwned" it showed SAFE and erased an earlier COMPROMISED result.
-        stored = entry['metadata']['breach_data']
         if breach_info and breach_info.get('inconclusive') and not breach_info.get('pwned'):
             if 'hibp' not in stored:
                 stored['hibp'] = {'inconclusive': True}
@@ -76,7 +76,7 @@ class BreachIntelMixin:
             stored['last_checked'] = now
 
         if breach_info:
-            entry['metadata']['breach_data']['hibp'] = {
+            stored['hibp'] = {
                 'pwned': breach_info.get('pwned', False),
                 'breach_count': breach_info.get('breach_count', 0),
                 'paste_count': breach_info.get('paste_count', 0),
@@ -86,7 +86,7 @@ class BreachIntelMixin:
             }
 
         if vuln_info:
-            entry['metadata']['breach_data']['vulnerability'] = {
+            stored['vulnerability'] = {
                 'vulnerable': vuln_info.get('vulnerable', False),
                 'leak_count': vuln_info.get('leak_count', 0),
                 'severity': vuln_info.get('severity', 'none'),
@@ -94,8 +94,10 @@ class BreachIntelMixin:
                 'breach_sources': vuln_info.get('breach_sources', [])[:MAX_STORED_BREACH_SOURCES]
             }
 
-        entry['last_updated'] = datetime.now().isoformat()
-        self._save()
+        emails = self.data["emails"].copy()
+        emails[emails.index(entry)] = {**entry, "metadata": metadata, "last_updated": now}
+        if not self._replace_category("emails", emails):
+            return False
 
         sanitized_email = self._sanitize_email_for_logging(email)
         logger.info(f"Updated breach info for email: {sanitized_email}")
@@ -184,10 +186,9 @@ class BreachIntelMixin:
         if not info:
             return f"Email {email} not found in memory."
 
-        divider = '=' * 60
-        report = f"\n{divider}\n"
+        report = f"\n{_DIVIDER}\n"
         report += "EMAIL BREACH REPORT (from Memory)\n"
-        report += f"{divider}\n"
+        report += f"{_DIVIDER}\n"
         report += f"Email: {info['email']}\n"
         report += f"Added: {info.get('added_at', 'Unknown')}\n"
 
@@ -201,7 +202,7 @@ class BreachIntelMixin:
         else:
             report += self._format_breach_summary(breach_summary)
 
-        report += f"{divider}\n"
+        report += f"{_DIVIDER}\n"
         return report
 
     def _format_breach_summary(self, breach_summary: dict) -> str:
@@ -218,11 +219,10 @@ class BreachIntelMixin:
         text = status_lines.get(status, "")
         text += f"   Last Checked: {last_checked}\n\n"
 
-        divider = '=' * 60
         for detail in breach_summary.get('details', []):
-            text += f"{divider}\n"
+            text += f"{_DIVIDER}\n"
             text += f"{detail['type']} - Severity: {detail['severity']}\n"
-            text += f"{divider}\n"
+            text += f"{_DIVIDER}\n"
 
             if detail['type'] == 'Data Breach':
                 text += self._format_data_breach_detail(detail)

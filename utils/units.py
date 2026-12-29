@@ -11,3 +11,10 @@ def mb_to_bytes(megabytes: float) -> float:
 def bytes_to_mb(size_bytes: float) -> float:
     """Convert a byte count to megabytes."""
     return size_bytes / BYTES_PER_MB
+
+BYTES_PER_GB = 1024 ** 3
+
+
+def bytes_to_gb(size_bytes: float) -> float:
+    """Convert a byte count to gigabytes."""
+    return size_bytes / BYTES_PER_GB

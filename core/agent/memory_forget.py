@@ -47,7 +47,7 @@ def _forget_category(memory, forget_value: str) -> list[str]:
             "Available categories: emails, phones, ips, usernames, domains, notes",
         ]
     if memory.clear_category(category):
-        logger.info(f"Cleared category {category} via forget:category:{forget_value}")
+        logger.info(f"Cleared category {category} via forget:category")
         return [f"✅ **All {_CATEGORY_LABELS.get(category, category)} deleted from memory.**"]
     return [f"⚠️ **Could not delete category:** {category}"]
 
@@ -61,9 +61,9 @@ def _forget_item(memory, forget_type: str, forget_value: str) -> list[str]:
         ]
     method_name, item_type = forgetter
     if getattr(memory, method_name)(forget_value):
-        logger.info(f"Forgot {forget_type}:{forget_value} from memory")
+        logger.info(f"Forgot {forget_type} entry from memory")
         return [f"✅ **{item_type} deleted:** {forget_value}"]
-    logger.info(f"Failed to forget {forget_type}:{forget_value} - not found in memory")
+    logger.info(f"Failed to forget {forget_type} entry - not found in memory")
     return [f"⚠️ **{item_type} not found:** {forget_value}"]
 
 
@@ -75,15 +75,18 @@ def process_forget_command(forget_type: str, forget_value: str) -> list[str]:
     try:
         kind = forget_type.lower()
         if kind == 'all':
-            memory.clear_all()
-            logger.info("Cleared all memory entries via forget:all command")
-            response_parts.append("✅ **All entries deleted from memory.**")
+            if memory.clear_all():
+                logger.info("Cleared all memory entries via forget:all command")
+                response_parts.append("✅ **All entries deleted from memory.**")
+            else:
+                response_parts.append("⚠️ **Could not clear memory.**")
         elif kind == 'category':
             response_parts.extend(_forget_category(memory, forget_value))
         else:
             response_parts.extend(_forget_item(memory, forget_type, forget_value))
     except Exception as e:
-        logger.error(f"Error processing forget command: {e}", exc_info=True)
-        response_parts.append(f"⚠️ **Error deleting:** {e}")
+        logger.error(f"Error processing forget command: {type(e).__name__}", exc_info=True)
+        # no raw exception text in the answer (returned over the API)
+        response_parts.append("⚠️ **Error deleting:** the entry could not be removed. See the log for details.")
 
     return response_parts

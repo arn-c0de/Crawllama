@@ -11,7 +11,7 @@ IMPORTANT - Terms of Service:
     ensuring their use complies with applicable laws and LinkedIn's ToS.
 
 Installation:
-    pip install linkedin-api==2.3.1 lxml==5.3.0
+    uv sync --extra linkedin  # Python 3.12+
 
 Configuration (environment variables):
     LINKEDIN_EMAIL    - LinkedIn account email
@@ -67,7 +67,7 @@ def _get_client() -> object | None:
         )
         return client
     except Exception as e:
-        logger.warning(f"Failed to authenticate with LinkedIn API: {e}")
+        logger.warning("LinkedIn API authentication failed (%s)", type(e).__name__)
         return None
 
 
@@ -110,7 +110,7 @@ def get_profile(username: str) -> dict:
         }
 
     except Exception as e:
-        logger.warning(f"LinkedIn API profile lookup failed for '{username}': {e}")
+        logger.warning(f"LinkedIn API profile lookup failed: {type(e).__name__}")
         return {}
 
 
@@ -135,14 +135,14 @@ def search_people(keywords: str, limit: int = 5) -> list:
         results = client.search_people(keywords=keywords, limit=limit)
         return [
             {
-                'name': r.get('name', ''),
-                'headline': r.get('jobtitle', ''),
-                'location': r.get('location', ''),
-                'public_id': r.get('public_id', ''),
+                'name': r.get('name') or '',
+                'headline': r.get('jobtitle') or '',
+                'location': r.get('location') or '',
+                'public_id': r.get('public_id') or '',
             }
             for r in (results or [])
         ]
 
     except Exception as e:
-        logger.warning(f"LinkedIn API people search failed for '{keywords}': {e}")
+        logger.warning(f"LinkedIn API people search failed: {type(e).__name__}")
         return []

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from cli.ui import console
-from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, default_model_for
 
 DEFAULT_PROVIDER = "ollama"
 SUGGESTED_OLLAMA_MODELS = (DEFAULT_OLLAMA_MODEL, "qwen3:4b", "deepseek-r1:8b", "llama3.1:8b")
@@ -37,13 +37,13 @@ PROVIDERS: dict[str, Provider] = {
         Provider(
             "openai",
             "GPT models (API key required)",
-            "gpt-4o-mini",
+            default_model_for("openai"),
             model_hint="OpenAI Models: gpt-4o-mini (fast, cheap), gpt-4o, gpt-4.1, gpt-4.1-mini",
         ),
         Provider(
             "anthropic",
             "Claude models (API key required)",
-            "claude-opus-4-8",
+            default_model_for("anthropic"),
             model_hint=(
                 "Anthropic Models: claude-opus-4-8 (most capable), "
                 "claude-sonnet-4-6 (balanced), claude-haiku-4-5 (fast, cheap)"
@@ -52,7 +52,7 @@ PROVIDERS: dict[str, Provider] = {
         Provider(
             "groq",
             "Open models with fast inference (free tier available)",
-            "llama-3.3-70b-versatile",
+            default_model_for("groq"),
             model_hint="Groq Models: llama-3.3-70b-versatile, llama-3.1-8b-instant, openai/gpt-oss-20b",
         ),
     )

@@ -1,4 +1,3 @@
-import asyncio
 import shutil
 import tempfile
 
@@ -34,30 +33,25 @@ def test_cache_expiry(temp_cache_dir):
     result = cache.get(key)
     assert result is None
 
+
 @pytest.mark.asyncio
 async def test_async_cache_set_and_get(temp_cache_dir):
-    try:
-        import aiofiles  # noqa: F401 - availability probe
-        import pytest_asyncio  # noqa: F401 - availability probe
-    except ImportError as e:
-        pytest.skip(f"Required async dependencies not installed: {e}")
-    
     cache = CacheManager(cache_dir=temp_cache_dir, ttl_hours=1)
     key = "async-key"
     value = {"hello": "world"}
+    assert await cache.async_get(key) is None
     await cache.async_set(key, value)
-    result = await cache.async_get(key)
-    assert result == value
+    assert await cache.async_get(key) == value
+    # A fresh reader must recover the value from disk, even without aiofiles.
+    reader = CacheManager(cache_dir=temp_cache_dir, ttl_hours=1)
+    assert await reader.async_get(key) == value
 
 
-def test_async_methods_fallback_gracefully(temp_cache_dir):
-    """Test that async methods handle missing dependencies gracefully."""
-    cache = CacheManager(cache_dir=temp_cache_dir, ttl_hours=1)
-    
-    # Test that async_get returns None when aiofiles is not available
-    result = asyncio.run(cache.async_get("test-key"))
-    assert result is None  # Should return None due to missing aiofiles
-    
-    # Test that async_set handles missing dependencies gracefully
-    asyncio.run(cache.async_set("test-key", {"test": "value"}))
-    # Should not raise an exception, just log an error
+@pytest.mark.asyncio
+async def test_sync_and_async_cache_share_disk_format(temp_cache_dir):
+    writer = CacheManager(cache_dir=temp_cache_dir)
+    reader = CacheManager(cache_dir=temp_cache_dir)
+    writer.set("sync", "first")
+    assert await reader.async_get("sync") == "first"
+    await writer.async_set("async", "second")
+    assert reader.get("async") == "second"

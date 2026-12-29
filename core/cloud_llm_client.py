@@ -5,11 +5,11 @@ import os
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from core import telemetry
-from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, get_model_context_window
-from core.prompt_budget import fit_messages_to_budget
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL, default_model_for, get_model_context_window
+from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
 from utils.tor_mode import sdk_http_client
 
 logger = logging.getLogger("crawllama")
@@ -194,7 +194,7 @@ class OpenAIClient(_OpenAICompatibleClient):
     api_key_env = "OPENAI_API_KEY"
     sdk_module = "openai"
     sdk_class = "OpenAI"
-    default_model = "gpt-4o-mini"
+    default_model = default_model_for("openai")
 
 
 class GroqClient(_OpenAICompatibleClient):
@@ -205,7 +205,7 @@ class GroqClient(_OpenAICompatibleClient):
     api_key_env = "GROQ_API_KEY"
     sdk_module = "groq"
     sdk_class = "Groq"
-    default_model = "llama-3.3-70b-versatile"
+    default_model = default_model_for("groq")
 
 
 # Models that reject sampling parameters (temperature/top_p/top_k return 400).
@@ -231,7 +231,7 @@ class AnthropicClient(_CloudSDKClient):
     api_key_env = "ANTHROPIC_API_KEY"
     sdk_module = "anthropic"
     sdk_class = "Anthropic"
-    default_model = "claude-opus-4-8"
+    default_model = default_model_for("anthropic")
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
         """Generate completion from prompt."""
@@ -313,6 +313,7 @@ def create_llm_client_from_config(
     token budgets computed from the model registry.
     """
     provider = llm_config.get("provider", "ollama").lower()
+    model = model or llm_config.get("model") or default_model_for(provider)
     temperature = llm_config.get("temperature", 0.7)
     if max_tokens is None:
         max_tokens = llm_config.get("max_tokens", 4096)
@@ -320,7 +321,7 @@ def create_llm_client_from_config(
     if provider == "ollama":
         kwargs: dict[str, Any] = {
             "base_url": llm_config.get("base_url", DEFAULT_OLLAMA_BASE_URL),
-            "model": model or llm_config.get("model", DEFAULT_OLLAMA_MODEL),
+            "model": model,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "timeout": llm_config.get("timeout", 120),
@@ -337,10 +338,41 @@ def create_llm_client_from_config(
         return get_llm_client("ollama", **kwargs)
 
     kwargs = {
-        "model": model or llm_config.get("model", "gpt-4o-mini"),
+        "model": model,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
     if context_window is not None:
         kwargs["context_window"] = context_window
     return get_llm_client(provider, **kwargs)
+
+
+class BudgetedLLM(NamedTuple):
+    """An LLM client together with the token budgets it was built with."""
+
+    client: BaseLLMClient
+    provider: str  # as configured (not lower-cased)
+    model_name: str
+    context_window: int
+    response_reserve: int
+
+
+def create_budgeted_llm_client(llm_config: dict[str, Any]) -> BudgetedLLM:
+    """Create the client for an "llm" config section with registry-derived budgets.
+
+    Shared by SearchAgent and MultiHopReasoningAgent: resolves provider and
+    model, clamps the generation budget to the model's context window and
+    builds the client with those values.
+    """
+    provider = llm_config.get("provider", "ollama")
+    model_name = llm_config.get("model") or default_model_for(provider)
+    context_window, safe_max_tokens, response_reserve = compute_token_budgets(
+        llm_config, provider, model_name
+    )
+    client = create_llm_client_from_config(
+        llm_config,
+        model=model_name,
+        max_tokens=safe_max_tokens,
+        context_window=context_window,
+    )
+    return BudgetedLLM(client, provider, model_name, context_window, response_reserve)

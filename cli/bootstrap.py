@@ -81,15 +81,21 @@ def _check_failed(message: str) -> dict:
     return {"status": False, "error_msg": message}
 
 
+def _ollama_get_json(base_url: str, path: str, timeout: float) -> dict:
+    """GET an Ollama API path and return its JSON body ({} when empty)."""
+    import requests
+
+    response = requests.get(f"{base_url}{path}", timeout=timeout)
+    response.raise_for_status()
+    return response.json() if response.content else {}
+
+
 def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
     """Fetch locally downloaded Ollama models from Ollama API."""
     base_url = ollama_base_url(config.get("llm", {}))
 
     try:
-        import requests
-        response = requests.get(f"{base_url}/api/tags", timeout=_OLLAMA_LIST_TIMEOUT)
-        response.raise_for_status()
-        payload = response.json() if response.content else {}
+        payload = _ollama_get_json(base_url, "/api/tags", _OLLAMA_LIST_TIMEOUT)
         names = (str(model.get("name", "")).strip() for model in payload.get("models", []))
 
         # Deduplicate while preserving order
@@ -126,9 +132,7 @@ def stop_ollama_model(config: dict) -> None:
         raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
 
     try:
-        response = requests.get(f"{base_url}/api/ps", timeout=_OLLAMA_STATUS_TIMEOUT)
-        response.raise_for_status()
-        running = response.json().get("models", []) if response.content else []
+        running = _ollama_get_json(base_url, "/api/ps", _OLLAMA_STATUS_TIMEOUT).get("models", [])
     except Exception as e:
         raise CrawllamaException(
             f"Ollama is not reachable at {base_url} ({type(e).__name__})", 1
@@ -188,13 +192,14 @@ def adjust_config_for_provider(config: dict) -> dict:
     current_max_tokens = config.get("llm", {}).get("max_tokens")
 
     if provider == "ollama":
-        # For Ollama, if max_tokens is too low (cloud default), adjust it
+        # Only the other provider's untouched default marks a provider switch;
+        # a value the user chose (e.g. 2000 on a CPU-only machine) is kept.
         limits = _OLLAMA_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens <= DEFAULT_CLOUD_TOKENS
+        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_CLOUD_TOKENS
     else:
         # For cloud providers, if max_tokens is too high (ollama default), adjust it
         limits = _CLOUD_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens >= DEFAULT_OLLAMA_TOKENS
+        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_OLLAMA_TOKENS
 
     if needs_adjustment:
         config.setdefault("llm", {})["max_tokens"] = limits["max_tokens"]
@@ -202,6 +207,51 @@ def adjust_config_for_provider(config: dict) -> dict:
         config["context_limits"] = dict(limits["context_limits"])
 
     return config
+
+
+# What the running CLI session was started with, set once by main():
+# the --config path and the --model override (session-only, never saved).
+_session: dict = {"config_path": "config.json", "model_override": None, "override_cleared": False}
+
+
+def set_session_config(config_path: str, model_override: str | None = None) -> None:
+    """Remember the active config file and the --model override of this session."""
+    _session.update(config_path=config_path, model_override=model_override or None, override_cleared=False)
+
+
+def active_config_path() -> str:
+    """The config file this session was started with (``--config``)."""
+    return _session["config_path"]
+
+
+def model_override_cleared() -> bool:
+    """True once the user picked another model in the session (/model, /settings)."""
+    return _session["override_cleared"]
+
+
+def config_for_saving(config: dict) -> dict:
+    """The in-memory *config* as it should be written to the config file.
+
+    The --model override is session-only: while it is still in effect the
+    model stored in the file is kept. A different model in *config* means the
+    user changed it on purpose, which ends the override.
+    """
+    override = _session["model_override"]
+    if not override or _session["override_cleared"]:
+        return config
+    if config.get("llm", {}).get("model") != override:
+        _session["override_cleared"] = True
+        return config
+    try:
+        with open(active_config_path(), encoding="utf-8") as f:
+            file_model = json.load(f).get("llm", {}).get("model")
+    except (OSError, ValueError, AttributeError):
+        return config
+    if not file_model:
+        return config
+    out = dict(config)
+    out["llm"] = {**config.get("llm", {}), "model": file_model}
+    return out
 
 
 def save_config(config: dict, config_path: str = "config.json"):
@@ -471,7 +521,7 @@ def _configure_provider_interactively(config: dict) -> None:
 
     # Save configuration
     if confirm("[cyan]Save settings and restart?[/cyan]"):
-        save_config(config)
+        save_config(config, active_config_path())
         console.print("[green][OK] Settings saved! Please restart the application.[/green]")
     else:
         console.print("[yellow]Settings not saved. Application will exit.[/yellow]")
@@ -533,9 +583,20 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
     """
     # Suppress retry warnings from tenacity to avoid spam
     app_logger = logging.getLogger("crawllama")
-    previous_level = app_logger.level
-    logging.getLogger("tenacity").setLevel(logging.ERROR)
+    tenacity_logger = logging.getLogger("tenacity")
+    previous_levels = (app_logger.level, tenacity_logger.level)
+    tenacity_logger.setLevel(logging.ERROR)
     app_logger.setLevel(logging.ERROR)
+    try:
+        return _ask_about_unavailable_ollama(config, config_path)
+    finally:
+        # also when the user continues without an LLM: logging must not stay off
+        app_logger.setLevel(previous_levels[0])
+        tenacity_logger.setLevel(previous_levels[1])
+
+
+def _ask_about_unavailable_ollama(config: dict, config_path: str) -> bool:
+    """Show the "Ollama not reachable" panel and act on the user's choice."""
 
     console.print("\n" + _PANEL_RULE)
     console.print(Panel.fit(
@@ -559,7 +620,6 @@ def _handle_unavailable_ollama(config: dict, config_path: str = "config.json") -
     )
 
     if choice == "url" and _ask_for_ollama_url(config, config_path):
-        app_logger.setLevel(previous_level)
         return True
     if choice == "cloud":
         _configure_provider_interactively(config)  # always exits
@@ -601,7 +661,9 @@ def _verify_ollama_model_installed(config: dict, config_path: str) -> None:
     selected_model = config.get("llm", {}).get("model", "")
     local_models, fetch_error = fetch_local_ollama_models(config)
 
-    if local_models and selected_model not in local_models:
+    # Ollama lists "llama3.1" as "llama3.1:latest": compare with the default tag
+    installed_tags = {_with_default_tag(m) for m in local_models}
+    if local_models and _with_default_tag(selected_model) not in installed_tags:
         console.print("\n" + _PANEL_RULE)
         console.print(Panel.fit(
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"

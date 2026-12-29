@@ -8,16 +8,17 @@ set the relevant attributes directly, e.g. ``runtime.agent = mock_agent``.
 from __future__ import annotations
 
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
 
 from api.security_config import API_KEY, derive_key_identity
+from api.sessions import DEFAULT_SESSIONS_DIR, PrincipalSessions, principal_file_name
+from api.worker_queue import run_serialized
 from core.memory.store import MemoryStore, use_memory_store
 from core.osint.compliance import use_osint_principal
-from utils.secure_hash import hmac_sha256_hex
 
 if TYPE_CHECKING:
     from core.agent import SearchAgent
@@ -53,6 +54,32 @@ legacy_memory_lock = threading.Lock()
 sessions: Any | None = None
 
 
+def _uses_legacy_memory(principal_id: str) -> bool:
+    return principal_id in {"dev", derive_key_identity(API_KEY)}
+
+
+def _queue_key(principal_id: str | None) -> tuple[str, str | None]:
+    if principal_id is None:
+        return ("cache", None)
+    return ("memory", None if _uses_legacy_memory(principal_id) else principal_id)
+
+
+async def run_memory_operation(func, *args, principal_id: str, **kwargs):
+    """Run a memory-scoped operation without touching the shared SearchAgent."""
+    def operation():
+        with principal_memory(principal_id):
+            return func(*args, **kwargs)
+
+    return await run_serialized(_queue_key(principal_id), operation)
+
+
+async def run_agent_operation(func, *args, principal_id: str | None = None, **kwargs):
+    """Schedule a synchronous operation on the shared, session-bound agent."""
+    return await run_serialized(
+        _queue_key(principal_id), run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+    )
+
+
 @contextmanager
 def principal_memory(principal_id: str):
     """Bind memory and OSINT usage throughout an authenticated operation."""
@@ -62,19 +89,32 @@ def principal_memory(principal_id: str):
 
 @contextmanager
 def _principal_memory_store(principal_id: str):
-    if principal_id in {"dev", derive_key_identity(API_KEY)}:
-        with legacy_memory_lock:
+    if _uses_legacy_memory(principal_id):
+        # The bootstrap and development identities share a store. Serialize
+        # their session read/modify/write cycles across API processes too.
+        file_lock = nullcontext()
+        if isinstance(sessions, PrincipalSessions):
+            sessions.base_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            file_lock = FileLock(sessions.base_dir / "legacy.lock")
+        with legacy_memory_lock, file_lock:
             store = memory_store
             if store is None:
                 yield
             else:
-                with use_memory_store(lambda: store):
+                def current_store():
+                    # Another worker may have changed the file before this
+                    # request acquired the lock. Refresh only on actual use.
+                    if isinstance(store, MemoryStore):
+                        store.refresh_if_changed()
+                    return store
+
+                with use_memory_store(current_store):
                     yield
         return
 
-    directory = (sessions.base_dir if sessions else Path("data/sessions")) / "memory"
+    directory = (sessions.base_dir if sessions else Path(DEFAULT_SESSIONS_DIR)) / "memory"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / f"{hmac_sha256_hex(principal_id, length=32)}.json"
+    path = directory / principal_file_name(principal_id)
     with FileLock(f"{path}.lock"), use_memory_store(lambda: MemoryStore(memory_file=str(path))):
         yield
 

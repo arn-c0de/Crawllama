@@ -13,16 +13,18 @@ import time
 from typing import Any
 
 from core import telemetry
-from core.adaptive_hops import AdaptiveConfig, AdaptiveHopManager, ComplexityLevel, _contains_any_word
+from core.adaptive_hops import AdaptiveConfig, AdaptiveHopManager, ComplexityLevel
+from core.agent.answers import checked_multihop_result, is_usable_answer, multihop_failure, record_multihop_answer
+from core.agent.confidence import estimate_confidence
+from core.agent.constants import DEFAULT_HISTORY_CHARS, LLM_FAILURE_ANSWER
+from core.agent.injection_guard import is_prompt_injection_attempt
+from core.agent.intents import session_route
 from core.agent.privacy_guard import is_private_person_lookup
+from core.agent.session import SessionManager
+from core.agent.session_checkpoint import session_checkpoint
+from core.robustness import MAX_QUERY_LENGTH, normalize_query_text
 
 logger = logging.getLogger(__name__)
-
-# Wording that marks a SearchAgent answer as failed (checked at its start only)
-# or as uncertain (checked anywhere).
-_ERROR_INDICATORS = ["error", "failed", "not found", "unavailable", "sorry"]
-_UNCERTAINTY_INDICATORS = ["might", "maybe", "possibly", "unclear", "unsure"]
-_ERROR_SCAN_CHARS = 120
 
 
 class AdaptiveQueryProcessor:
@@ -63,7 +65,9 @@ class AdaptiveQueryProcessor:
         self,
         query: str,
         force_complexity: str | None = None,
-        enable_escalation: bool = True
+        enable_escalation: bool = True,
+        *,
+        use_tools: bool = True,
     ) -> dict[str, Any]:
         """
         Process a query using adaptive agent selection.
@@ -72,16 +76,25 @@ class AdaptiveQueryProcessor:
             query: User query string
             force_complexity: Force specific complexity ("low", "mid", "high")
             enable_escalation: Enable confidence-based escalation
+            use_tools: Allow tools and multi-hop routing for this request
 
         Returns:
             Response dictionary with answer and metadata
         """
-        start_time = time.time()
+        start_time = time.monotonic()
 
         # Phase 1: determine the initial strategy. A doxxing request goes the
         # cheapest way (LOW -> SearchAgent), whose privacy guard refuses it.
-        if is_private_person_lookup(query):
+        normalized = normalize_query_text(query) if isinstance(query, str) and len(query) <= MAX_QUERY_LENGTH else ""
+        route = session_route(normalized)
+        tools_enabled = use_tools and getattr(self.agent, "enable_web", True)
+        if (not normalized or not tools_enabled or is_private_person_lookup(normalized)
+                or is_prompt_injection_attempt(normalized)):
             force_complexity = "low"
+            enable_escalation = False
+        elif route:
+            # Keep session commands and local documents on the single-pass agent.
+            force_complexity = "mid" if route.use_tools else "low"
             enable_escalation = False
         forced_complexity = self._parse_forced_complexity(force_complexity)
         strategy = self.adaptive_manager.decide_agent_strategy(
@@ -89,16 +102,29 @@ class AdaptiveQueryProcessor:
             force_complexity=forced_complexity
         )
 
+        if not tools_enabled:
+            strategy["reasoning"].append("Tools disabled, escalation skipped")
+        elif strategy["use_multihop"] and self.multihop_agent is None:
+            strategy = self.adaptive_manager.search_fallback_strategy(strategy)
+            enable_escalation = False
+
         # Phase 2: execute, escalating to a stronger agent if needed
         result, strategy, attempt, escalation_history = self._run_with_escalation(
             query, strategy, enable_escalation
         )
 
+        if strategy["use_multihop"]:
+            session = getattr(self.agent, "session", None)
+            if isinstance(session, SessionManager):
+                record_multihop_answer(
+                    session, query, result, getattr(self.agent, "context_limit_small", DEFAULT_HISTORY_CHARS)
+                )
+
         # Phase 3: assemble the final response
         response = self._build_response(result, strategy, attempt, escalation_history, start_time)
 
         logger.info(
-            f"Query processed successfully | "
+            f"Query processing completed | "
             f"Complexity: {strategy['complexity']} | "
             f"Agent: {strategy['agent_type']} | "
             f"Attempts: {attempt} | "
@@ -133,70 +159,65 @@ class AdaptiveQueryProcessor:
         attempt = 1
         escalation_history: list[dict[str, Any]] = []
 
-        while attempt <= self.max_escalation_attempts:
-            logger.info(f"Processing query (attempt {attempt}) with strategy: {strategy['agent_type']}")
-
-            history = getattr(getattr(self.agent, "session", None), "conversation_history", None)
-            previous_history = history.copy() if enable_escalation and isinstance(history, list) else None
+        while not strategy["use_multihop"]:
+            can_retry = enable_escalation and attempt < self.max_escalation_attempts
+            rollback = session_checkpoint(self.agent) if can_retry else None
             result = self._execute_strategy(query, strategy)
-
-            # Stop if escalation is disabled or max attempts reached
-            if not enable_escalation or attempt >= self.max_escalation_attempts:
-                break
+            if result.get("error") and rollback:
+                rollback()
+            if not can_retry or result.get("error") or result.get("refused"):
+                return result, strategy, attempt, escalation_history
 
             confidence = result.get("confidence")
-            should_escalate, new_strategy = self.adaptive_manager.should_escalate(
-                strategy,
-                confidence=confidence,
-                attempt_count=attempt
+            escalate, next_strategy = self.adaptive_manager.should_escalate(
+                strategy, confidence=confidence, attempt_count=attempt,
             )
+            if escalate and next_strategy["use_multihop"] and self.multihop_agent is None:
+                escalate = False
             telemetry.emit(
-                "adaptive.decision",
-                **{
-                    "from_complexity": strategy["complexity"],
-                    "confidence": confidence,
-                    "escalate": should_escalate,
-                    "attempt": attempt,
-                },
+                "adaptive.decision", from_complexity=strategy["complexity"],
+                confidence=confidence, escalate=escalate, attempt=attempt,
             )
-
-            if not should_escalate:
-                break
-
-            if previous_history is not None:
-                self._discard_last_answer(history, previous_history)
+            if not escalate:
+                return result, strategy, attempt, escalation_history
 
             telemetry.emit(
                 "adaptive.escalated",
-                **{"from": strategy["complexity"], "to": new_strategy["complexity"], "attempt": attempt},
+                **{"from": strategy["complexity"], "to": next_strategy["complexity"], "attempt": attempt},
             )
             escalation_history.append({
                 "attempt": attempt,
                 "from_agent": strategy["agent_type"],
-                "to_agent": new_strategy["agent_type"],
-                "reason": new_strategy.get("escalation_reason"),
-                "confidence": confidence
+                "to_agent": next_strategy["agent_type"],
+                "reason": next_strategy.get("escalation_reason"),
+                "confidence": confidence,
             })
-            strategy = new_strategy
             attempt += 1
 
+            # The graph must see the pre-query session. Keep the just-completed
+            # turn separately so a graph failure never repeats a tool search.
+            if next_strategy["use_multihop"]:
+                restore_answer = session_checkpoint(self.agent)
+                if rollback:
+                    rollback()
+                graph_result = self._try_multihop(query, next_strategy)
+                if graph_result.get("error"):
+                    if restore_answer:
+                        restore_answer()
+                    result = {**result, "fallback": "multihop_reused"}
+                    return result, strategy, attempt, escalation_history
+                return graph_result, next_strategy, attempt, escalation_history
+
+            if rollback:
+                rollback()
+            strategy = next_strategy
+
+        # A query routed directly to MultiHop has no earlier answer to restore.
+        result = self._execute_strategy(query, strategy)
+        if result.get("fallback") == "multihop_empty":
+            strategy = self.adaptive_manager.search_fallback_strategy(strategy)
+            attempt += 1
         return result, strategy, attempt, escalation_history
-
-    def _discard_last_answer(self, history: list, previous_history: list) -> None:
-        """Restore the conversation to its state before a discarded attempt.
-
-        The discarded answer must not stay in the conversation: the next
-        attempt would read it back as "last question/answer" context.
-        """
-        history[:] = previous_history
-        # SearchAgent.query() already saved session.json with the
-        # discarded answer; a multi-hop retry does not save it again.
-        save_session = getattr(self.agent, "save_session", None)
-        if callable(save_session):
-            try:
-                save_session()
-            except Exception as e:  # noqa: BLE001 - best effort, as in the agent
-                logger.error(f"Failed to save session after escalation: {e}")
 
     @staticmethod
     def _build_response(
@@ -223,9 +244,12 @@ class AdaptiveQueryProcessor:
                 "resource_status": strategy.get("resource_status", {}),
                 "attempts": attempt,
                 "escalation_history": escalation_history,
-                "elapsed_time": time.time() - start_time
+                "elapsed_time": time.monotonic() - start_time
             }
         }
+
+        if result.get("fallback") in ("multihop_empty", "multihop_reused"):
+            response["metadata"]["fallback"] = result["fallback"]
 
         # Pass through optional fields from the agent result
         for key in ("steps", "search_queries", "reasoning_path"):
@@ -251,36 +275,34 @@ class AdaptiveQueryProcessor:
             return self._run_search_agent(query, strategy["use_tools"])
 
         except Exception as e:
-            logger.error(f"Strategy execution failed: {e}", exc_info=True)
+            logger.error("Strategy execution failed (%s)", type(e).__name__)
             # Never put raw exception text into the answer: it is returned to
-            # API clients (HTTP 200) and can expose internals. The detail stays
-            # in the log and the internal "error" field.
+            # API clients (HTTP 200) and can expose internals.
             return {
                 "answer": "Error processing query. Please try again later.",
                 "confidence": 0.0,
                 "error": str(e)
             }
 
+    def _try_multihop(self, query: str, strategy: dict[str, Any]) -> dict[str, Any]:
+        """Normalize graph exceptions and incomplete results before choosing a fallback."""
+        try:
+            reply = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
+        except Exception as exc:
+            logger.warning("MultiHop failed (%s)", type(exc).__name__)
+            return multihop_failure(type(exc).__name__)
+        return checked_multihop_result(reply)
+
     def _run_multihop(self, query: str, strategy: dict[str, Any]) -> dict[str, Any]:
         """Run the MultiHopReasoningAgent (SearchAgent fallback on an empty answer)."""
         if not self.multihop_agent:
             raise RuntimeError("MultiHopReasoningAgent not available")
 
-        result = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
-
-        # An empty multi-hop result must not reach the user as an empty
-        # answer: fall back to the single-pass SearchAgent with tools.
-        if not str(result.get("answer") or "").strip() and self.agent:
+        result = self._try_multihop(query, strategy)
+        if result.get("error") and self.agent:
             logger.warning("MultiHop returned no answer - falling back to SearchAgent")
             return {**self._run_search_agent(query, use_tools=True), "fallback": "multihop_empty"}
-
-        return {
-            "answer": result.get("answer", ""),
-            "confidence": result.get("confidence"),
-            "steps": result.get("steps"),
-            "search_queries": result.get("search_queries"),
-            "reasoning_path": result.get("reasoning_path")
-        }
+        return result
 
     def _run_search_agent(self, query: str, use_tools: bool) -> dict[str, Any]:
         """Run the SearchAgent; its confidence is estimated from the answer."""
@@ -288,39 +310,12 @@ class AdaptiveQueryProcessor:
             raise RuntimeError("SearchAgent not available")
 
         answer = self.agent.query(query, use_tools=use_tools)
+        if not is_usable_answer(answer) or answer.startswith("Invalid input:"):
+            notice = answer if isinstance(answer, str) and answer.strip() else LLM_FAILURE_ANSWER
+            return {"answer": notice, "confidence": 0.0, "error": "InvalidSearchAnswer"}
         return {"answer": answer, "confidence": self._estimate_confidence(answer)}
 
-    def _estimate_confidence(self, answer: str) -> float:
-        """
-        Estimate confidence for SearchAgent responses.
-
-        Args:
-            answer: Answer string
-
-        Returns:
-            Confidence score (0-1)
-        """
-        # Simple heuristic-based confidence estimation
-        if not answer or len(answer) < 10:
-            return 0.3
-
-        # Check for error indicators
-        # Error indicators only at the start: an answer that merely mentions
-        # "error" (e.g. explaining an HTTP error) is not a failed answer.
-        if _contains_any_word(answer.lower()[:_ERROR_SCAN_CHARS], _ERROR_INDICATORS):
-            return 0.4
-
-        # Check for uncertainty indicators
-        if _contains_any_word(answer, _UNCERTAINTY_INDICATORS):
-            return 0.6
-
-        # Default to reasonable confidence for normal answers
-        answer_length = len(answer)
-        if answer_length < 50:
-            return 0.6
-        if answer_length < 200:
-            return 0.75
-        return 0.85
+    _estimate_confidence = staticmethod(estimate_confidence)
 
     def get_stats(self) -> dict[str, Any]:
         """
@@ -359,17 +354,7 @@ def initialize_adaptive_system(
         Tuple of (adaptive_manager, query_processor)
     """
     # Create adaptive configuration
-    config = AdaptiveConfig(
-        enable_resource_monitoring=system_monitor is not None,
-        enable_confidence_escalation=True,
-        cpu_threshold_high=80.0,
-        memory_threshold_high=85.0,
-        max_hops_low=0,
-        max_hops_mid=1,
-        max_hops_high=5,
-        fallback_on_resource_constraint=True,
-        degraded_mode_max_hops=2
-    )
+    config = AdaptiveConfig(enable_resource_monitoring=system_monitor is not None)
 
     # Initialize adaptive manager
     adaptive_manager = AdaptiveHopManager(

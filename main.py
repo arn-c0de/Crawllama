@@ -5,12 +5,15 @@ A fully local AI system that intelligently answers user queries by combining:
 - Autonomous web research with structured tool calls
 - RAG (Retrieval-Augmented Generation) for context-based answers
 """
+from __future__ import annotations
+
 import argparse
 import io
 import json
 import logging
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
 from rich.markdown import Markdown
@@ -18,6 +21,9 @@ from rich.prompt import Prompt
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent))
+
+if TYPE_CHECKING:
+    from core.langgraph_agent import MultiHopReasoningAgent
 
 from _version import __version__ as VERSION
 from cli.bootstrap import (
@@ -29,6 +35,8 @@ from cli.bootstrap import (
     _require_config_file,
     _verify_ollama_model_installed,
     clear_configured_cache,
+    model_override_cleared,
+    set_session_config,
     startup_check,
     stop_ollama_model,
 )
@@ -42,8 +50,8 @@ from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_
 from cli.providers import configured_provider
 from cli.ui import console
 from core.agent import SearchAgent
-from core.agent.constants import has_osint_operators, is_result_reference
-from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
+from core.agent.constants import has_osint_operators
+from core.agent.intents import session_route
 from utils.cli_input import read_user_input
 from utils.patterns import strip_control_chars
 
@@ -69,12 +77,7 @@ def _is_osint_query(agent: SearchAgent, query: str) -> bool:
     return has_osint_operators(query) or agent.tools_flow.check_company_osint_intent(query)
 
 
-def _is_result_reference(query: str) -> bool:
-    """Check whether the query references a numbered search result."""
-    return is_result_reference(query)
-
-
-def _direct_search_result(answer: str, complexity: str, reasoning: str) -> dict:
+def _direct_search_result(answer: str, complexity: str, reasoning: str, *, use_tools: bool = True) -> dict:
     """Build a result dict for queries that bypassed adaptive routing."""
     return {
         "answer": answer,
@@ -83,7 +86,7 @@ def _direct_search_result(answer: str, complexity: str, reasoning: str) -> dict:
             "complexity": complexity,
             "agent_type": "SearchAgent",
             "use_multihop": False,
-            "use_tools": True,
+            "use_tools": use_tools,
             "max_hops": 0,
             "reasoning": [reasoning]
         },
@@ -143,9 +146,15 @@ def _print_adaptive_report(result: dict) -> None:
     console.print(f"[dim]Selected Agent:[/dim] [cyan]{strategy['agent_type']}[/cyan]")
     console.print(f"[dim]Reasoning:[/dim] {strategy['reasoning']}")
 
+    fallback = metadata.get("fallback")
+    if fallback == "multihop_empty":
+        console.print("[dim]Fallback:[/dim] SearchAgent generated a new answer.")
+    elif fallback == "multihop_reused":
+        console.print("[dim]Fallback:[/dim] Restored the previous SearchAgent answer.")
+
     # Show confidence if available
-    if result.get("confidence"):
-        confidence = result["confidence"]
+    confidence = result.get("confidence")
+    if confidence is not None:
         conf_color = (
             "green" if confidence > _HIGH_CONFIDENCE
             else "yellow" if confidence > _MEDIUM_CONFIDENCE
@@ -190,15 +199,24 @@ def _route_query(agent: SearchAgent, adaptive_processor, query: str) -> dict:
     (they depend on its session/operators); everything else goes through the
     Adaptive System, or the plain SearchAgent when it is unavailable.
     """
+    # Multi-hop has its own search registry, independent of SearchAgent.tools.
+    if not agent.enable_web:
+        return _direct_search_result(
+            agent.query(query, use_tools=False), "standard", "Web search disabled", use_tools=False,
+        )
+
+    route = session_route(query)
+    if route:
+        return _direct_search_result(
+            agent.query(query, use_tools=route.use_tools),
+            "result_reference" if route == "result_reference" else "standard",
+            f"Session request ({route}) - bypassed adaptive routing",
+            use_tools=route.use_tools,
+        )
     if _is_osint_query(agent, query):
         logger.info("OSINT query detected - using SearchAgent directly")
         return _direct_search_result(
             agent.query(query, use_tools=True), "osint", "OSINT query - bypassed adaptive routing"
-        )
-    if _is_result_reference(query):
-        logger.info("Result reference detected - using SearchAgent directly")
-        return _direct_search_result(
-            agent.query(query, use_tools=True), "result_reference", "Result reference - bypassed adaptive routing"
         )
     if adaptive_processor is None:
         return _direct_search_result(agent.query(query), "standard", "Adaptive System not available")
@@ -208,7 +226,8 @@ def _route_query(agent: SearchAgent, adaptive_processor, query: str) -> dict:
 def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: str) -> None:
     """Process a normal (non-command) query with the Adaptive System."""
 
-    console.print("\n[dim][Search] Analyzing query complexity...[/dim]\n")
+    if agent.enable_web:
+        console.print("\n[dim][Search] Analyzing query complexity...[/dim]\n")
 
     try:
         result = _route_query(agent, adaptive_processor, query)
@@ -218,7 +237,7 @@ def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: st
         console.print(Markdown(strip_control_chars(result["answer"])))
 
         # Show adaptive metadata (if enabled in config)
-        if agent.config.get("ui", {}).get("show_adaptive_report", True):
+        if agent.enable_web and agent.config.get("ui", {}).get("show_adaptive_report", True):
             _print_adaptive_report(result)
 
     except Exception as e:
@@ -231,17 +250,17 @@ def interactive_mode(agent: SearchAgent, adaptive_processor=None, multihop_agent
 
     Args:
         agent: Initialized SearchAgent instance
-        adaptive_processor: AdaptiveQueryProcessor for intelligent agent selection (REQUIRED)
+        adaptive_processor: AdaptiveQueryProcessor for intelligent agent selection (required with web enabled)
         multihop_agent: MultiHopReasoningAgent for complex queries
     """
-    # Adaptive mode is always enabled
-    if not adaptive_processor:
+    if agent.enable_web and not adaptive_processor:
         console.print("[red][X] ERROR: Adaptive System is not available![/red]")
         console.print("[yellow]The Adaptive System is required. Please check initialization.[/yellow]")
         return
 
-    _ensure_osint_terms_accepted(agent)
-    _print_interactive_banner()
+    if agent.enable_web:
+        _ensure_osint_terms_accepted(agent)
+    _print_interactive_banner(enable_web=agent.enable_web)
 
     while True:
         try:
@@ -321,7 +340,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 Examples:
   %(prog)s                                    # Interactive mode
   %(prog)s "What is Python?"                  # Direct question
-  %(prog)s --no-web "Explain photosynthesis"  # Offline mode
+  %(prog)s --no-web "Explain photosynthesis"  # No web search
   %(prog)s --model qwen3:8b "Question"        # Different model
         """
     )
@@ -341,7 +360,7 @@ Examples:
     parser.add_argument(
         "--no-web",
         action="store_true",
-        help="Offline mode (no web search)"
+        help="Disable web search and multi-hop routing (uses the configured model)"
     )
 
     parser.add_argument(
@@ -382,9 +401,11 @@ Examples:
     return parser
 
 
-def _new_search_agent(config: dict, args: argparse.Namespace) -> SearchAgent:
+def _new_search_agent(config: dict, args: argparse.Namespace, *, defer_activation: bool = False) -> SearchAgent:
     """Construct a SearchAgent from the config and the command-line flags."""
-    return SearchAgent(config=config, enable_web=not args.no_web, debug=args.debug)
+    return SearchAgent(
+        config=config, enable_web=not args.no_web, debug=args.debug, defer_activation=defer_activation,
+    )
 
 
 def _create_search_agent(config: dict, args: argparse.Namespace) -> SearchAgent:
@@ -400,6 +421,8 @@ def _create_search_agent(config: dict, args: argparse.Namespace) -> SearchAgent:
 def _create_multihop_agent(config: dict) -> MultiHopReasoningAgent | None:
     """Initialize the multi-hop agent (optional, for adaptive mode)."""
     try:
+        from core.langgraph_agent import create_multihop_agent
+
         multihop_agent = create_multihop_agent(config)
         console.print("[green][OK] MultiHopAgent initialized[/green]")
         return multihop_agent
@@ -454,6 +477,8 @@ def _create_adaptive_processor(config: dict, agent: SearchAgent,
 
 def _restart_adaptive_processor(config: dict, agent: SearchAgent, multihop_agent):
     """Re-create the adaptive processor after a restart. Returns None if unavailable."""
+    if not multihop_agent:
+        return None
     try:
         adaptive_processor = _build_adaptive_processor(config, agent, multihop_agent)
         console.print("[green][OK] Adaptive System restarted[/green]")
@@ -463,6 +488,15 @@ def _restart_adaptive_processor(config: dict, agent: SearchAgent, multihop_agent
         return None
 
 
+def _initialize_routing(config: dict, agent: SearchAgent, *, restart: bool = False) -> tuple:
+    """Build web routing for startup or restart, preserving their failure policies."""
+    if not agent.enable_web:
+        return None, None
+    multihop_agent = _create_multihop_agent(config)
+    initialize = _restart_adaptive_processor if restart else _create_adaptive_processor
+    return multihop_agent, initialize(config, agent, multihop_agent)
+
+
 def _load_runtime_config(args: argparse.Namespace) -> dict:
     """Load config.json with provider-based adjustments and the --model override.
 
@@ -470,7 +504,8 @@ def _load_runtime_config(args: argparse.Namespace) -> dict:
     same token/context adjustments after a restart as on a fresh start.
     """
     config = _load_and_adjust_config(args.config)
-    if args.model:
+    # /model or /settings picked another model: the startup flag no longer applies
+    if args.model and not model_override_cleared():
         config.setdefault("llm", {})["model"] = args.model
     return config
 
@@ -484,22 +519,13 @@ def _reinitialize_agents(config: dict, args: argparse.Namespace, require_adaptiv
     rebuilt; interactive mode cannot run without it, so the caller then
     keeps the old agents instead of exiting.
     """
-    # Reinitialize standard agent
-    agent = _new_search_agent(config, args)
-    console.print("[green][OK] SearchAgent restarted[/green]")
-
-    # Reinitialize multi-hop agent
-    # Same factory as at startup, so hop/threshold settings match
-    multihop_agent = _create_multihop_agent(config)
-
-    # Reinitialize Adaptive System
-    adaptive_processor = None
-    if agent and multihop_agent:
-        adaptive_processor = _restart_adaptive_processor(config, agent, multihop_agent)
-
-    if require_adaptive and adaptive_processor is None:
+    agent = _new_search_agent(config, args, defer_activation=True)
+    multihop_agent, adaptive_processor = _initialize_routing(config, agent, restart=True)
+    if require_adaptive and agent.enable_web and adaptive_processor is None:
         raise RuntimeError("Adaptive System could not be restarted")
 
+    agent.activate_runtime()
+    console.print("[green][OK] SearchAgent restarted[/green]")
     return agent, multihop_agent, adaptive_processor
 
 
@@ -520,11 +546,17 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
             agent, multihop_agent, adaptive_processor = _reinitialize_agents(
                 config, args, require_adaptive=adaptive_processor is not None
             )
-            restart_cli_plugins()
-            console.print("[green][OK] All agents successfully restarted![/green]\n")
         except Exception as e:
             console.print(f"[red]Error restarting: {e}[/red]")
             console.print("[yellow]Continuing with old agents...[/yellow]\n")
+            continue
+
+        try:
+            restart_cli_plugins()
+        except Exception as e:
+            console.print(f"[yellow]Agents restarted, but plugin reload failed: {e}[/yellow]")
+        else:
+            console.print("[green][OK] All agents successfully restarted![/green]\n")
 
 
 def _run_startup_checks(config: dict, config_path: str) -> None:
@@ -560,6 +592,7 @@ def main():
 
     # Check for config.json existence before loading
     _require_config_file(args.config)
+    set_session_config(args.config, args.model)
     config = _load_runtime_config(args)
 
     _configure_logging(config, args.debug)
@@ -569,29 +602,24 @@ def main():
         stop_ollama_model(config)
         return
 
-    # Tor mode must be active (and verified) before any other component can
-    # make a web request; an unreachable Tor network aborts startup.
-    _initialize_tor_mode_or_exit(config)
-
-    # Handle cache clearing
+    # Clearing the local cache does not require network access.
     if args.clear_cache:
         clear_configured_cache(config)
         return
 
+    # Verify Tor before startup checks or agents can make web requests.
+    _initialize_tor_mode_or_exit(config)
     _run_startup_checks(config, args.config)
     _clean_cache_on_startup(config)
 
-    # Initialize agents and the Adaptive System
     agent = _create_search_agent(config, args)
-    multihop_agent = _create_multihop_agent(config)
-    adaptive_processor = _create_adaptive_processor(config, agent, multihop_agent)
-
-    # Handle stats display
     if args.stats:
         stats = agent.get_stats()
         console.print("\n[bold]Agent Statistics:[/bold]")
         console.print(json.dumps(stats, indent=2, ensure_ascii=False))
         return
+
+    multihop_agent, adaptive_processor = _initialize_routing(config, agent)
 
     # Plugins enabled in config.json (their tools join the agent's tool router)
     load_cli_plugins(args.config)

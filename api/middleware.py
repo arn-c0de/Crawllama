@@ -25,6 +25,7 @@ from api.security_config import (
     _dev_bypass_allowed,
     _short_id,
     client_ip,
+    env_true,
 )
 from core.audit_logger import get_audit_logger
 from core.csrf_manager import validate_origin_header, validate_referer_header
@@ -49,7 +50,7 @@ def _load_allowed_hosts() -> list[str]:
     hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
     # Add testserver only for the in-process test client (Starlette TestClient uses
     # Host: testserver). Never enabled outside an explicit test environment.
-    if os.getenv("CRAWLLAMA_TESTING", "false").lower() == "true" or "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
+    if env_true("CRAWLLAMA_TESTING") or "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
         hosts.append("testserver")
     return hosts
 
@@ -143,7 +144,27 @@ _CONTENT_SECURITY_POLICY = (
     "base-uri 'self'; "  # Prevent base tag injection
     "form-action 'self'; "  # Restrict form submissions
     "frame-ancestors 'none'; "  # Prevent clickjacking
-    "upgrade-insecure-requests;"  # Upgrade HTTP to HTTPS
+)
+# Only sent over HTTPS: on a plain-HTTP deployment the browser would upgrade
+# /static/console.js and every fetch() to https and the UI would stop working.
+_CSP_UPGRADE = "upgrade-insecure-requests;"
+
+# FastAPI's Swagger UI / ReDoc pages load their script and stylesheet from
+# jsdelivr and start with an inline script; under the strict policy the
+# browser blocks all of it and the page stays blank.
+_DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
+_DOCS_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "img-src 'self' data: https:; "
+    "connect-src 'self'; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
 )
 
 # Headers set on every response
@@ -185,9 +206,12 @@ async def add_security_headers(request: Request, call_next):
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
 
-    # HSTS - Force HTTPS (only in production with HTTPS)
+    csp = _DOCS_CONTENT_SECURITY_POLICY if request.url.path in _DOCS_PATHS else _CONTENT_SECURITY_POLICY
+    # HSTS / HTTPS upgrade - only when the request came in over HTTPS
     if request.url.scheme == "https":
+        csp += _CSP_UPGRADE
         response.headers["Strict-Transport-Security"] = _HSTS_VALUE
+    response.headers["Content-Security-Policy"] = csp
 
     return response
 

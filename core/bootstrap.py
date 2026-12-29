@@ -23,7 +23,10 @@ def build_adaptive_system(
     from core.adaptive_integration import initialize_adaptive_system
     from core.cloud_llm_client import create_llm_client_from_config
 
-    llm = create_llm_client_from_config(config.get("llm", {}))
+    # Classification precedes the search and can share its client and limits.
+    llm = getattr(agent, "llm", None) if getattr(agent, "config", None) is config else None
+    if llm is None:
+        llm = create_llm_client_from_config(config.get("llm", {}))
     return initialize_adaptive_system(
         llm=llm,
         agent=agent,

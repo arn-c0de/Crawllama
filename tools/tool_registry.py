@@ -1,13 +1,20 @@
 """Tool registry for LangChain agent integration."""
 import logging
+from threading import Lock
+from typing import TYPE_CHECKING
 
 from langchain_core.tools import StructuredTool
 
 from core import telemetry
-from tools.page_reader import read_page, sanitize_crawled_content_for_llm
-from tools.rag import RAGManager, format_rag_results
+from tools.page_reader import read_page
+from tools.rag_search import configured_top_k
+from tools.search_ranking import DEFAULT_RANKING_PROFILE, DEFAULT_REGION
 from tools.web_search import format_search_results, search_with_fallback
 from tools.wiki_lookup import wiki_lookup
+from utils.content_sanitizer import sanitize_crawled_content_for_llm
+
+if TYPE_CHECKING:
+    from tools.rag import RAGManager
 
 logger = logging.getLogger("crawllama")
 
@@ -24,25 +31,51 @@ class ToolRegistry:
             config: Configuration dictionary
         """
         self.rag_enabled = rag_enabled
-        self.rag_manager = None
+        self._tools_lock = Lock()
+        self._base_tools: tuple[StructuredTool, ...] | None = None
+        self._rag_tool: StructuredTool | None = None
+        self._rag_lock = Lock()
+        self._rag_manager: RAGManager | None = None
         self.config = config or {}
 
         # Get search config
         search_config = self.config.get("search", {})
         self.max_results = search_config.get("max_results", 10)
-        self.search_region = search_config.get("region", "de-de")
-        self.ranking_profile = search_config.get("ranking_profile", "balanced")
+        self.search_region = search_config.get("region", DEFAULT_REGION)
+        self.ranking_profile = search_config.get("ranking_profile", DEFAULT_RANKING_PROFILE)
 
-        if rag_enabled:
-            try:
-                paths_config = self.config.get("paths", {})
-                embeddings_dir = paths_config.get("embeddings_dir", "data/embeddings")
-                self.rag_manager = RAGManager(persist_dir=embeddings_dir)
-            except Exception as e:
-                logger.warning(f"RAG initialization failed: {e}")
-                self.rag_enabled = False
+        logger.info(
+            "Tool registry initialized (RAG: %s, max_results: %s, region: %s)",
+            self.rag_enabled, self.max_results, self.search_region,
+        )
 
-        logger.info(f"Tool registry initialized (RAG: {self.rag_enabled}, max_results: {self.max_results}, region: {self.search_region})")
+    @property
+    def rag_manager(self) -> "RAGManager | None":
+        """Open the index once on first use, even for simultaneous requests."""
+        with self._rag_lock:
+            if not self.rag_enabled:
+                return None
+            if self._rag_manager is None:
+                try:
+                    from tools.rag import RAGManager
+
+                    paths = self.config.get("paths", {})
+                    manager = RAGManager(persist_dir=paths.get("embeddings_dir", "data/embeddings"))
+                    if manager.fallback_mode is True:
+                        self.rag_enabled = False
+                        return None
+                    self._rag_manager = manager
+                except Exception as e:
+                    # Keep other tools available and don't retry initialization
+                    # on every request when the dependency or index is missing.
+                    logger.warning("RAG initialization failed: %s", e)
+                    self.rag_enabled = False
+            return self._rag_manager
+
+    @rag_manager.setter
+    def rag_manager(self, manager: "RAGManager | None") -> None:
+        with self._rag_lock:
+            self._rag_manager = manager
 
     @staticmethod
     def _run_tool(
@@ -55,16 +88,15 @@ class ToolRegistry:
     ) -> str:
         """Run one tool call inside its telemetry span.
 
-        An exception is logged as ``"<error_label> tool error"`` and returned to
-        the agent as ``"<failure_text>: <error>"``; an empty result becomes
-        ``empty_text`` when one is given.
+        Keep exception details out of logs and model input. Provider errors can
+        include the request URL, search terms or local file paths.
         """
         with telemetry.tool_span(span_name, span_input):
             try:
                 result = call()
             except Exception as e:
-                logger.error(f"{error_label} tool error: {e}")
-                return f"{failure_text}: {e}"
+                logger.error("%s tool error (%s)", error_label, type(e).__name__)
+                return f"{failure_text}: {type(e).__name__}"
             if empty_text is not None and not result:
                 return empty_text
             return result
@@ -103,22 +135,34 @@ class ToolRegistry:
 
     def _rag_search_wrapper(self, query: str) -> str:
         """RAG search tool wrapper."""
-        if not self.rag_enabled or not self.rag_manager:
+        manager = self.rag_manager
+        if manager is None:
             return "RAG is not enabled."
+        from tools.rag import format_rag_results
+
         return self._run_tool(
             "rag_search", query,
-            lambda: format_rag_results(self.rag_manager.search(query, top_k=5)),
+            lambda: format_rag_results(manager.search(
+                query, top_k=configured_top_k(self.config), raise_on_error=True,
+            )),
             "RAG", "RAG search failed",
         )
 
     def get_tools(self) -> list[StructuredTool]:
-        """
-        Get list of available tools for the agent.
+        """Return a fresh list, sharing tool schemas only within this registry."""
+        with self._tools_lock:
+            if self._base_tools is None:
+                self._base_tools = self._build_base_tools()
+            tools = list(self._base_tools)
+            # Index initialization can disable RAG after the first call.
+            if self.rag_enabled:
+                if self._rag_tool is None:
+                    self._rag_tool = self._build_rag_tool()
+                tools.append(self._rag_tool)
+            return tools
 
-        Returns:
-            List of LangChain StructuredTool objects
-        """
-        tools = [
+    def _build_base_tools(self) -> tuple[StructuredTool, ...]:
+        return (
             StructuredTool.from_function(
                 name="web_search",
                 func=self._web_search_wrapper,
@@ -146,23 +190,18 @@ class ToolRegistry:
                     "Use this for encyclopedic knowledge and factual information."
                 )
             )
-        ]
+        )
 
-        if self.rag_enabled:
-            tools.append(
-                StructuredTool.from_function(
-                    name="rag_search",
-                    func=self._rag_search_wrapper,
-                    description=(
-                        "Search in locally stored documents using semantic similarity. "
-                        "Input should be a search query. "
-                        "Use this to find information from previously stored documents."
-                    )
-                )
+    def _build_rag_tool(self) -> StructuredTool:
+        return StructuredTool.from_function(
+            name="rag_search",
+            func=self._rag_search_wrapper,
+            description=(
+                "Search in locally stored documents using semantic similarity. "
+                "Input should be a search query. "
+                "Use this to find information from previously stored documents."
             )
-
-        logger.info(f"Registered {len(tools)} tools")
-        return tools
+        )
 
     def add_documents_to_rag(
         self,
@@ -179,23 +218,24 @@ class ToolRegistry:
         Returns:
             True if successful, False otherwise
         """
-        if not self.rag_enabled or not self.rag_manager:
+        manager = self.rag_manager
+        if manager is None:
             logger.warning("RAG is not enabled")
             return False
 
         try:
-            self.rag_manager.add_documents(texts, metadatas)
-            return True
+            return bool(manager.add_documents(texts, metadatas))
         except Exception as e:
             logger.error(f"Failed to add documents to RAG: {e}")
             return False
 
     def get_rag_stats(self) -> dict:
         """Get RAG statistics."""
-        if not self.rag_enabled or not self.rag_manager:
+        manager = self.rag_manager
+        if manager is None:
             return {"enabled": False}
 
         return {
             "enabled": True,
-            **self.rag_manager.get_stats()
+            **manager.get_stats()
         }

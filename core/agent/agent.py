@@ -1,34 +1,44 @@
 """Main agent for orchestrating tools and LLM interactions."""
-import json
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
 from core.agent.constants import (
+    DEFAULT_CONTEXT_MAX_RESULTS,
+    DEFAULT_HISTORY_CHARS,
+    DEFAULT_MAX_SNIPPET_CHARS,
+    DEFAULT_SESSION_MAX_RESULTS,
+    EMPTY_ANSWER_NOTICE,
     INJECTION_REFUSAL_MESSAGE,
-    LOCAL_DOCUMENT_KEYWORDS,
-    NAME_PATTERN,
-    URL_PATTERN,
+    INVALID_RESPONSE_NOTICE,
+    QUERY_FAILURE_NOTICE,
+    extract_result_numbers,
+    has_osint_operators,
     is_result_reference,
+    is_source_list,
+    mentions_local_documents,
 )
 from core.agent.context_builder import ContextBuilder
+from core.agent.followups import DEFAULT_NAME_BLACKLIST, is_likely_followup, mentions_name, recent_names
 from core.agent.injection_guard import (
     has_suspicious_keyword_combo,
     is_prompt_injection_attempt,
 )
 from core.agent.intel_flow import MemoryIntelFlow
+from core.agent.intents import _INTEL_STORE_RE as _INTEL_STORE_RE  # compatibility export
+from core.agent.intents import is_memory_query, is_store_command
 from core.agent.osint_flow import OSINTFlow
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
+from core.agent.response_cache import cache_entry, needs_live_answer, response_key, restore_answer
 from core.agent.result_flow import ResultFlow
+from core.agent.result_formatting import format_source_overview
 from core.agent.session import SessionManager
+from core.agent.source_context import selected_source_context
 from core.agent.tools_flow import ToolsFlow
 from core.cache import CacheManager
-from core.cloud_llm_client import create_llm_client_from_config
+from core.cloud_llm_client import create_budgeted_llm_client
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
-from core.model_registry import DEFAULT_OLLAMA_MODEL
-from core.prompt_budget import compute_token_budgets
 from core.robustness import (
     MAX_QUERY_LENGTH,
     health_checker,
@@ -39,101 +49,10 @@ from core.robustness import (
     validate_input,
 )
 from tools.tool_registry import ToolRegistry
-from utils.safe_fetch import configure_safe_fetcher
+from utils.safe_fetch import DEFAULT_USER_AGENT, configure_safe_fetcher
 from utils.validators import sanitize_exception_message
 
 logger = logging.getLogger("crawllama")
-
-
-# ---------------------------------------------------------------------------
-# Query intent keyword lists.
-#
-# NOTE: The German keywords/patterns below are intentional - the agent PARSES
-# German user queries (e.g. "quelle 2 und 3", "ergebnis 1", "welche wörter
-# werden blockiert") and they must stay in German even though all output
-# strings are in English.
-# ---------------------------------------------------------------------------
-
-# Keywords that trigger automatic intel extraction ("merke dir diese email").
-# Matched as whole words: as substrings "merke" hit "Merkel"/"bemerkenswert".
-INTEL_STORE_KEYWORDS = ['merken', 'merke', 'merk', 'speichern', 'speichere', 'speicher', 'remember', 'store']
-
-# A store command, not a question about the memory store: the keyword opens
-# the request ("merke dir ...", "please store ..."), or a German request ends
-# in the infinitive ("kannst du dir das merken?", "..., dass du dir X merkst").
-# The gap may cross a dot inside a word ("max@firma.de", "www.x.de") but not a
-# sentence end.
-_STORE_GAP = r"(?:[^?!.]|\.(?=\w)){0,80}?"
-_INTEL_STORE_RE = re.compile(
-    r"^\s*(?:(?:can|could|would) you\s+|(?:kannst|könntest) du\s+)?(?:please\s+|bitte\s+)?(?:"
-    + "|".join(INTEL_STORE_KEYWORDS) + r")\b"
-    r"|^\s*(?:kannst|könntest|würdest)\s+du\s+(?:dir\s+)?" + _STORE_GAP + r"\b(?:merken|speichern)\b"
-    r"|\bdass\s+du\s+dir\b" + _STORE_GAP + r"\bmerkst\b"
-)
-
-# Pronouns and references that indicate a follow-up question
-FOLLOWUP_PRONOUN_PATTERNS = [
-    r'\bdiese[rs]?\b',  # dieser, diese, dieses
-    r'\b(?:er|sie|es)\b',  # er, sie, es
-    r'\bihm\b', r'\bihr\b', r'\bsein\b',  # ihm, ihr, sein
-    r'\bdas\b',  # das (when at start)
-    r'\bwelche[rs]?\b',  # welcher, welche, welches
-]
-
-# Keywords that mark a query as a fresh search rather than a follow-up
-SEARCH_COMMAND_KEYWORDS = ["suche", "finde", "zeige", "search"]
-
-# Capitalized words NAME_PATTERN matches that are not person names (default of
-# the "context.name_blacklist" setting)
-DEFAULT_NAME_BLACKLIST = (
-    "User", "Assistant", "System", "Der", "Die", "Das", "Ein", "Eine", "Keine", "Alle"
-)
-# Follow-up detection: conversations scanned for names, and the word count up
-# to which a query counts as a short follow-up
-_NAME_HISTORY_ENTRIES = 3
-_SHORT_QUERY_MAX_WORDS = 5
-
-
-# An explicit request to read the assistant's memory, anchored at the start.
-# Gaps between words are bounded ([^?!.]{0,60}) to keep matching linear-ish.
-_GAP = r"[^?!.]{0,60}?"
-_MEMORY_NOUN = r"(?:memory(?:[ -]?store)?|gedächtnis)"
-_MEMORY_QUERY_RE = re.compile(
-    r"^\s*(?:"
-    # what's / what is / what are (stored) in (the|your) memory (store)
-    rf"what(?:'s|’s|\s+is|\s+are)?\s+(?:stored\s+)?in\s+(?:the\s+|your\s+)?{_MEMORY_NOUN}"
-    # what/which ... do/did/have you remember/store/save/memorize
-    rf"|(?:what|which\b{_GAP})\s+(?:do|did|have)\s+you\s+(?:remember|stored?|memorized?|saved?)"
-    r"|do\s+you\s+remember|have\s+you\s+(?:stored|saved|memorized)"
-    rf"|(?:show|list|display)\s+(?:me\s+)?(?:your\s+{_MEMORY_NOUN}|(?:the\s+)?{_MEMORY_NOUN}"
-    r"|what\s+you\s+(?:remember|stored|saved))"
-    # German: was/welche ... hast du ... gemerkt/gespeichert
-    rf"|(?:was|welche\b{_GAP})\s+(?:hast\s+du|habt\s+ihr)\b{_GAP}\b(?:gemerkt|gespeichert)"
-    rf"|was\s+(?:ist|steht)\s+(?:im|in\s+deinem)\s+{_MEMORY_NOUN}"
-    rf"|(?:zeig|zeige|liste|list)\s+(?:mir\s+)?(?:den\s+|das\s+|dein(?:en)?\s+)?{_MEMORY_NOUN}"
-    r"|was\s+merkst\s+du\s+dir|merkst\s+du\s+dir|woran\s+erinnerst\s+du\s+dich|erinnerst\s+du"
-    r")\b",
-    re.IGNORECASE,
-)
-# What may follow the memory phrase: nothing, an "about ..." topic, or
-# filler. Anything else is an ordinary question that merely starts like a
-# memory request ("show memory usage of chrome", "do you remember who won
-# the 1990 World Cup?").
-_MEMORY_QUERY_TAIL_RE = re.compile(
-    r"\s*(?:(?:about|über|ueber|zu|von)\b.*"
-    r"|(?:dich|you)?\s*(?:so\s+far|bisher|already|schon)?)"
-    r"\s*(?:please|bitte)?\s*[?!.]*\s*",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def is_memory_query(query: str) -> bool:
-    """True for an explicit request to read assistant memory."""
-    query = query.lower()
-    if URL_PATTERN.search(query) or any(term in query for term in LOCAL_DOCUMENT_KEYWORDS):
-        return False
-    match = _MEMORY_QUERY_RE.search(query)
-    return bool(match) and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +86,9 @@ class SearchAgent:
         self,
         config: dict[str, Any],
         enable_web: bool = True,
-        debug: bool = False
+        debug: bool = False,
+        *,
+        defer_activation: bool = False,
     ):
         """
         Initialize the search agent.
@@ -176,12 +97,13 @@ class SearchAgent:
             config: Configuration dictionary
             enable_web: Whether to enable web search tools
             debug: Enable debug mode
+            defer_activation: Wait for activate_runtime() before replacing global services.
         """
         self.config = config
         self.enable_web = enable_web
         self.debug = debug
+        self.last_query_cached = False
 
-        self._configure_safe_fetcher()
         self._init_session()
         self._init_llm_and_context_manager()
         self._init_cache()
@@ -190,15 +112,14 @@ class SearchAgent:
 
         logger.info(f"Agent initialized (web: {enable_web}, tools: {len(self.tools)})")
 
-        # Register health checks
-        health_checker.register_check(
-            "llm",
-            lambda: self._check_llm_health(),
-            cache_seconds=30
-        )
-
-        # Auto-load previous session if exists
         self.load_session()
+        if not defer_activation:
+            self.activate_runtime()
+
+    def activate_runtime(self) -> None:
+        """Publish the new fetch policy and health check once routing is ready."""
+        self._configure_safe_fetcher()
+        health_checker.register_check("llm", self._check_llm_health, cache_seconds=30)
 
     def _configure_safe_fetcher(self) -> None:
         """Configure the global SafeFetcher with security settings."""
@@ -211,7 +132,7 @@ class SearchAgent:
             use_blacklist=True,
             use_robots=respect_robots,
             use_proxy=security_config.get("use_proxy", True),
-            user_agent=security_config.get("user_agent", "CrawlLama/1.0 (AI Research Tool)"),
+            user_agent=security_config.get("user_agent", DEFAULT_USER_AGENT),
             allowed_domains=set(allowed_domains) if allowed_domains else None,
             requests_per_second=security_config.get("requests_per_second", 1.0),
             respect_robots=respect_robots,
@@ -226,15 +147,8 @@ class SearchAgent:
 
     def _init_llm_and_context_manager(self) -> None:
         """Initialize the LLM client and the matching context manager."""
-        llm_config = self.config.get("llm", {})
-        provider = llm_config.get("provider", "ollama")
-        model_name = llm_config.get("model", DEFAULT_OLLAMA_MODEL)
-
-        model_context_window, safe_llm_max_tokens, response_reserve = (
-            compute_token_budgets(llm_config, provider, model_name)
-        )
-        self.llm = self._create_llm_client(
-            llm_config, model_name, safe_llm_max_tokens, model_context_window
+        self.llm, provider, model_name, model_context_window, response_reserve = (
+            create_budgeted_llm_client(self.config.get("llm", {}))
         )
 
         context_config = self.config.get("security", {})
@@ -244,21 +158,6 @@ class SearchAgent:
             model_context_window=model_context_window,
             response_tokens=response_reserve,
             provider=provider,
-        )
-
-    @staticmethod
-    def _create_llm_client(
-        llm_config: dict[str, Any],
-        model_name: str,
-        max_tokens: int,
-        context_window: int
-    ):
-        """Create an Ollama or cloud LLM client depending on the configured provider."""
-        return create_llm_client_from_config(
-            llm_config,
-            model=model_name,
-            max_tokens=max_tokens,
-            context_window=context_window,
         )
 
     def _init_cache(self) -> None:
@@ -287,7 +186,7 @@ class SearchAgent:
     def _load_context_limits(self) -> None:
         """Load context size limits from config."""
         context_limits = self.config.get("context_limits", {})
-        self.context_limit_small = context_limits.get("small", 4000)
+        self.context_limit_small = context_limits.get("small", DEFAULT_HISTORY_CHARS)
         self.context_limit_medium = context_limits.get("medium", 6000)
         self.context_limit_large = context_limits.get("large", 8000)
         self.context_limit_xlarge = context_limits.get("xlarge", 12000)
@@ -309,45 +208,46 @@ class SearchAgent:
         Returns:
             Generated response
         """
+        self.last_query_cached = False
         error_msg = self._validate_query_input(user_query)
         if error_msg:
             return f"Invalid input: {error_msg}"
 
-        user_query = sanitize_query(user_query)
-        logger.info("Processing query")
+        user_query, force_context_mode = self._strip_context_mode_prefix(sanitize_query(user_query))
+        if not user_query:
+            return "Invalid input: Value cannot be empty"
 
-        # Doxxing requests are refused before any tool can search for the person
+        # Guard the normalized request before memory writes and cache reads.
         if is_private_person_lookup(user_query):
             logger.info("Refused private-person lookup")
             return privacy_refusal(user_query)
-
-        # Check LLM health (don't fail immediately, try to proceed)
-        if not health_checker.is_healthy("llm"):
-            logger.warning("LLM health check failed - attempting query anyway")
-
-        # A leading '<' forces context-only mode (no tools, no cache)
-        user_query, force_context_mode = self._strip_context_mode_prefix(user_query)
-
-        # Auto-extract and store emails/phones if "merke" in query (with or without <)
-        if _INTEL_STORE_RE.search(user_query.lower()):
-            self._auto_store_intel(user_query)
-
-        cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
-
-        if cache_allowed:
-            cached_response = self._get_cached_response(cache_key)
-            if cached_response:
-                return cached_response
+        if self._is_prompt_injection_attempt(user_query):
+            return INJECTION_REFUSAL_MESSAGE
 
         try:
-            response = self._dispatch_query(user_query, use_tools, force_context_mode)
+            if is_store_command(user_query):
+                self._auto_store_intel(user_query)
+
+            cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
+            response = self._get_cached_response(cache_key) if cache_allowed else None
+            cache_hit = response is not None
+            # SessionManager.set_search_results replaces the list even when a
+            # repeated search returns the same URLs.
+            previous_results = self.session.last_search_results
+            if not cache_hit:
+                response = self._dispatch_query(user_query, use_tools, force_context_mode)
 
             # Validate response
-            if not response or not isinstance(response, str):
+            if not isinstance(response, str) or not response.strip():
                 logger.error(f"Invalid response from query processing: {type(response)}")
-                return "Sorry, an error occurred during processing."
+                return INVALID_RESPONSE_NOTICE
 
-            self._record_query_result(user_query, response, cache_allowed, cache_key)
+            self._record_query_result(
+                user_query, response,
+                cache_key=cache_key if cache_allowed and not cache_hit else None,
+                searched=self.session.last_search_results is not previous_results,
+            )
+            self.last_query_cached = cache_hit
             return response
 
         except KeyboardInterrupt:
@@ -357,7 +257,7 @@ class SearchAgent:
             sanitized_error = sanitize_exception_message(str(e))
             logger.error(f"Query failed: {sanitized_error}")  # lgtm[py/stack-trace-exposure] - Error message sanitized and generic message returned to user
             logger.debug("Full query exception details (suppressed)")
-            return "Sorry, an error occurred while processing your query. Please try again later."
+            return QUERY_FAILURE_NOTICE
 
     @staticmethod
     def _validate_query_input(user_query) -> str | None:
@@ -381,31 +281,25 @@ class SearchAgent:
         must always be answered fresh), explicit web searches and queries that
         depend on the conversation.
         """
-        is_result_ref = self._is_result_reference(user_query)
-        if is_result_ref:
-            logger.info("Result reference detected - cache disabled")
-
-        is_explicit_web_search = self._is_explicit_web_search_intent(user_query)
+        tool_assisted = use_tools and self.enable_web
         cache_allowed = (
             self.cache is not None
             and not force_context_mode
-            and not is_result_ref
-            and not is_explicit_web_search
-            and not self._depends_on_conversation(user_query)
-            # Memory-store answers reflect the store's current contents; a
-            # cached copy would still list entries after a clear-all.
-            and not is_memory_query(user_query)
+            and not self._is_result_reference(user_query)
+            and not self._is_explicit_web_search_intent(user_query)
+            and not needs_live_answer(user_query)
+            and not self._uses_session_context(user_query, tool_assisted)
         )
+        return cache_allowed, response_key(user_query, self.session.cache_namespace, tool_assisted)
 
-        # Direct (no-tools) and tool-assisted answers differ, so they are cached
-        # separately: otherwise an adaptive escalation from use_tools=False to
-        # use_tools=True just returned the cached tool-less answer again.
-        tool_assisted = use_tools and self.enable_web
-        if self.session.cache_namespace is not None:
-            cache_key = json.dumps([self.session.cache_namespace, tool_assisted, user_query])
-        else:
-            cache_key = user_query if tool_assisted else f"[direct] {user_query}"
-        return cache_allowed, cache_key
+    def _uses_session_context(self, query: str, tool_assisted: bool) -> bool:
+        if not tool_assisted:
+            return self._depends_on_conversation(query)
+        # Tool extraction can supply recent names even when the question
+        # mentions none of them. Avoid replaying an answer across contexts.
+        return bool(self.session.conversation_history) and (
+            is_likely_followup(query) or bool(self._extract_names_from_history())
+        )
 
     @staticmethod
     def _strip_context_mode_prefix(user_query: str) -> tuple[str, bool]:
@@ -417,28 +311,45 @@ class SearchAgent:
         logger.info("Context-only mode activated")
         return stripped, True
 
-    def _get_cached_response(self, user_query: str) -> str | None:
-        """Return a cached response for this query, if any."""
-        success, cached_response = safe_execute(
-            self.cache.get,
-            user_query,
-            default=None,
-            log_error=False
-        )
-        if success and cached_response:
-            logger.info("Returning cached response")
-            return cached_response
-        return None
+    def _get_cached_response(self, cache_key: str) -> str | None:
+        """Replay the answer and any numbered sources as a single cache hit."""
+        success, entry = safe_execute(self.cache.get, cache_key, default=None, log_error=False)
+        return restore_answer(entry, self.session) if success else None
 
     def _dispatch_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Route the query to the direct or tool-assisted pipeline."""
-        # A '<' prefix forces a direct answer with context
-        if use_tools and self.enable_web and not force_context_mode:
+        if is_memory_query(user_query):
+            return self._get_memory_store_context()
+        tools_enabled = use_tools and self.enable_web
+        if not force_context_mode and not tools_enabled:
+            if mentions_local_documents(user_query.lower()):
+                return "Local document search requires enabled tools and a configured local index."
+            if has_osint_operators(user_query):
+                return "This lookup requires search tools, which are disabled."
+
+        if force_context_mode or (not tools_enabled and self._is_result_reference(user_query)):
+            return self._query_saved_context(user_query)
+
+        if not health_checker.is_healthy("llm"):
+            logger.warning("LLM health check failed - attempting query anyway")
+        if tools_enabled:
             return self._query_with_tools(user_query)
         return self._query_direct(user_query)
 
+    def _query_saved_context(self, user_query: str) -> str:
+        """Use session data only, preserving the original source numbers."""
+        if is_source_list(user_query):
+            return format_source_overview(self.session.last_search_results, extract_result_numbers(user_query))
+        if self._is_result_reference(user_query):
+            context, error = selected_source_context(self.session, user_query)
+            if error:
+                return error
+        else:
+            context = self._build_conversation_context()
+        return self._answer_with_context(user_query, context)
+
     def _record_query_result(
-        self, user_query: str, response: str, cache_allowed: bool, cache_key: str | None = None
+        self, user_query: str, response: str, *, cache_key: str | None, searched: bool
     ) -> None:
         """Update conversation history, cache the response, and save the session."""
         self.session.record_history(
@@ -447,55 +358,23 @@ class SearchAgent:
             context_limit=self.context_limit_small
         )
 
-        if cache_allowed:
-            success, _ = safe_execute(
-                self.cache.set,
-                cache_key or user_query,
-                response,
-                log_error=False
-            )
-            if not success:
-                logger.warning("Failed to cache response")
+        if cache_key is not None:
+            entry = cache_entry(response, self.session, searched=searched)
+            if entry is not None:
+                success, _ = safe_execute(self.cache.set, cache_key, entry, log_error=False)
+                if not success:
+                    logger.warning("Failed to cache response")
 
-        # Auto-save session after each query
-        success, _ = safe_execute(self.save_session, log_error=True)
-        if not success:
+        success, saved = safe_execute(self.save_session, log_error=True)
+        if not success or not saved:
             logger.warning("Failed to save session")
 
     def _query_direct(self, user_query: str) -> str:
-        """
-        Query LLM directly without tools.
+        """Generate a direct answer after routing, without invoking any tools."""
+        return self._answer_with_context(user_query, self._build_followup_context(user_query))
 
-        Args:
-            user_query: User's question
-
-        Returns:
-            LLM response
-        """
-        # Priority -1: Check for prompt injection attempts (BEFORE any other processing)
-        if self._is_prompt_injection_attempt(user_query):
-            logger.warning("Blocked prompt injection attempt")
-            return INJECTION_REFUSAL_MESSAGE
-
-        # Priority 0: Check for OSINT operators FIRST (before follow-up detection)
-        if self._check_osint_operators(user_query):
-            return self._handle_osint_query(user_query)
-
-        # Priority 1: Check for result reference (source/quelle N)
-        if self._is_result_reference(user_query):
-            return self._handle_result_reference(user_query)
-
-        # Check if query is about the memory store ("was hast du gemerkt",
-        # "what do you remember", "was ist im memory", etc.).
-        if is_memory_query(user_query):
-            # Return the stored intelligence DETERMINISTICALLY and bypass the LLM.
-            # Letting the LLM rephrase the memory contents caused it to fabricate
-            # placeholder entries (e.g. "example1@email.com", invented breach data)
-            # when the store was empty - making it look as though `clear-all` had
-            # not worked even though the store was correctly cleared.
-            return self._get_memory_store_context()
-
-        context = self._build_followup_context(user_query)
+    def _answer_with_context(self, user_query: str, context: str) -> str:
+        """Generate a direct answer using only the supplied session context."""
         prompt = self.context_manager.build_prompt(
             system_prompt=DIRECT_ANSWER_SYSTEM_PROMPT,
             user_query=user_query,
@@ -514,9 +393,7 @@ class SearchAgent:
 
     def _build_followup_context(self, user_query: str) -> str:
         """Build conversation context if the query looks like a follow-up."""
-        if not self._is_followup_question(user_query):
-            return ""
-        if not self.session.conversation_history:
+        if not self._depends_on_conversation(user_query):
             return ""
 
         success, context = safe_execute(
@@ -546,10 +423,7 @@ class SearchAgent:
             response = response.strip()
             if not response:
                 logger.warning("LLM returned empty response in direct query path")
-                return (
-                    "I could not generate a complete answer for this query. "
-                    "Please try rephrasing or use a web search query."
-                )
+                return EMPTY_ANSWER_NOTICE
 
             return response
 
@@ -615,64 +489,14 @@ class SearchAgent:
         return has_suspicious_keyword_combo(query_lower)
 
     def _is_followup_question(self, query: str) -> bool:
-        """
-        Check if query is a follow-up question referencing previous context.
+        return is_likely_followup(query) or (
+            bool(self.session.conversation_history) and mentions_name(query, self._extract_names_from_history())
+        )
 
-        Args:
-            query: User query
-
-        Returns:
-            True if query seems to be a follow-up
-        """
-        query_lower = query.lower()
-
-        for pattern in FOLLOWUP_PRONOUN_PATTERNS:
-            if re.search(pattern, query_lower):
-                logger.info(f"Detected follow-up question (pronoun matched: {pattern})")
-                return True
-
-        # Check if query contains names from conversation history
-        if self.session.conversation_history and self._mentions_known_name(query_lower):
-            return True
-
-        # Short questions are often follow-ups
-        words = query.split()
-        if len(words) <= _SHORT_QUERY_MAX_WORDS and not any(kw in query_lower for kw in SEARCH_COMMAND_KEYWORDS):
-            # lgtm [py/clear-text-logging-sensitive-data] - Logging query analysis, not sensitive data
-            logger.info("Detected follow-up question (short query)")
-            return True
-
-        return False
-
-    def _mentions_known_name(self, query_lower: str) -> bool:
-        """Check if the query mentions a (partial) name from the conversation history."""
-        for name in self._extract_names_from_history():
-            # A first name alone counts (e.g. "Jens" from "Jens Neumann")
-            for part in name.split():
-                if len(part) > 2 and part.lower() in query_lower:
-                    logger.info("Detected follow-up question (name matched)")  # lgtm[py/clear-text-logging-sensitive-data] - Name content not logged to avoid exposing personal data
-                    return True
-        return False
-
-    def _extract_names_from_history(self) -> list:
-        """
-        Extract person names from conversation history.
-
-        Returns:
-            List of potential names
-        """
-        # Configurable blacklist
+    def _extract_names_from_history(self) -> list[str]:
+        """Use the same candidates for follow-up detection and tool prompts."""
         blacklist = self.config.get("context", {}).get("name_blacklist", DEFAULT_NAME_BLACKLIST)
-
-        names = {
-            name
-            for entry in self.session.conversation_history[-_NAME_HISTORY_ENTRIES:]
-            for name in NAME_PATTERN.findall(entry.get('query', '') + ' ' + entry.get('response', ''))
-            if name not in blacklist
-        }
-
-        logger.debug("Extracted names from history (redacted)")  # lgtm[py/clear-text-logging-sensitive-data] - Names are not logged to protect privacy
-        return list(names)
+        return recent_names(self.session.conversation_history, blacklist)
 
     def _build_conversation_context(self) -> str:
         """Delegate conversation-context assembly to the ContextBuilder collaborator."""
@@ -689,8 +513,8 @@ class SearchAgent:
     def _compact_search_results(
         self,
         results: list,
-        max_results: int = 8,
-        max_snippet_chars: int = 220,
+        max_results: int = DEFAULT_SESSION_MAX_RESULTS,
+        max_snippet_chars: int = DEFAULT_MAX_SNIPPET_CHARS,
     ) -> list:
         """Delegate search-result compaction to the ContextBuilder collaborator."""
         return self.context_builder._compact_search_results(
@@ -702,9 +526,9 @@ class SearchAgent:
         results: list,
         search_query: str,
         *,
-        session_max_results: int = 8,
-        context_max_results: int = 6,
-        max_snippet_chars: int = 220,
+        session_max_results: int = DEFAULT_SESSION_MAX_RESULTS,
+        context_max_results: int = DEFAULT_CONTEXT_MAX_RESULTS,
+        max_snippet_chars: int = DEFAULT_MAX_SNIPPET_CHARS,
         label: str = "search",
     ) -> list:
         """Compact *results*, remember them in the session, return the context slice.
@@ -733,34 +557,22 @@ class SearchAgent:
         """Delegate page-content preparation to the ContextBuilder collaborator."""
         return self.context_builder._prepare_page_content_for_analysis(content, max_tokens=max_tokens)
 
-    def clear_session(self) -> dict[str, int]:
+    def clear_session(self, *, clear_memory: bool = False) -> dict[str, int]:
         """
         Clear all session data (conversation history, search results, cache).
 
         Returns:
             Dictionary with cleared counts
         """
+        # If deletion fails, leave the conversation and cache intact.
+        auto_clear = self.config.get("memory", {}).get("auto_clear_on_clear", False)
+        deleted = self.clear_memory() if clear_memory or auto_clear else 0
         stats = self.session.clear_state()
-        stats.update({
-            "cache_files": 0,
-            "memory_entries": 0
-        })
+        stats.update(cache_files=0, memory_entries=deleted)
 
         # An API session must not clear other principals' cached responses.
         if self.cache and self.session.cache_namespace is None:
             stats["cache_files"] = self.cache.clear()
-
-        # Clear memory store if auto_clear_on_clear is enabled
-        memory_config = self.config.get("memory", {})
-        if memory_config.get("auto_clear_on_clear", False):
-            memory = get_memory_store()
-
-            # Get count before clearing
-            total_entries = memory.get_summary()['total_entries']
-            stats["memory_entries"] = total_entries
-
-            memory.clear_all()
-            logger.info(f"Memory store cleared: {total_entries} entries deleted")
 
         logger.info(f"Session cleared: {stats}")
 
@@ -787,7 +599,8 @@ class SearchAgent:
             logger.info("Memory store is already empty")
             return 0
 
-        memory.clear_all()
+        if not memory.clear_all():
+            raise OSError("Memory deletion could not be saved")
         logger.info(f"Memory store cleared: {total_entries} entries deleted (via clear_memory command)")
 
         return total_entries

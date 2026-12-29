@@ -10,7 +10,6 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 from cli.providers import (
-    DEFAULT_OLLAMA_MODEL,
     DEFAULT_PROVIDER,
     PROVIDER_NAMES,
     PROVIDERS,
@@ -19,19 +18,33 @@ from cli.providers import (
     print_provider_overview,
 )
 from cli.ui import confirm, console
+from tools.rag_search import DEFAULT_TOP_K, MAX_TOP_K
 
-_URL_PATTERN = re.compile(
-    r'^https?://'  # http:// or https://
-    r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'  # domain...
-    r'localhost|'  # localhost...
-    r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'  # ...or ip
-    r'(?::\d+)?'  # optional port
-    r'(?:/?|[/?]\S+)$', re.IGNORECASE)
 # Alphanumeric, dots, colons, hyphens, underscores
 _MODEL_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9._:-]+$')
 _MIN_MODEL_NAME_LENGTH = 2
 
 _UNSET = "N/A"
+
+# Section defaults: written to config.json when the section is missing and
+# used as the per-key fallback of the prompts below.
+_RAG_DEFAULTS = {"enabled": True, "embedding_model": "nomic-embed-text", "top_k": DEFAULT_TOP_K}
+_OSINT_DEFAULTS = {
+    "max_results": 20,
+    "email_search_limit": 50,
+    "phone_search_limit": 50,
+    "general_osint_limit": 100,
+}
+_MEMORY_DEFAULTS = {
+    "enabled": True,
+    "auto_clear_on_clear": False,
+    "max_entries": 1000,
+    "max_file_size_mb": 10,
+    "file_path": "data/memory.json",
+}
+_UI_DEFAULTS = {"show_adaptive_report": True}
+_SEARCH_REGIONS = ["de-de", "us-en", "wt-wt", "gb-en", "fr-fr"]
+_SAFESEARCH_MODES = ["off", "moderate", "strict"]
 
 # Settings overview: (category label, config section, [(row label, config key), ...])
 _SETTINGS_OVERVIEW = (
@@ -114,11 +127,6 @@ class InputValidator:
     def validate_int(value: str, min_val: int | None = None, max_val: int | None = None) -> int | None:
         """Validate and convert string to int within bounds."""
         return InputValidator._validate_number(value, int, min_val, max_val)
-
-    @staticmethod
-    def validate_url(value: str) -> bool:
-        """Validate URL format."""
-        return bool(_URL_PATTERN.match(value))
 
     @staticmethod
     def validate_model_name(value: str) -> bool:
@@ -209,13 +217,18 @@ def _ask_choice_flag(section: dict, key: str, prompt_label: str, default: bool) 
     section[key] = (answer == "true")
 
 
-def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: float) -> None:
-    """Prompt for a float; keep the existing value if user provides invalid input."""
+def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: float,
+                       low: float | None = None, high: float | None = None) -> None:
+    """Prompt for a float; keep the existing value on invalid or out-of-range input."""
     raw = Prompt.ask(f"[cyan]{prompt_label}[/cyan]", default=str(current))
     try:
-        section[key] = float(raw)
+        value = float(raw)
     except ValueError:
-        pass  # Keep existing value if user provides invalid input
+        return  # Keep existing value if user provides invalid input
+    if value != value or (low is not None and value < low) or (high is not None and value > high):
+        console.print(f"[yellow]Value out of range ({low}-{high}), keeping {current}.[/yellow]")
+        return
+    section[key] = value
 
 
 def _edit_llm_provider(config: dict) -> None:
@@ -252,8 +265,8 @@ def _print_settings_model_suggestions(provider: str, config: dict) -> None:
 
 def _edit_llm_model(config: dict) -> None:
     """Prompt for the LLM model (with provider-specific suggestions)."""
-    current_model = config.get("llm", {}).get("model", DEFAULT_OLLAMA_MODEL)
     provider = configured_provider(config)
+    current_model = config.get("llm", {}).get("model") or PROVIDERS[provider.lower()].default_model
     _print_settings_model_suggestions(provider, config)
 
     new_model = Prompt.ask("[cyan]LLM Model[/cyan]", default=current_model)
@@ -297,6 +310,28 @@ def _prompt_number(
     return True
 
 
+def _prompt_choice(
+    config: dict,
+    section: str,
+    key: str,
+    default: str,
+    prompt: str,
+    label: str,
+    choices: list[str],
+) -> bool:
+    """Prompt for one of *choices* and store it in ``config[section][key]``.
+
+    Returns True if the value was changed.
+    """
+    current = config.get(section, {}).get(key, default)
+    value = Prompt.ask(f"[cyan]{prompt}[/cyan]", choices=choices, default=current)
+    if not value or value == current:
+        return False
+    config[section][key] = value
+    console.print(f"[green][OK] {label} changed: {value}[/green]")
+    return True
+
+
 def _edit_llm_temperature(config: dict) -> None:
     """Prompt for the LLM temperature."""
     _prompt_number(
@@ -332,32 +367,15 @@ def _edit_search_settings(config: dict) -> None:
         InputValidator.validate_int, 1, 100,
     )
 
-    # Region
-    current_region = config.get("search", {}).get("region", "de-de")
-    new_region = Prompt.ask(
-        "[cyan]Search Region[/cyan]",
-        choices=["de-de", "us-en", "wt-wt", "gb-en", "fr-fr"],
-        default=current_region
-    )
-    if new_region and new_region != current_region:
-        config["search"]["region"] = new_region
-        console.print(f"[green][OK] Region changed: {new_region}[/green]")
+    _prompt_choice(config, "search", "region", "de-de", "Search Region", "Region", _SEARCH_REGIONS)
 
 
 def _edit_rag_settings(config: dict) -> None:
     """Edit RAG settings interactively."""
     console.print("\n[bold cyan]=== RAG Settings ===[/bold cyan]")
 
-    # Ensure rag config exists
-    if "rag" not in config:
-        config["rag"] = {
-            "enabled": True,
-            "embedding_model": "nomic-embed-text",
-            "top_k": 5
-        }
-
-    # RAG Enabled
-    _ask_toggle(config["rag"], "enabled", "Enable RAG? (y/n)", "RAG")
+    rag = config.setdefault("rag", dict(_RAG_DEFAULTS))
+    _ask_toggle(rag, "enabled", "Enable RAG? (y/n)", "RAG")
 
     # rag.embedding_model is not used: tools/rag.py relies on ChromaDB's
     # built-in embedding model, so asking for it would only mislead.
@@ -366,8 +384,8 @@ def _edit_rag_settings(config: dict) -> None:
     )
 
     _prompt_number(
-        config, "rag", "top_k", 5, "Top K (Number of RAG documents, 1-20)", "Top K",
-        InputValidator.validate_int, 1, 20,
+        config, "rag", "top_k", _RAG_DEFAULTS["top_k"], f"Top K (Number of RAG documents, 1-{MAX_TOP_K})", "Top K",
+        InputValidator.validate_int, 1, MAX_TOP_K,
     )
 
 
@@ -386,71 +404,52 @@ def _edit_osint_settings(config: dict) -> None:
     """Edit OSINT settings interactively."""
     console.print("\n[bold cyan]=== OSINT Settings ===[/bold cyan]")
 
-    # Ensure osint config exists
-    if "osint" not in config:
-        config["osint"] = {
-            "max_results": 20,
-            "email_search_limit": 50,
-            "phone_search_limit": 50,
-            "general_osint_limit": 100
-        }
-    osint = config["osint"]
+    osint = config.setdefault("osint", dict(_OSINT_DEFAULTS))
+
+    def current(key: str) -> int:
+        return osint.get(key, _OSINT_DEFAULTS[key])
 
     _ask_int_setting(osint, "max_results", "OSINT Max Results (1-50)",
-                     osint.get("max_results", 20), "OSINT Max Results",
+                     current("max_results"), "OSINT Max Results",
                      min_val=1, max_val=50)
     _ask_int_setting(osint, "email_search_limit", "Email Search Limit per hour",
-                     osint.get("email_search_limit", 50), "Email Search Limit")
+                     current("email_search_limit"), "Email Search Limit")
     _ask_int_setting(osint, "phone_search_limit", "Phone Search Limit per hour",
-                     osint.get("phone_search_limit", 50), "Phone Search Limit")
+                     current("phone_search_limit"), "Phone Search Limit")
     _ask_int_setting(osint, "general_osint_limit", "General OSINT Limit per hour",
-                     osint.get("general_osint_limit", 100), "General OSINT Limit")
+                     current("general_osint_limit"), "General OSINT Limit")
 
-    # Safesearch Mode
-    current_safesearch = osint.get("safesearch", "strict")
     console.print("\n[dim]Safesearch improves search result quality for OSINT investigations[/dim]")
     console.print("[dim]  • off: No filtering[/dim]")
     console.print("[dim]  • moderate: Moderate filtering (default DuckDuckGo)[/dim]")
     console.print("[dim]  • strict: Strict filtering (recommended for best quality)[/dim]")
-    new_safesearch = Prompt.ask(
-        "[cyan]Safesearch Mode[/cyan]",
-        choices=["off", "moderate", "strict"],
-        default=current_safesearch
-    )
-    if new_safesearch and new_safesearch != current_safesearch:
-        osint["safesearch"] = new_safesearch
-        console.print(f"[green][OK] Safesearch Mode changed: {new_safesearch}[/green]")
+    _prompt_choice(config, "osint", "safesearch", "strict", "Safesearch Mode", "Safesearch Mode",
+                   _SAFESEARCH_MODES)
 
 
 def _edit_memory_settings(config: dict) -> None:
     """Edit memory store settings interactively."""
     console.print("\n[bold cyan]=== Memory Store Settings ===[/bold cyan]")
 
-    # Ensure memory config exists
-    if "memory" not in config:
-        config["memory"] = {
-            "enabled": True,
-            "auto_clear_on_clear": False,
-            "max_entries": 1000,
-            "max_file_size_mb": 10,
-            "file_path": "data/memory.json"
-        }
-    memory = config["memory"]
+    memory = config.setdefault("memory", dict(_MEMORY_DEFAULTS))
+
+    def current(key: str):
+        return memory.get(key, _MEMORY_DEFAULTS[key])
 
     _ask_bool_setting(memory, "enabled", "Memory Store Enabled (true/false)",
-                      memory.get("enabled", True), "Memory Store Enabled")
+                      current("enabled"), "Memory Store Enabled")
 
     console.print("\n[dim]Auto Clear on Clear: Clears Memory Store on 'clear' command[/dim]")
     console.print("[dim]  • false: Memory persists (recommended for persistent data)[/dim]")
     console.print("[dim]  • true: Memory is cleared[/dim]")
     _ask_bool_setting(memory, "auto_clear_on_clear", "Auto Clear on Clear (true/false)",
-                      memory.get("auto_clear_on_clear", False), "Auto Clear on Clear")
+                      current("auto_clear_on_clear"), "Auto Clear on Clear")
 
     _ask_int_setting(memory, "max_entries", "Max Entries (100-10000)",
-                     memory.get("max_entries", 1000), "Max Entries",
+                     current("max_entries"), "Max Entries",
                      min_val=100, max_val=10000)
     _ask_int_setting(memory, "max_file_size_mb", "Max File Size in MB (1-100)",
-                     memory.get("max_file_size_mb", 10), "Max File Size",
+                     current("max_file_size_mb"), "Max File Size",
                      min_val=1, max_val=100, unit=" MB")
 
 
@@ -479,10 +478,10 @@ def _edit_hallucination_settings(config: dict) -> None:
     # Thresholds
     _ask_float_or_keep(hallu_config, "hallucination_threshold",
                        "Hallucination Threshold (0.0-1.0)",
-                       hallu_config.get("hallucination_threshold", 0.7))
+                       hallu_config.get("hallucination_threshold", 0.7), 0.0, 1.0)
     _ask_float_or_keep(hallu_config, "context_alignment_threshold",
                        "Context Alignment Threshold (0.0-1.0)",
-                       hallu_config.get("context_alignment_threshold", 0.4))
+                       hallu_config.get("context_alignment_threshold", 0.4), 0.0, 1.0)
 
     # Fact Checking
     _ask_choice_flag(hallu_config, "fact_checking_enabled",
@@ -500,11 +499,7 @@ def _edit_ui_settings(config: dict) -> None:
     """Edit UI display settings interactively."""
     console.print("\n[bold cyan]=== UI Display Settings ===[/bold cyan]")
 
-    # Ensure UI config exists
-    if "ui" not in config:
-        config["ui"] = {
-            "show_adaptive_report": True
-        }
+    ui = config.setdefault("ui", dict(_UI_DEFAULTS))
 
     # Show Adaptive Report
     console.print("\n[dim]Adaptive Intelligence Report: Shows details after each query[/dim]")
@@ -513,7 +508,7 @@ def _edit_ui_settings(config: dict) -> None:
     console.print("[dim]  • Reasoning for agent selection[/dim]")
     console.print("[dim]  • Confidence score[/dim]")
     console.print("[dim]  • Processing time and attempts[/dim]")
-    _ask_toggle(config["ui"], "show_adaptive_report",
+    _ask_toggle(ui, "show_adaptive_report",
                 "Show Adaptive Intelligence Report (y/n)", "Adaptive Report")
 
 

@@ -23,13 +23,19 @@ MAX_STDOUT_CHARS = 5000
 MAX_STDERR_LINES = 15
 MAX_ERROR_LINES = 30
 
-_SUMMARY_LINE = re.compile(r'^=+ (.*\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?).*) in [\d.]+s', re.MULTILINE)
+_SUMMARY_ITEM = r'\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed|warnings?|reruns?)'
+# Quiet mode omits the surrounding equals signs. Long runs add a clock duration.
+_SUMMARY_LINE = re.compile(
+    rf'^(?:=+ )?({_SUMMARY_ITEM}(?:, {_SUMMARY_ITEM})*) in \d+(?:\.\d+)?s'
+    r'(?: \([\d:]+\))?(?: =+)?\r?$',
+    re.MULTILINE,
+)
 _SUMMARY_PART = re.compile(r'(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)\b')
 
 
 def _summary_counts(stdout: str) -> dict[str, int] | None:
     """Outcome counts from pytest's final summary line, or None if absent."""
-    lines = _SUMMARY_LINE.findall(stdout)
+    lines = _SUMMARY_LINE.findall(re.sub(r'\x1b\[[\d;]*m', '', stdout))
     if not lines:
         return None
     counts: dict[str, int] = {}
@@ -41,6 +47,8 @@ def _summary_counts(stdout: str) -> dict[str, int] | None:
 
 class TestRunner:
     """Executes tests using pytest and provides real-time results."""
+
+    __test__ = False  # Also imported into pytest modules under its original name.
 
     # Per-file execution timeout. Network-dependent OSINT integration tests
     # (DNS/MX/geolocation/SSL lookups) routinely need 40s+, so the cap has to
@@ -128,6 +136,11 @@ class TestRunner:
         self.stop_requested = False
         results = []
 
+        def deliver(result: dict[str, Any]) -> None:
+            results.append(result)
+            if callback:
+                callback(result)
+
         if parallel:
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
                 future_to_test = {
@@ -137,31 +150,22 @@ class TestRunner:
 
                 for future in as_completed(future_to_test):
                     if self.stop_requested:
+                        # drop the queued files: leaving the "with" block would
+                        # otherwise still run every one of them
+                        executor.shutdown(wait=False, cancel_futures=True)
                         break
 
                     test = future_to_test[future]
                     try:
-                        result = future.result()
-                        results.append(result)
-
-                        if callback:
-                            callback(result)
+                        deliver(future.result())
                     except Exception as e:
-                        error_result = self._create_error_result(test, str(e))
-                        results.append(error_result)
-
-                        if callback:
-                            callback(error_result)
+                        deliver(self._create_error_result(test, str(e)))
         else:
             for test in test_files:
                 if self.stop_requested:
                     break
 
-                result = self._run_test_file(test)
-                results.append(result)
-
-                if callback:
-                    callback(result)
+                deliver(self._run_test_file(test))
 
         return results
 
@@ -209,6 +213,12 @@ class TestRunner:
                                         delete=False) as tmp:
             json_file = tmp.name
 
+        if test_function and '::' not in test_function:
+            # a method of a test class is only runnable as "Class::test"
+            for func in test_file.get('functions', []):
+                if func.get('name') == test_function and func.get('node_id'):
+                    test_function = func['node_id']
+                    break
         cmd = self._build_pytest_command(filepath, json_file, test_function)
         print(f"[TestRunner] Running command: {' '.join(cmd)}")
 
@@ -337,15 +347,23 @@ class TestRunner:
     def _create_timeout_result(test_file: dict[str, Any],
                                duration: float) -> dict[str, Any]:
         """Create a result dictionary for a timed-out test file."""
+        return TestRunner._crash_result(
+            test_file, 'timeout', duration, 0, f'Test execution timeout (>{duration:.1f}s)'
+        )
+
+    @staticmethod
+    def _crash_result(test_file: dict[str, Any], status: str, duration: float,
+                      failed: int, error: str) -> dict[str, Any]:
+        """Result of a file whose run broke (no per-test verdicts)."""
         return {
             'test_file': test_file,
-            'status': 'timeout',
+            'status': status,
             'duration': duration,
             'passed': 0,
-            'failed': 0,
+            'failed': failed,
             'skipped': 0,
             'total': test_file['function_count'],
-            'error': f'Test execution timeout (>{duration:.1f}s)',
+            'error': error,
             'details': []
         }
 
@@ -528,31 +546,11 @@ class TestRunner:
     def _create_error_result(self, test_file: dict[str, Any],
                             error: str, duration: float = 0) -> dict[str, Any]:
         """Create an error result."""
-        return {
-            'test_file': test_file,
-            'status': 'error',
-            'duration': duration,
-            'passed': 0,
-            'failed': test_file['function_count'],
-            'skipped': 0,
-            'total': test_file['function_count'],
-            'error': error,
-            'details': []
-        }
+        return self._crash_result(test_file, 'error', duration, test_file['function_count'], error)
 
     def stop(self):
         """Request to stop running tests."""
         self.stop_requested = True
-
-    def is_running(self, filepath: str) -> bool:
-        """Check if a test is currently running."""
-        with self.lock:
-            return filepath in self.running_tests
-
-    def get_running_tests(self) -> list[str]:
-        """Get list of currently running test files."""
-        with self.lock:
-            return list(self.running_tests.keys())
 
 
 if __name__ == "__main__":

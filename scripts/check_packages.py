@@ -1,76 +1,86 @@
 #!/usr/bin/env python3
-"""
-Extract all declared packages from pyproject.toml (core dependencies, every
-optional-dependency extra, and the uv security override pins) and write them to
-packages_to_check.txt for easy update review.
+"""Write or verify the dependency review list from this checkout's pyproject.toml."""
 
-This replaced the old requirements.txt-based extractor when the project moved to
-uv: pyproject.toml + uv.lock are now the single source of truth.
-"""
-
+import argparse
 import re
+import sys
 import tomllib
 from pathlib import Path
 
-PYPROJECT_FILE = Path("pyproject.toml")
+PYPROJECT_FILE = Path(__file__).resolve().parents[1] / "pyproject.toml"
 OUTPUT_FILE = Path("packages_to_check.txt")
-
-# PEP 508 requirement: name followed by optional extras/version specifier.
-RE_REQUIREMENT = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.\-]*)\s*(\[[^\]]*\])?\s*(.*)$")
-
-# Self-referential extras such as "crawllama[api,osint,...]" are aggregates, not
-# real packages — skip them.
 PROJECT_NAME = "crawllama"
+RE_REQUIREMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
-def normalize(req: str) -> str | None:
-    """Return the requirement string without its inline marker/comment, or None."""
-    req = req.split(";", 1)[0].strip()  # drop environment markers
-    if not req:
-        return None
-    m = RE_REQUIREMENT.match(req)
-    if not m:
-        return None
-    name = m.group(1)
-    if name.lower() == PROJECT_NAME:
+def _canonical_name(name: str) -> str:
+    """Compare distribution names using Python package name normalization."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def normalize(req: str, project_name: str = PROJECT_NAME) -> str | None:
+    """Strip environment markers and skip self-referential aggregate extras."""
+    req = req.partition(";")[0].strip()
+    match = RE_REQUIREMENT.match(req)
+    if not match or _canonical_name(match.group()) == _canonical_name(project_name):
         return None
     return req
 
 
 def extract_packages(pyproject: Path) -> tuple[list[str], list[str]]:
-    """Return (core, optional) requirement lists parsed from pyproject.toml."""
-    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    """Collect core, then extras and uv pins, keeping the first spelling of each requirement."""
+    with pyproject.open("rb") as source:
+        data = tomllib.load(source)
     project = data.get("project", {})
-
-    core = [entry for dep in project.get("dependencies", []) if (entry := normalize(dep))]
-
-    # Every extra, then the uv security override pins (transitive packages
-    # force-pinned for CVE fixes).
-    extra_deps = [dep for deps in project.get("optional-dependencies", {}).values() for dep in deps]
-    extra_deps += data.get("tool", {}).get("uv", {}).get("override-dependencies", [])
-
+    name = project.get("name", PROJECT_NAME)
+    uv = data.get("tool", {}).get("uv", {})
+    core: list[str] = []
     optional: list[str] = []
-    seen = set(core)
-    for dep in extra_deps:
-        entry = normalize(dep)
-        if entry and entry not in seen:
-            seen.add(entry)
-            optional.append(entry)
+    seen: set[str] = set()
 
+    groups = [
+        project.get("dependencies", []),
+        *project.get("optional-dependencies", {}).values(),
+        uv.get("override-dependencies", []),
+        uv.get("constraint-dependencies", []),
+    ]
+    for index, group in enumerate(groups):
+        target = core if index == 0 else optional
+        for req in group:
+            entry = normalize(req, name)
+            if entry is None:
+                continue
+            # Keep different extras, bounds and direct references for the same package.
+            key = RE_REQUIREMENT.sub(lambda match: _canonical_name(match.group()), entry)
+            if key not in seen:
+                seen.add(key)
+                target.append(entry)
     return core, optional
 
 
-def main():
-    if not PYPROJECT_FILE.exists():
-        print(f"Error: {PYPROJECT_FILE} not found.")
-        return
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=OUTPUT_FILE, help="List path (default: %(default)s)")
+    parser.add_argument("--check", action="store_true", help="Fail if the list is missing or stale, without writing")
+    args = parser.parse_args(argv)
 
-    core, optional = extract_packages(PYPROJECT_FILE)
-
-    all_packages = core + optional
-    OUTPUT_FILE.write_text("\n".join(all_packages) + "\n")
-    print(f"Written {len(all_packages)} packages to: {OUTPUT_FILE}")
+    try:
+        core, optional = extract_packages(PYPROJECT_FILE)
+        packages = core + optional
+        expected = "".join(f"{entry}\n" for entry in packages)
+        if args.check:
+            if args.output.read_text(encoding="utf-8") != expected:
+                print(f"Package list out of date: {args.output}", file=sys.stderr)
+                return 1
+            print(f"Verified {len(packages)} packages in: {args.output}")
+        else:
+            args.output.write_text(expected, encoding="utf-8")
+            print(f"Written {len(packages)} packages to: {args.output}")
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

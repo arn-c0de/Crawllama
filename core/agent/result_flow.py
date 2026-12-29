@@ -8,13 +8,17 @@ Extracted from ``agent.py`` as a delegation collaborator (same pattern as
 through ``self.agent``.
 """
 import logging
-from datetime import UTC, datetime
 from typing import Any
 
 from core.agent.constants import (
     URL_PATTERN,
     extract_result_numbers,
 )
+from core.agent.result_selection import comparison_targets, get_result, result_url, validate_result_numbers
+from core.agent.session_restore import REDACTED_URL as _REDACTED_URL
+from core.agent.session_restore import trim_page_cache
+from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_START
+from utils.datetime_utils import utcnow
 from utils.validators import sanitize_exception_message, sanitize_url_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -32,8 +36,6 @@ _SINGLE_PAGE_MAX_TOKENS = 700
 _MULTI_PAGE_MAX_TOKENS = 650
 _MULTI_PAGE_EXCERPT_TOKENS = 550
 _SEARCH_TERM_MAX_TOKENS = 48
-# URL placeholder where the real address must not be stored or shown
-_REDACTED_URL = "REDACTED"
 _PAGE_LOAD_FAILURE_REASONS = "blocked by robots.txt, URL on blacklist, or network error."
 
 # Connection analysis keywords; either kind only triggers when at least two
@@ -92,6 +94,21 @@ MULTI_PAGE_TERM_EXAMPLES = (
 )
 
 
+def _cache_excerpt(content: str, limit: int) -> str:
+    """Keep both external-content markers when shortening a page for storage."""
+    if limit <= 0:
+        return ""
+    if not content.startswith(EXTERNAL_CONTENT_START):
+        return content[:limit]
+    if not content.endswith(EXTERNAL_CONTENT_END):
+        return ""
+    body_limit = limit - len(EXTERNAL_CONTENT_START) - len(EXTERNAL_CONTENT_END) - 2
+    if body_limit <= 0:
+        return ""
+    body = content[len(EXTERNAL_CONTENT_START):-len(EXTERNAL_CONTENT_END)].strip()[:body_limit]
+    return f"{EXTERNAL_CONTENT_START}\n{body}\n{EXTERNAL_CONTENT_END}" if body else ""
+
+
 class ResultFlow:
     """Handle 'result N' references, multi-result and connection-analysis queries."""
 
@@ -112,9 +129,6 @@ class ResultFlow:
         if not result_nums:
             return "Could not find result number."
 
-        if not self.agent.session.last_search_results:
-            return "No previous search results available. Please perform a search first."
-
         result_nums, error = self._validate_result_numbers(result_nums)
         if error:
             return error
@@ -131,48 +145,19 @@ class ResultFlow:
         return extract_result_numbers(query)
 
     def _validate_result_numbers(self, result_nums: list[int]) -> tuple[list[int], str | None]:
-        """
-        Validate result numbers against the stored search results.
-
-        Returns:
-            (valid_numbers, error_message) - error_message is None on success.
-        """
-        max_results = len(self.agent.session.last_search_results)
-        invalid_nums = []
-        valid_nums = []
-
-        for num in result_nums:
-            if not isinstance(num, int):
-                invalid_nums.append(f"{num} (not integer)")
-            elif num < 1:
-                invalid_nums.append(f"{num} (< 1)")
-            elif num > max_results:
-                invalid_nums.append(f"{num} (> {max_results})")
-            else:
-                valid_nums.append(num)
-
-        if invalid_nums:
-            return [], f"Invalid results: {invalid_nums}. Available results: 1-{max_results}."
-
-        if not valid_nums:
-            return [], f"No valid results found. Available results: 1-{max_results}."
-
-        return valid_nums, None
+        return validate_result_numbers(result_nums, len(self.agent.session.last_search_results))
 
     def _get_result(self, num: int) -> dict[str, Any] | None:
-        """Return search result ``num`` (1-based) or None if it doesn't exist."""
-        results = self.agent.session.last_search_results
-        if not isinstance(num, int) or not 1 <= num <= len(results):
-            return None
-        result = results[num - 1]
-        return result if isinstance(result, dict) else None
+        return get_result(self.agent.session.last_search_results, num)
 
     def _handle_single_result(self, query: str, result_num: int) -> str:
         """Load a single referenced result page and summarize or search it."""
         result = self._get_result(result_num)
         if result is None:
             return f"Result #{result_num} outside valid range (1-{len(self.agent.session.last_search_results)})."
-        url = result.get("url", "")
+        url = result_url(result)
+        if url is None:
+            return f"Error accessing result #{result_num}."
         title = result.get("title", "")
 
         logger.info(f"Processing result #{result_num}")  # lgtm[py/clear-text-logging-sensitive-data] - Result details omitted to avoid leaking data
@@ -210,7 +195,7 @@ class ResultFlow:
             if page_content is None:
                 logger.error("Failed to read page: returned None (robots.txt, blacklist, or network error)")
                 return None, f"Error: Page could not be loaded. Possible reasons: {_PAGE_LOAD_FAILURE_REASONS}"
-            logger.info(f"Cached page #{result_num} content ({len(page_content)} chars)")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted from cache to avoid storing sensitive data
+            logger.info("Loaded page #%s (%s chars)", result_num, len(page_content))
             return page_content, None
 
         except Exception as e:
@@ -235,6 +220,8 @@ class ResultFlow:
         """
         from tools.page_reader import read_page
 
+        session = self.agent.session
+        pages = session.loaded_pages_cache
         content = read_page(
             url,
             max_length=_PAGE_READ_MAX_CHARS,
@@ -242,15 +229,34 @@ class ResultFlow:
             smart_contact_search=False,
             include_contact_info=False,
         )
-        if content is None:
+        if not isinstance(content, str) or not content.strip():
             return None
         content = self.agent._prepare_page_content_for_analysis(content, max_tokens=max_tokens)
-        self.agent.session.loaded_pages_cache[num] = {
-            "url": cached_url,
-            "title": title,
-            "content": content[:self.agent.max_storage_chars],
-            "cached_at": datetime.now(UTC).isoformat()
-        }
+        if not isinstance(content, str) or not content.strip():
+            return None
+
+        # A new search can replace the numbered results during the network read.
+        # Compare the original URL, never the redacted version kept in the cache.
+        current = get_result(session.last_search_results, num)
+        if (
+            session is not self.agent.session
+            or pages is not session.loaded_pages_cache
+            or current is None
+            or result_url(current) != url
+        ):
+            return None
+
+        excerpt = _cache_excerpt(content, self.agent.max_storage_chars)
+        if excerpt:
+            pages[num] = {
+                "url": cached_url,
+                "title": title if isinstance(title, str) else "",
+                "content": excerpt,
+                "cached_at": utcnow().isoformat(),
+            }
+        else:
+            pages.pop(num, None)
+        trim_page_cache(pages, session.MAX_CACHED_PAGES)
         return content
 
     def _build_single_result_prompt(self, query: str, title: str, url: str, page_content: str) -> str:
@@ -260,7 +266,7 @@ class ResultFlow:
 
         if wants_search:
             search_for = self._extract_single_page_search_term(query)
-            logger.info(f"Searching for '{search_for}' in page content")
+            logger.info("Searching for the requested term in page content")
 
             system_prompt = f"""You are a helpful assistant.
 The user wants to find specific information on a website: {search_for}
@@ -339,11 +345,14 @@ Analyze the page content and extract the relevant information."""
         if result is None:
             logger.warning(f"Skipping invalid result number: {num} (range: 1-{len(self.agent.session.last_search_results)})")
             return None
-        url = result.get("url", "")
+        url = result_url(result)
         title = result.get("title", "")
 
         def page(shown_url: str, content: str, ok: bool) -> dict[str, Any]:
             return {"num": num, "url": shown_url, "title": title, "content": content, "ok": ok}
+
+        if url is None:
+            return page(_REDACTED_URL, "[Error loading page]", ok=False)
 
         try:
             logger.info(f"[{num}] Loading")  # lgtm[py/clear-text-logging-sensitive-data] - Title omitted to avoid logging content
@@ -379,7 +388,7 @@ Analyze the page content and extract the relevant information."""
             )
 
         search_for = self._extract_multi_page_search_term(query)
-        logger.info(f"Searching for '{search_for}' across {page_count} pages")
+        logger.info(f"Searching for the requested term across {page_count} pages")
 
         system_prompt = f"""You are a helpful assistant.
 The user wants to extract specific information from multiple websites: {search_for}
@@ -515,27 +524,10 @@ Return ONLY the search term."""
 
     def _resolve_targets_from_results(self, result_nums: list[int]) -> tuple[list[dict[str, Any]], str | None]:
         """Resolve connection targets from previously stored search results."""
-        if len(result_nums) < 2:
-            return [], (
-                "Please provide at least two result numbers "
-                "(e.g. 'Connection between result 1 and result 2')."
-            )
-
-        targets = []
-        for num in result_nums[:2]:  # Take first two
-            result = self._get_result(num)
-            if result is None:
-                return [], f"Result {num} does not exist (available: 1-{len(self.agent.session.last_search_results)})."
-            if not result.get("url"):
-                return [], f"Error accessing result #{num}."
-            targets.append({
-                "url": result["url"],
-                "title": result.get("title", ""),
-                "number": num
-            })
-
-        logger.info(f"Analyzing connection between result #{result_nums[0]} and #{result_nums[1]}")
-        return targets, None
+        targets, error = comparison_targets(self.agent.session.last_search_results, result_nums)
+        if not error:
+            logger.info(f"Analyzing connection between result #{result_nums[0]} and #{result_nums[1]}")
+        return targets, error
 
     @staticmethod
     def _load_connection_pages(targets: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:

@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from core.agent.constants import LOCAL_DOCUMENT_KEYWORDS
+from core.agent.constants import mentions_local_documents
+from utils.patterns import contains_any_word as _contains_any_word
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +30,6 @@ _SHORT_QUERY_CHARS = 50
 _LONG_QUERY_CHARS = 150
 # should_escalate() refuses once this many attempts were made
 _MAX_ESCALATION_ATTEMPTS = 2
-
-
-def _contains_any_word(text: str, phrases: list[str]) -> bool:
-    """True if any phrase occurs as whole word(s): "and" must not match "Finland"."""
-    lowered = text.lower()
-    return any(re.search(rf"\b{re.escape(phrase)}\b", lowered) for phrase in phrases)
 
 
 class ComplexityLevel(Enum):
@@ -198,7 +193,7 @@ class AdaptiveHopManager:
         # Questions about the user's own documents are answered by rag_search in
         # the SearchAgent; the multi-hop agent would search the web instead
         # (also never escalated to it, see should_escalate).
-        if any(k in query.lower() for k in LOCAL_DOCUMENT_KEYWORDS):
+        if mentions_local_documents(query.lower()):
             metadata["local_documents"] = True
             if complexity == ComplexityLevel.HIGH:
                 complexity = ComplexityLevel.MID
@@ -335,6 +330,16 @@ class AdaptiveHopManager:
             strategy.update(agent_type=MULTIHOP_AGENT, use_multihop=True, use_tools=True,
                             max_hops=self.config.max_hops_high)
             strategy["reasoning"].append(f"High complexity: MultiHop with {strategy['max_hops']} hops")
+
+    def search_fallback_strategy(self, strategy: dict[str, Any]) -> dict[str, Any]:
+        """Describe the actual fallback without rerunning classification or resource checks."""
+        fallback = {
+            **strategy,
+            "complexity": ComplexityLevel.MID.value,
+            "reasoning": [*strategy["reasoning"], "MultiHop could not provide an answer"],
+        }
+        self._select_agent(fallback, ComplexityLevel.MID, resource_constrained=False)
+        return fallback
 
     def should_escalate(
         self,

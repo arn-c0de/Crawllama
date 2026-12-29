@@ -5,6 +5,12 @@ import re
 
 from utils.validators import host_matches_domain, url_host
 
+NO_SEARCH_RESULTS = "No search results found."
+
+# Defaults used when neither the config nor the query names a region/profile
+DEFAULT_REGION = "de-de"
+DEFAULT_RANKING_PROFILE = "balanced"
+
 
 def _extract_inline_operator(query: str, operator: str) -> tuple[str | None, str]:
     """Extract operator value from query and return cleaned query."""
@@ -164,13 +170,13 @@ _GAMBLING_HOST = re.compile(r"(?:^|[.-])(?:sportwetten|wetten|bet|betting|casino
 def rerank_results(
     query: str,
     results: list[dict[str, str]],
-    ranking_profile: str = "balanced",
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
 ) -> list[dict[str, str]]:
     """Re-rank search results by lexical relevance and lightweight domain trust."""
     if not results:
         return results
 
-    profile = RANKING_PROFILES.get((ranking_profile or "balanced").lower(), RANKING_PROFILES["balanced"])
+    profile = RANKING_PROFILES.get((ranking_profile or DEFAULT_RANKING_PROFILE).lower(), RANKING_PROFILES[DEFAULT_RANKING_PROFILE])
     normalized_query = (query or "").strip().lower()
     query_tokens = _tokenize_query_text(normalized_query)
     query_token_set = set(query_tokens)
@@ -214,7 +220,7 @@ def rerank_results(
 
 
 def resolve_region_from_preferences(
-    default_region: str = "de-de",
+    default_region: str = DEFAULT_REGION,
     region: str | None = None,
     country: str | None = None,
     lang: str | None = None,
@@ -243,7 +249,7 @@ def resolve_region_from_preferences(
     return default_region
 
 
-def resolve_search_preferences(query: str, default_region: str = "de-de") -> tuple[str, str]:
+def resolve_search_preferences(query: str, default_region: str = DEFAULT_REGION) -> tuple[str, str]:
     """
     Resolve query-level search preferences.
 
@@ -283,7 +289,7 @@ def strip_ranking_operators(query: str) -> str:
 
 
 def resolve_query_settings(
-    query: str, ranking_profile: str = "balanced", default_region: str = "de-de"
+    query: str, ranking_profile: str = DEFAULT_RANKING_PROFILE, default_region: str = DEFAULT_REGION
 ) -> tuple[str, str, str]:
     """Resolve ``(cleaned_query, region, ranking_profile)`` for a raw query.
 
@@ -295,7 +301,7 @@ def resolve_query_settings(
     return cleaned_query, effective_region, effective_profile
 
 
-def resolve_ranking_profile(query: str, requested_profile: str = "balanced") -> str:
+def resolve_ranking_profile(query: str, requested_profile: str = DEFAULT_RANKING_PROFILE) -> str:
     """
     Resolve ranking profile from config/inline operators/query intent.
 
@@ -306,7 +312,7 @@ def resolve_ranking_profile(query: str, requested_profile: str = "balanced") -> 
     Automatic mode:
     - requested_profile in {"auto", "adaptive"}
     """
-    effective_profile = (requested_profile or "balanced").strip().lower()
+    effective_profile = (requested_profile or DEFAULT_RANKING_PROFILE).strip().lower()
     cleaned_query = (query or "").strip()
 
     ranking_hint, _ = _extract_inline_operator(cleaned_query, "ranking")
@@ -316,7 +322,7 @@ def resolve_ranking_profile(query: str, requested_profile: str = "balanced") -> 
         return explicit_profile
 
     if effective_profile not in ("auto", "adaptive"):
-        return effective_profile if effective_profile in RANKING_PROFILES else "balanced"
+        return effective_profile if effective_profile in RANKING_PROFILES else DEFAULT_RANKING_PROFILE
 
     lowered = cleaned_query.lower()
     if any(hint in lowered for hint in OSINT_PROFILE_HINTS):
@@ -325,4 +331,4 @@ def resolve_ranking_profile(query: str, requested_profile: str = "balanced") -> 
     if any(hint in lowered for hint in STRICT_FACTUAL_HINTS):
         return "strict_factual"
 
-    return "balanced"
+    return DEFAULT_RANKING_PROFILE

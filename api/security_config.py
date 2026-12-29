@@ -17,9 +17,14 @@ from utils.secure_hash import hmac_sha256_hex
 logger = logging.getLogger("crawllama")
 
 
+def env_true(name: str) -> bool:
+    """True only when the environment variable is set to "true" (any case)."""
+    return os.getenv(name, "false").lower() == "true"
+
+
 def is_dev_mode() -> bool:
     """Return True when CRAWLLAMA_DEV_MODE is enabled (relaxed security for local development)."""
-    return os.getenv("CRAWLLAMA_DEV_MODE", "false").lower() == "true"
+    return env_true("CRAWLLAMA_DEV_MODE")
 
 
 # Security: Load API key from environment or generate temporary one

@@ -202,10 +202,10 @@ def test_routing_heuristics_skip_the_llm():
     assert calls == []
 
 
-def test_rag_keyword_ignored_without_rag_tool():
-    flow, calls = _flow("none")
+def test_local_documents_skip_llm_routing_without_rag_tool():
+    flow, calls = _flow("web_search")
     assert flow.decide_which_tool("Was steht in meinen lokalen Dokumenten?") is None
-    assert len(calls) == 1
+    assert calls == []
 
 
 def test_answer_retried_when_reasoning_used_up_the_budget():

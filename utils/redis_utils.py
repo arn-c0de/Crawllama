@@ -6,6 +6,8 @@ Callers can verify connectivity at startup and select a fallback.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -25,6 +27,15 @@ DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
 class SecurityStoreUnavailable(RuntimeError):
     """A configured Redis security store could not complete an operation."""
+
+
+@contextmanager
+def security_store_errors(message: str) -> Iterator[None]:
+    """Report any failure of a Redis security store as SecurityStoreUnavailable(*message*)."""
+    try:
+        yield
+    except Exception as error:
+        raise SecurityStoreUnavailable(message) from error
 
 
 def redact_url_credentials(url: str) -> str:

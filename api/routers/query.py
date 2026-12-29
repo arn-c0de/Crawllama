@@ -1,5 +1,4 @@
 """Query endpoints: standard / multi-hop (/query) and adaptive (/query-adaptive)."""
-import asyncio
 import logging
 import time
 
@@ -14,7 +13,9 @@ from api.models import (
     QueryRequest,
     QueryResponse,
 )
-from core.agent.constants import is_result_reference
+from core.agent.answers import checked_multihop_result, record_multihop_answer
+from core.agent.constants import DEFAULT_HISTORY_CHARS
+from core.agent.intents import session_route
 
 logger = logging.getLogger("crawllama")
 
@@ -25,36 +26,49 @@ async def _run_multihop_query(request: QueryRequest, start_time: float, principa
     """Run the shared reasoning graph with the caller's memory and hop limit."""
     agent = require_available(runtime.multihop_agent, "Multi-hop agent not available")
 
-    def query():
-        with runtime.principal_memory(principal_id):
-            return agent.query(request.query, max_hops=request.max_hops)
+    def query() -> QueryResponse:
+        result = checked_multihop_result(
+            agent.query(request.query, max_hops=request.max_hops), allow_empty=True
+        )
+        response = QueryResponse(
+            answer=result["answer"],
+            confidence=result.get("confidence"),
+            steps=result.get("steps"),
+            search_queries=result.get("search_queries"),
+            reasoning_path=result.get("reasoning_path"),
+            elapsed_time=time.monotonic() - start_time,
+            cached=False,
+        )
+        # Hold the shared agent lock only for the session update. The
+        # principal memory lock already serializes this caller's queries.
+        if runtime.sessions is not None:
+            with runtime.agent_lock:
+                record_multihop_answer(
+                    runtime.sessions.get(principal_id), request.query, result,
+                    getattr(runtime.agent, "context_limit_small", DEFAULT_HISTORY_CHARS),
+                )
+        return response
 
-    result = await asyncio.to_thread(query)
-
-    return QueryResponse(
-        answer=result["answer"],
-        confidence=result.get("confidence"),
-        steps=result.get("steps"),
-        search_queries=result.get("search_queries"),
-        reasoning_path=result.get("reasoning_path"),
-        elapsed_time=time.time() - start_time,
-        cached=False
-    )
+    return await runtime.run_memory_operation(query, principal_id=principal_id)
 
 
-async def _run_standard_query(request: QueryRequest, start_time: float, principal_id: str) -> QueryResponse:
+async def _run_standard_query(
+    request: QueryRequest, start_time: float, principal_id: str, *, use_tools: bool
+) -> QueryResponse:
     """Answer a query with the standard search agent."""
     agent = require_available(runtime.agent, "Agent not available")
 
-    answer = await asyncio.to_thread(
-        runtime.run_with_agent_lock, agent.query, request.query,
-        use_tools=request.use_tools, principal_id=principal_id,
-    )
+    def query() -> tuple[str, bool]:
+        answer = agent.query(request.query, use_tools=use_tools)
+        # Snapshot the flag before another request can reuse the shared agent.
+        return answer, getattr(agent, "last_query_cached", False) is True
+
+    answer, cached = await runtime.run_agent_operation(query, principal_id=principal_id)
 
     return QueryResponse(
         answer=answer,
-        elapsed_time=time.time() - start_time,
-        cached=False
+        elapsed_time=time.monotonic() - start_time,
+        cached=cached,
     )
 
 
@@ -69,25 +83,21 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
     Returns:
         Query response with answer and metadata
     """
-    start_time = time.time()
+    start_time = time.monotonic()
 
     with http_errors("Query processing failed. Please check your input and try again."):
         logger.info("Processing query (multihop=%s)", request.use_multihop)
 
-        # BUGFIX: Check if query is a result reference or uses < prefix
-        # These should ALWAYS use SearchAgent, never MultiHopReasoningAgent
-        is_context_mode = request.query.strip().startswith('<')
-        is_result_ref = is_result_reference(request.query)
+        route = session_route(request.query)
+        if route:
+            logger.info("Using SearchAgent for session request (%s)", route)
 
-        # Force SearchAgent for result references and context-only mode
-        use_multihop = request.use_multihop and not is_context_mode and not is_result_ref
-
-        if is_context_mode or is_result_ref:
-            logger.info(f"Forcing SearchAgent (context_mode={is_context_mode}, result_ref={is_result_ref})")
-
-        if use_multihop:
+        tools_enabled = request.use_tools and bool(getattr(runtime.agent, "enable_web", True))
+        if request.use_multihop and tools_enabled and route is None:
             return await _run_multihop_query(request, start_time, principal_id)
-        return await _run_standard_query(request, start_time, principal_id)
+        return await _run_standard_query(
+            request, start_time, principal_id, use_tools=tools_enabled and (route is None or route.use_tools)
+        )
 
 
 @router.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=[Depends(check_rate_limit)])
@@ -127,12 +137,12 @@ async def adaptive_query_endpoint(
 
         # Process query with adaptive system (offloaded; it performs blocking
         # sync HTTP + LLM work that must not stall the event loop).
-        result = await asyncio.to_thread(
-            runtime.run_with_agent_lock,
+        result = await runtime.run_agent_operation(
             processor.process_query,
             query=request.query,
             force_complexity=request.force_complexity,
             enable_escalation=request.enable_escalation,
+            use_tools=request.use_tools,
             principal_id=principal_id,
         )
 

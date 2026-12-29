@@ -5,14 +5,27 @@ from datetime import date
 
 from core import telemetry
 from core.agent.constants import (
+    DEFAULT_SEARCH_REGION,
     INJECTION_REFUSAL_MESSAGE,
-    LOCAL_DOCUMENT_KEYWORDS,
+    LLM_FAILURE_ANSWER,
     URL_PATTERN,
+    compaction_limits,
     has_osint_operators,
+    mentions_local_documents,
+)
+from core.agent.intents import is_memory_query
+from core.agent.search_query import (
+    CURRENT_INFO as _CURRENT_INFO,
+    extract_explicit_search_query,
+    is_explicit_web_search_intent,
+    normalize_extracted_query,
+    with_current_year as _with_current_year,
 )
 from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
 from core.plugins.tools import PluginTool
 from core.robustness import safe_execute
+from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.search_ranking import DEFAULT_RANKING_PROFILE
 
 logger = logging.getLogger("crawllama")
 
@@ -21,13 +34,6 @@ _ARITHMETIC_ONLY = re.compile(
     r"^\s*(?:(?:was|wie\s*viel)\s+(?:ist|sind|ergibt)|what\s+is|calculate|berechne|rechne)?\s*"
     r"[\d\s.,+\-*/x×÷^()%=]+[?.!]?\s*(?:antworte nur mit der zahl\.?)?\s*$",
     re.IGNORECASE,
-)
-_CURRENT_INFO = re.compile(
-    r"\b(aktuell\w*|neueste\w*|heute|derzeit|momentan|latest|current(?:ly)?|today|news|"
-    r"nachrichten|this week|diese woche|20[2-9]\d|"
-    # An age changes every year and is rarely in the previous answer: the
-    # follow-up "Wie alt ist er?" was answered "not stated" without a search.
-    r"wie alt|how old)\b"
 )
 
 
@@ -58,38 +64,7 @@ def _parse_tool_choice(raw: str, options: list[str]) -> str | None:
     return "web_search"  # unparseable -> the old default (tools on)
 
 
-def _with_current_year(search_query: str, user_query: str) -> str:
-    """Add the current year to searches for current information ("neueste Python-Version").
-
-    Without it the search engines rank years-old pages ("latest version is
-    3.12", 2024) first and the answer goes stale.
-    """
-    if _CURRENT_INFO.search(user_query.lower()) and not re.search(r"\b(?:19|20)\d{2}\b", search_query):
-        return f"{search_query} {date.today().year}"
-    return search_query
-
-
 _WIKI_KEYWORDS = ("wikipedia", "wiki", "enzyklopädie")
-_WEB_SEARCH_PHRASES = (
-    "suche im internet", "suche nach", "search for", "google",
-    "web search", "websearch", "web-search", "find online", "search online",
-    "look up online", "internet search", "web suche", "online suchen",
-    "search the internet", "search in internet", "search in the internet",
-    "search on the internet", "search the web", "search on the web",
-)
-_SEARCH_INTENT_TOKENS = ("search", "suche", "find", "lookup", "look up")
-_WEB_CONTEXT_TOKENS = ("internet", "web", "online", "google", "duckduckgo", "bing")
-_SEARCH_INTENT_PATTERNS = (
-    re.compile(r"(?i)^\s*(?:suche(?:\s+im\s+internet|\s+online)?\s+nach)\s+(.+)$"),
-    re.compile(r"(?i)^\s*(?:search\s+for|find\s+information\s+about|look\s+up|google(?:\s+for)?)\s+(.+)$"),
-)
-# Echoes of the extraction prompt: the LLM answered with no usable term.
-_FAILED_EXTRACTION_MARKERS = (
-    "search term",
-    "return only",
-    "actual search term",
-    "how can i help",
-)
 
 
 class ToolsFlow:
@@ -111,6 +86,13 @@ class ToolsFlow:
             logger.warning("Blocked prompt injection attempt in tool query")
             return INJECTION_REFUSAL_MESSAGE
 
+        # A URL or result number can be part of the local search term. Never
+        # hand this request to a URL reader, plugin, or external search.
+        if mentions_local_documents(user_query.lower()):
+            if not self._decide_and_report_tool(user_query):
+                return "Local document search is unavailable. Enable RAG and check the local index."
+            return self._query_local_documents(user_query)
+
         # Extract URLs from query
         urls = self.extract_urls_from_query(user_query)
 
@@ -125,7 +107,6 @@ class ToolsFlow:
         # Priority 0.75: Questions about the memory store are answered from the
         # store itself, exactly as in the direct path; routing them to a tool
         # let the LLM answer "what do you remember" from web results.
-        from core.agent.agent import is_memory_query  # local: agent imports this module
         if is_memory_query(user_query):
             return self.agent._get_memory_store_context()
 
@@ -149,6 +130,8 @@ class ToolsFlow:
         tool_to_use = self._decide_and_report_tool(user_query)
         if not tool_to_use:
             return self.agent._query_direct(user_query)
+        if tool_to_use == "rag_search":
+            return self._query_local_documents(user_query)
         context = self.execute_tool_based_query(user_query, tool_to_use)
         # Only a web search refreshes session.last_search_results; after a wiki
         # or RAG lookup those are a previous query's results and must not be
@@ -156,6 +139,18 @@ class ToolsFlow:
         return self.generate_final_answer(
             user_query, context, append_sources=tool_to_use == "web_search"
         )
+
+    def _query_local_documents(self, user_query: str) -> str:
+        """Only generate an answer when the local index returned evidence."""
+        context = self.execute_rag_search(user_query)
+        if (
+            not isinstance(context, str) or not context.strip()
+            or context.startswith("RAG search failed:") or context == "RAG is not enabled."
+        ):
+            return INDEX_ERROR
+        if context == NO_DOCUMENTS:
+            return context
+        return self.generate_final_answer(user_query, context)
 
     def _decide_and_report_tool(self, user_query: str) -> str | PluginTool | None:
         """decide_which_tool() plus the "tool.selected" telemetry event."""
@@ -208,6 +203,9 @@ class ToolsFlow:
 
         if not tool_to_use:
             return ""
+
+        if mentions_local_documents(user_query.lower()):
+            return self.execute_rag_search(user_query)
 
         search_query = self.extract_search_query(user_query)
         if tool_to_use == "web_search":
@@ -263,7 +261,9 @@ class ToolsFlow:
         """
         query_lower = user_query.lower()
 
-        if self._has_rag_tool() and any(k in query_lower for k in LOCAL_DOCUMENT_KEYWORDS):
+        if mentions_local_documents(query_lower):
+            if not self._has_rag_tool():
+                return True, None
             logger.info("Selected tool (keyword match): rag_search")
             return True, "rag_search"
 
@@ -311,15 +311,13 @@ Respond with exactly one word: {", ".join(options)}"""
         return any(getattr(t, "name", "") == "rag_search" for t in (self.agent.tools or []))
 
     def is_explicit_web_search_intent(self, query: str) -> bool:
-        """Detect explicit intent to search the web/internet."""
-        query_lower = query.lower()
+        return is_explicit_web_search_intent(query)
 
-        if any(keyword in query_lower for keyword in _WEB_SEARCH_PHRASES):
-            return True
+    def _extract_search_query_heuristic(self, user_query: str) -> str:
+        return extract_explicit_search_query(user_query)
 
-        return any(tok in query_lower for tok in _SEARCH_INTENT_TOKENS) and any(
-            tok in query_lower for tok in _WEB_CONTEXT_TOKENS
-        )
+    def _normalize_extracted_query(self, value: str) -> str:
+        return normalize_extracted_query(value)
 
     def extract_search_query(self, user_query: str) -> str:
         """Extract search query from user input with conversation context."""
@@ -358,42 +356,15 @@ Return ONLY the search term, nothing else."""
                 system_prompt="You are an expert in search term extraction. Use context when available.",
                 purpose="decision",
                 max_tokens=48,
-            ).strip().strip('"').strip("'"),
+            ),
             default=user_query,
             log_error=True
         )
 
         logger.info("Extracted search query (with context: %s)", bool(context_hint))
-        normalized = self._normalize_extracted_query(search_query)
-        return normalized if normalized else user_query
-
-    def _extract_search_query_heuristic(self, user_query: str) -> str:
-        """Extract search phrase for common explicit search intents without LLM."""
-        query = (user_query or "").strip()
-        if not query:
-            return ""
-
-        for pattern in _SEARCH_INTENT_PATTERNS:
-            match = pattern.match(query)
-            if match:
-                return self._normalize_extracted_query(match.group(1))
-
-        return ""
-
-    def _normalize_extracted_query(self, value: str) -> str:
-        """Normalize extracted query to prevent malformed or empty search terms."""
-        query = (value or "").strip().strip('"').strip("'")
-        query = re.sub(r"\s+", " ", query).strip()
-
-        # Trim trailing punctuation noise from conversational requests.
-        query = re.sub(r"[\s\.\,\;\:\!\?\u2026]+$", "", query).strip()
-
-        # Reject obvious non-queries from failed extraction.
-        lowered = query.lower()
-        if any(marker in lowered for marker in _FAILED_EXTRACTION_MARKERS):
-            return ""
-
-        return query
+        if not success or not isinstance(search_query, str):
+            search_query = user_query
+        return self._normalize_extracted_query(search_query) or user_query
 
     def execute_selected_tool(self, tool_name: str | PluginTool, search_query: str, original_query: str) -> str:
         """Execute the selected tool and return context."""
@@ -421,12 +392,9 @@ Return ONLY the search term, nothing else."""
         from tools.web_search import search_with_fallback
         search_config = self.agent.config.get("search", {})
         max_results = search_config.get("max_results", 10)
-        region = search_config.get("region", "de-de")
+        region = search_config.get("region", DEFAULT_SEARCH_REGION)
         safesearch = search_config.get("safesearch", "moderate")
-        ranking_profile = search_config.get("ranking_profile", "balanced")
-        session_max_results = search_config.get("session_max_results", 8)
-        context_max_results = search_config.get("context_max_results", 6)
-        max_snippet_chars = search_config.get("max_snippet_chars", 220)
+        ranking_profile = search_config.get("ranking_profile", DEFAULT_RANKING_PROFILE)
 
         with telemetry.tool_span("web_search", search_query):
             success, results = safe_execute(
@@ -448,9 +416,7 @@ Return ONLY the search term, nothing else."""
         context_results = self.agent._store_compact_search_results(
             results,
             search_query,
-            session_max_results=session_max_results,
-            context_max_results=context_max_results,
-            max_snippet_chars=max_snippet_chars,
+            **compaction_limits(search_config),
         )
 
         success, context = safe_execute(
@@ -512,9 +478,9 @@ document) is cited by its number and name only - never make up a URL for it."""
             log_error=True
         )
 
-        if not success:
-            logger.error("Failed to build prompt, using simplified version")
-            final_prompt = f"{system_prompt}\n\nQuestion: {user_query}"
+        if not success or not final_prompt:
+            logger.error("Failed to build the answer prompt with retrieved evidence")
+            return LLM_FAILURE_ANSWER
 
         success, response = safe_execute(
             self.agent.llm.generate,
@@ -526,7 +492,7 @@ document) is cited by its number and name only - never make up a URL for it."""
 
         if not success or not response:
             logger.error("LLM generation failed completely")
-            return "Sorry, an error occurred while generating the answer. Please try again."
+            return LLM_FAILURE_ANSWER
 
         if append_sources and self.agent.session.last_search_results:
             success, urls = safe_execute(

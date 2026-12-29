@@ -187,6 +187,7 @@ def test_openai_compat_backend_roundtrip():
         assert body["temperature"] == 0 and body["chat_template_kwargs"] == {"enable_thinking": False}
     finally:
         server.shutdown()
+        server.server_close()
 
 
 def test_openai_compat_backend_unreachable_raises():

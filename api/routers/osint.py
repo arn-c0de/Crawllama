@@ -1,5 +1,4 @@
 """OSINT query endpoints (operator queries and company investigation)."""
-import asyncio
 import time
 
 from fastapi import APIRouter, Depends
@@ -15,8 +14,8 @@ router = APIRouter()
 async def _ask_agent(query: str, principal_id: str) -> str:
     """Run a tool-enabled agent query for ``principal_id`` off the event loop."""
     agent = require_available(runtime.agent, "Agent not available")
-    return await asyncio.to_thread(
-        runtime.run_with_agent_lock, agent.query, query, use_tools=True, principal_id=principal_id
+    return await runtime.run_agent_operation(
+        agent.query, query, use_tools=True, principal_id=principal_id
     )
 
 
@@ -24,14 +23,14 @@ async def _ask_agent(query: str, principal_id: str) -> str:
 async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute OSINT query with operators."""
     with http_errors("OSINT query failed. Please check your input and try again."):
-        start_time = time.time()
+        start_time = time.monotonic()
         answer = await _ask_agent(request.query, principal_id)
 
         return {
             "status": "success",
             "query": request.query,
             "answer": answer,
-            "elapsed_time": time.time() - start_time
+            "elapsed_time": time.monotonic() - start_time
         }
 
 
@@ -39,7 +38,7 @@ async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_pri
 async def osint_company(request: CompanyOSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute company-focused OSINT query using natural input."""
     with http_errors("Company OSINT query failed. Please check your input and try again."):
-        start_time = time.time()
+        start_time = time.monotonic()
         query_parts = [f"analyze company {request.company_name}"]
 
         if request.country:
@@ -57,5 +56,5 @@ async def osint_company(request: CompanyOSINTRequest, principal_id: str = Depend
             "company_name": request.company_name,
             "query": synthesized_query,
             "answer": answer,
-            "elapsed_time": time.time() - start_time
+            "elapsed_time": time.monotonic() - start_time
         }
