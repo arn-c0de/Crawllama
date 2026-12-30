@@ -6,6 +6,8 @@ import cycles.
 """
 import re
 
+from core.memory.constants import BY_NAME
+
 # ----- Request size limits -----
 MAX_REQUEST_BODY_BYTES = 128 * 1024
 MAX_QUERY_LENGTH = 5000  # Maximum query length
@@ -23,12 +25,5 @@ FORBIDDEN_PLUGIN_NAMES = frozenset({
 })
 
 # ----- Memory categories: accepted spelling -> singular store category -----
-MEMORY_CATEGORY_SINGULAR = {
-    "email": "email", "emails": "email",
-    "phone": "phone", "phones": "phone",
-    "ip": "ip", "ips": "ip",
-    "username": "username", "usernames": "username",
-    "domain": "domain", "domains": "domain",
-    "note": "note", "notes": "note",
-}
+MEMORY_CATEGORY_SINGULAR = {name: spec.singular for name, spec in BY_NAME.items()}
 VALID_MEMORY_CATEGORIES = frozenset(MEMORY_CATEGORY_SINGULAR)

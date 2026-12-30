@@ -117,3 +117,62 @@ def test_registry_propagates_single_write_result():
     assert registry.add_documents_to_rag(["stored"])
     manager.collection.add.side_effect = RuntimeError("index full")
     assert not registry.add_documents_to_rag(["rejected"])
+
+
+def test_close_does_not_open_an_index_or_close_a_borrowed_manager(monkeypatch):
+    factory = Mock()
+    monkeypatch.setitem(sys.modules, "tools.rag", SimpleNamespace(RAGManager=factory))
+    unopened = ToolRegistry()
+    unopened.close()
+    assert unopened.rag_manager is None
+    factory.assert_not_called()
+
+    manager = Mock()
+    registry = ToolRegistry()
+    registry.rag_manager = manager
+    registry.close()
+    manager.close.assert_not_called()
+
+
+def test_replacing_or_retiring_a_registry_releases_only_owned_managers(monkeypatch):
+    from core.agent_runtime import release_agents
+
+    manager = Mock(fallback_mode=False)
+    factory = Mock(return_value=manager)
+    monkeypatch.setitem(sys.modules, "tools.rag", SimpleNamespace(RAGManager=factory))
+    registry = ToolRegistry()
+    agent = SimpleNamespace(tool_registry=registry)
+    assert registry.rag_manager is manager
+    release_agents(agent, replacement=(None, agent, None))
+    manager.close.assert_not_called()
+    release_agents(agent, agent)
+    registry.close()
+    manager.close.assert_called_once_with()
+    assert registry.rag_manager is None
+    factory.assert_called_once()
+
+    registry = ToolRegistry()
+    assert registry.rag_manager is manager
+    borrowed = Mock()
+    registry.rag_manager = borrowed
+    assert manager.close.call_count == 2
+    registry.close()
+    borrowed.close.assert_not_called()
+
+
+def test_collection_setup_failure_releases_client_and_preserves_environment(tmp_path, monkeypatch):
+    import os
+
+    from tools import rag
+
+    client = Mock()
+    client.get_or_create_collection.side_effect = ValueError("unavailable")
+    monkeypatch.setattr(rag.chromadb, "PersistentClient", Mock(return_value=client))
+    monkeypatch.setenv("CHROMA_CACHE_DIR", "configured")
+    monkeypatch.chdir(tmp_path)
+    manager = rag.RAGManager(persist_dir=str(tmp_path / "index"))
+    assert manager.fallback_mode
+    manager.close()
+    client.close.assert_called_once_with()
+    assert os.environ["CHROMA_CACHE_DIR"] == "configured"
+    assert not (tmp_path / "data" / "models").exists()

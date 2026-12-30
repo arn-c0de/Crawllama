@@ -3,7 +3,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.agent.agent import SearchAgent
 from core.agent.constants import EMPTY_ANSWER_NOTICE
 from core.agent.followups import is_likely_followup, mentions_name, recent_names
 from core.agent.response_cache import needs_live_answer, response_key
@@ -35,23 +34,17 @@ def test_live_queries_bypass_cache(query):
 
 
 def test_literal_prefix_cannot_collide_with_direct_mode_or_session_key():
-    direct = response_key("hello", None, False)
-    assert response_key("[direct] hello", None, True) != direct
-    scoped = response_key("hello", "alice", True)
-    assert response_key(scoped, None, True) != scoped
+    model = ("ollama", "qwen3:8b")
+    direct = response_key("hello", None, False, model)
+    assert response_key("[direct] hello", None, True, model) != direct
+    scoped = response_key("hello", "alice", True, model)
+    assert response_key(scoped, None, True, model) != scoped
 
 
 @pytest.fixture
-def agent(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.agent.agent.health_checker.is_healthy", lambda name: True)
-    obj = SearchAgent.__new__(SearchAgent)
-    obj.config = {}
-    obj.session = SessionManager(tmp_path / "session.json")
-    obj.enable_web = True
-    obj.context_limit_small = 5
-    obj.cache = Mock()
+def agent(make_agent):
+    obj = make_agent(cache=Mock(), history_chars=5)
     obj.tools_flow = Mock()
-    obj.tools_flow.is_explicit_web_search_intent.return_value = False
     obj._dispatch_query = Mock(return_value="fresh answer")
     return obj
 
@@ -74,7 +67,7 @@ def test_cached_response_updates_history_and_export_without_refreshing_ttl(agent
 def test_unusable_cache_entry_is_replaced(agent, bad):
     agent.cache.get.return_value = bad
     assert agent.query("hello") == "fresh answer"
-    agent.cache.set.assert_called_once_with(response_key("hello", None, True), "fresh answer")
+    agent.cache.set.assert_called_once_with(response_key("hello", None, True, ("ollama", "qwen3:8b")), "fresh answer")
 
 
 def test_cache_failures_do_not_drop_a_successful_turn(agent):

@@ -1,11 +1,10 @@
 """RAG (Retrieval-Augmented Generation) with ChromaDB."""
 import functools
 import logging
-import os
 from pathlib import Path
 
 import chromadb
-from chromadb.api.types import validate_metadatas
+from chromadb.api.types import EmbeddingFunction, validate_metadatas
 from chromadb.config import Settings
 
 from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, index_hits, rank_hybrid, search_variants
@@ -74,10 +73,14 @@ def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
     return decorator
 
 
+def _open_client(directory: Path):
+    settings = Settings(persist_directory=str(directory), anonymized_telemetry=False)
+    return chromadb.PersistentClient(path=str(directory), settings=settings)
+
+
 def existing_document_count(directory: Path) -> int:
     """Inspect an initialized local index without creating a collection or loading a model."""
-    settings = Settings(persist_directory=str(directory), anonymized_telemetry=False)
-    client = chromadb.PersistentClient(path=str(directory), settings=settings)
+    client = _open_client(directory)
     try:
         return client.get_collection(name=DEFAULT_COLLECTION_NAME, embedding_function=None).count()
     finally:
@@ -92,7 +95,9 @@ class RAGManager:
         persist_dir: str = "data/embeddings",
         collection_name: str = DEFAULT_COLLECTION_NAME,
         batch_size: int = 100,
-        max_workers: int = 4
+        max_workers: int = 4,
+        *,
+        embedding_function: EmbeddingFunction | None = None,
     ):
         """
         Initialize RAG manager.
@@ -102,52 +107,44 @@ class RAGManager:
             collection_name: Name of the collection
             batch_size: Batch size for processing documents
             max_workers: Max threads for parallel processing
+            embedding_function: Optional local encoder shared by the initial and recreated collection.
         """
         persist_path = Path(persist_dir)
         persist_path.mkdir(parents=True, exist_ok=True)
 
-        # Create models directory in project folder
-        models_path = Path("data/models")
-        models_path.mkdir(parents=True, exist_ok=True)
-
-        # Set environment variable for ChromaDB to use project folder for models
-        os.environ['CHROMA_CACHE_DIR'] = str(models_path.absolute())
-
         self.batch_size = batch_size
         self.max_workers = max_workers
-
-        self.chroma_available = True
-        self.fallback_mode = False
-        
-        try:
-            # Create ChromaDB client with custom settings
-            settings = Settings(
-                persist_directory=str(persist_path),
-                anonymized_telemetry=False
-            )
-            self.client = chromadb.PersistentClient(
-                path=str(persist_path),
-                settings=settings
-            )
-            self.collection = self.client.get_or_create_collection(
-                name=collection_name,
-                metadata=dict(_COLLECTION_METADATA)
-            )
-            logger.info(f"RAG initialized: collection={collection_name}, batch_size={batch_size}, models_dir={models_path}")
-
-        except ImportError as e:
-            logger.error("ChromaDB not available (%s)", type(e).__name__)
-            self._enter_fallback_mode()
-        except Exception as e:
-            logger.error("Failed to initialize ChromaDB (%s) - enabling fallback mode", type(e).__name__)
-            self._enter_fallback_mode()
-
-    def _enter_fallback_mode(self) -> None:
-        """Run without ChromaDB: guarded methods then return their defaults."""
-        self.chroma_available = False
-        self.fallback_mode = True
         self.client = None
         self.collection = None
+        self._embedding_function = embedding_function
+        self.chroma_available = True
+        self.fallback_mode = False
+
+        try:
+            self.client = _open_client(persist_path)
+            self.collection = self._open_collection(collection_name)
+            logger.info("RAG initialized: collection=%s, batch_size=%s", collection_name, batch_size)
+        except Exception as exc:
+            logger.error("Failed to initialize ChromaDB (%s) - enabling fallback mode", type(exc).__name__)
+            self.close()
+
+    def _open_collection(self, name: str, *, create: bool = False):
+        factory = self.client.create_collection if create else self.client.get_or_create_collection
+        # Omitting the argument keeps Chroma's default. Passing None disables embedding.
+        options = {} if self._embedding_function is None else {"embedding_function": self._embedding_function}
+        return factory(name=name, metadata=dict(_COLLECTION_METADATA), **options)
+
+    def close(self) -> None:
+        """Release the persistent client, including after a partially failed initialization."""
+        client, self.client = self.client, None
+        self.collection = None
+        self.chroma_available = False
+        self.fallback_mode = True
+        if client is not None:
+            try:
+                client.close()
+            except Exception as exc:
+                logger.warning("ChromaDB cleanup failed (%s)", type(exc).__name__)
 
     @_chroma_guarded("skipping document addition", "Failed to add documents", default=bool)
     def add_documents(
@@ -289,11 +286,9 @@ class RAGManager:
     @_chroma_guarded("skipping collection clearing", "Failed to clear collection")
     def clear_collection(self) -> None:
         """Clear all documents from the collection."""
-        self.client.delete_collection(self.collection.name)
-        self.collection = self.client.create_collection(
-            name=self.collection.name,
-            metadata=dict(_COLLECTION_METADATA)
-        )
+        name = self.collection.name
+        self.client.delete_collection(name)
+        self.collection = self._open_collection(name, create=True)
         logger.info("Collection cleared")
 
     @_chroma_guarded("returning fallback stats", "Failed to get stats", default=_fallback_stats)

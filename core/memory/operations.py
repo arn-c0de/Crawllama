@@ -12,7 +12,7 @@ from utils.logger import Logger
 from utils.patterns import digits_only
 from utils.sanitize import sanitize_for_logging as _log_id
 
-from .constants import CATEGORIES, DEFAULT_USER_ID, find_email_entry, now_iso
+from .constants import BY_NAME, CATEGORIES, DEFAULT_USER_ID, find_email_entry, now_iso
 from .persistence import serialized_update
 
 logger = Logger.get(__name__)
@@ -413,10 +413,10 @@ class OperationsMixin:
         Returns:
             True on success
         """
-        # Accept singular category names (e.g. 'domain') by mapping them to the
-        # plural keys actually used in ``self.data``.
-        if category not in self.data and f"{category}s" in self.data:
-            category = f"{category}s"
+        spec = BY_NAME.get(category)
+        if spec is None:
+            return False
+        category = spec.plural
         if category in self.data and isinstance(self.data[category], list):
             if not self._replace_category(category, []):
                 return False

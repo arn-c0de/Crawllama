@@ -14,8 +14,8 @@ from api.worker_queue import run_serialized
 from utils.config_file import (
     ConfigConflict,
     locked_config,
+    merge_setting,
     read_config_snapshot,
-    same_setting,
     stage_config,
     validate_setting,
 )
@@ -126,12 +126,9 @@ def _persist_setting(request: ConfigUpdateRequest) -> Any:
         except (OSError, ValueError) as exc:
             raise ConfigConflict("Cannot read configuration") from exc
         section = updated.get(category)
-        if not isinstance(section, dict) or key not in section:
-            raise ConfigConflict("Setting removed on host")
-        current = section[key]
-        if not same_setting(current, config[category][key]) and not same_setting(current, value):
-            raise ConfigConflict("Setting changed on host")
-        section[key] = value
+        if not isinstance(section, dict):
+            raise ConfigConflict("Section removed on host")
+        merge_setting(section, config[category], key, value, allow_create=False)
         with private_file_writer(path) as stream:
             stage_config(stream, updated, path, revision)
     return value

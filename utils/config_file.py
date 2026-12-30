@@ -16,7 +16,7 @@ class ConfigConflict(RevisionConflict):
 
 
 def _check_sections(data: dict) -> None:
-    for key in ("llm", "paths", "cache", "search", "memory", "rag", "logging", "security", "context_limits"):
+    for key in ("llm", "paths", "cache", "search", "osint", "memory", "rag", "logging", "security", "context_limits"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError(f"{key} must be a configuration object")
 
@@ -74,6 +74,26 @@ def same_setting(left: Any, right: Any) -> bool:
     return left == right
 
 
+_MISSING = object()
+
+
+def merge_setting(
+    current: dict, previous: dict, key: str, value: Any, *, allow_create: bool,
+) -> None:
+    """Merge a single field, treating an absent JSON key as distinct from null.
+
+    The CLI can add or recreate keys. API patches require an existing key.
+    Both accept an identical concurrent edit and reject a different one.
+    """
+    stored = current.get(key, _MISSING)
+    if stored is _MISSING:
+        if not allow_create:
+            raise ConfigConflict("Setting removed on host")
+    elif not same_setting(stored, previous.get(key, _MISSING)) and not same_setting(stored, value):
+        raise ConfigConflict("Setting changed on disk. Reload before editing.")
+    current[key] = value
+
+
 # Only fields with a well-defined numeric contract. Provider-specific options
 # and older, unchanged settings are left alone during partial updates.
 _POSITIVE_INTEGERS = {
@@ -100,6 +120,12 @@ def validate_setting(category: str, key: str, value: Any) -> None:
     if field == ("llm", "base_url"):
         from core.ollama_http import normalize_base_url
         normalize_base_url(value)
+    if field in {("search", "provider"), ("search", "fallback_providers")}:
+        from tools.search_options import DEFAULT_PROVIDERS, provider_order
+        if key == "provider":
+            provider_order(value, ())
+        else:
+            provider_order(DEFAULT_PROVIDERS[0], value)
     if field == ("rag", "top_k"):
         from tools.rag_search import MAX_TOP_K
         if value > MAX_TOP_K:

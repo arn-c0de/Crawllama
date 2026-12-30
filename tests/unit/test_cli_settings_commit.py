@@ -5,16 +5,18 @@ from unittest.mock import Mock
 
 import pytest
 
-from cli import bootstrap, commands, settings_editor
+from cli import bootstrap, commands, ollama, settings_editor
+from cli import config as cli_config
 
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     path = tmp_path / "custom.json"
     path.write_text(json.dumps({"llm": {"model": "stored", "temperature": 0.1}}))
-    monkeypatch.setattr(bootstrap, "_session", {})
+    monkeypatch.setattr(cli_config, "_session", cli_config.SessionConfig())
     bootstrap.set_session_config(str(path), "temporary")
-    agent = SimpleNamespace(config={"llm": {"model": "temporary", "temperature": 0.1}})
+    agent = SimpleNamespace(config=cli_config.load_config(str(path)))
+    cli_config.apply_model_override(agent.config)
     monkeypatch.setattr(commands, "fetch_local_ollama_models", lambda _: ([], "offline"))
     monkeypatch.setattr(commands, "show_settings", Mock())
     return agent, path
@@ -40,7 +42,7 @@ def test_failed_write_preserves_session_and_override(session, monkeypatch, comma
     original = path.read_bytes()
     monkeypatch.setattr(commands, "confirm", Mock(return_value=True))
     monkeypatch.setattr(commands, "edit_settings", lambda _: {"llm": {"model": "selected"}})
-    monkeypatch.setattr(bootstrap, "private_file_writer", Mock(side_effect=PermissionError))
+    monkeypatch.setattr(cli_config, "private_file_writer", Mock(side_effect=PermissionError))
     assert commands._handle_interactive_command(agent, command) == "handled"
     assert not bootstrap.model_override_cleared()
     assert agent.config["llm"]["model"] == "temporary"
@@ -121,10 +123,38 @@ def test_settings_reject_invalid_model_components(name):
 
 def test_list_models_keeps_valid_names_when_some_entries_are_incomplete(monkeypatch):
     payload = {"models": [None, {"name": None}, {"name": "  A "}, {"model": "B"}, {"name": "A"}]}
-    monkeypatch.setattr(bootstrap, "_ollama_get_json", lambda *args: payload)
+    monkeypatch.setattr(ollama, "_ollama_get_json", lambda *args: payload)
     assert bootstrap.fetch_local_ollama_models({}) == (["A", "B"], "")
 
 
 def test_registry_port_is_not_a_model_tag():
-    assert bootstrap._with_default_tag("host:1234/org/model") == "host:1234/org/model:latest"
-    assert bootstrap._with_default_tag("host:1234/org/model:v2") == "host:1234/org/model:v2"
+    assert ollama.with_default_tag("host:1234/org/model") == "host:1234/org/model:latest"
+    assert ollama.with_default_tag("host:1234/org/model:v2") == "host:1234/org/model:v2"
+
+
+@pytest.mark.parametrize("concurrent", ["other", None])
+def test_model_flag_does_not_hide_concurrent_changes(session, concurrent):
+    agent, path = session
+    stored = {"llm": {"model": concurrent, "temperature": 0.1}}
+    path.write_text(json.dumps(stored))
+    assert commands._cmd_model(agent, "model selected") is None
+    assert not bootstrap.model_override_cleared()
+    assert agent.config["llm"]["model"] == "temporary"
+    assert json.loads(path.read_text()) == stored
+
+
+def test_model_flag_allows_an_identical_concurrent_choice(session):
+    agent, path = session
+    path.write_text(json.dumps({"llm": {"model": "selected", "timeout": 12}}))
+    assert commands._cmd_model(agent, "model selected") == "restart"
+    assert json.loads(path.read_text())["llm"] == {"model": "selected", "timeout": 12}
+    assert bootstrap.model_override_cleared()
+
+
+def test_override_preserves_a_missing_model_as_distinct_from_null(session):
+    agent, path = session
+    agent.config = {"llm": {}}
+    cli_config.apply_model_override(agent.config)
+    path.write_text(json.dumps({"llm": {"model": None}}))
+    assert commands._cmd_model(agent, "model selected") is None
+    assert json.loads(path.read_text())["llm"] == {"model": None}

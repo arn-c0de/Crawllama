@@ -3,18 +3,11 @@
 Tests DNS resolution, IP geolocation, and domain analysis features.
 """
 
-import sys
-from pathlib import Path
-
 import pytest
-
-# Add project root to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.osint.domain_intel import DomainIntelligence
 
-# Mark as integration and slow - makes actual DNS/network requests
-pytestmark = [pytest.mark.integration, pytest.mark.slow]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("domain_services")]
 
 
 class TestDomainIntelligence:
@@ -290,19 +283,17 @@ class TestDomainIntelligence:
         assert "Invalid domain" in formatted_invalid
         assert "not valid" in formatted_invalid
 
-    @pytest.mark.parametrize("domain,should_have_mx", [
-        ("google.com", True),
-        ("github.com", True),
-        ("example.com", True),
-    ])
-    def test_mx_records(self, domain_intel, domain, should_have_mx):
-        """Test MX record resolution for common domains."""
+    @pytest.mark.parametrize("domain", ["google.com", "github.com", "example.com"])
+    def test_mx_records(self, domain_intel, domain, live_services):
         mx_records = domain_intel._resolve_mx_records(domain)
-
         assert isinstance(mx_records, list)
-        if should_have_mx and mx_records and "[dnspython required" not in str(mx_records):
-            assert len(mx_records) > 0, f"{domain} should have MX records"
-            print(f"\nMX records for {domain}: {mx_records[:3]}")
+        if not live_services:
+            try:
+                import dns.resolver  # noqa: F401
+            except ImportError:
+                assert mx_records == ["[dnspython required for MX records]"]
+            else:
+                assert mx_records == ["10 mail.example.com."]
 
 
 def test_domain_intelligence_manual():

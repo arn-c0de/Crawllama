@@ -4,9 +4,9 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
-from core.agent.constants import DEFAULT_SEARCH_REGION
 from core.osint.formatting import format_phone_intelligence
 from core.robustness import safe_execute
+from tools.search_options import search_options
 from utils.patterns import unique_by_url
 from utils.secure_hash import pii_log_id
 
@@ -75,9 +75,10 @@ class PhoneOSINTMixin:
         sanitized_phone = pii_log_id(phone_result.get('input', ''), "phone")
         logger.info(f"Searching web for phone: {sanitized_phone}")
 
-        search_config = self.agent.config.get("search", {})
-        osint_config = self.agent.config.get("osint", {})
-        safesearch = osint_config.get("safesearch", "strict")
+        options = search_options(self.agent.config, osint=True)
+        # Never forward a phone number to a fallback provider.
+        if "duckduckgo" not in options["providers"]:
+            return []
         search_queries = [f'"{var}"' for var in phone_result.get('variations', [])[:3]]
 
         all_results = []
@@ -86,20 +87,20 @@ class PhoneOSINTMixin:
                 web_search,
                 search_query,
                 max_results=3,
-                region=search_config.get("region", DEFAULT_SEARCH_REGION),
-                safesearch=safesearch,
+                region=options["region"],
+                safesearch=options["safesearch"],
+                timeout=options["timeout"],
                 default=[],
                 log_error=False
             )
             if success and results:
                 all_results.extend(results)
 
-        unique_results = self._deduplicate_results(all_results)
+        unique_results = list(unique_by_url(all_results))
+        if search_queries:
+            self.agent.session.set_search_results(unique_results, f'phone:{phone_result.get("input", "")}')
 
         if unique_results:
-            self.agent.session.set_search_results(unique_results, f'phone:{phone_result.get("input", "")}')
-            logger.info(f"Stored {len(unique_results)} phone search results in session state")
-
             response_parts.append(f"**Found {len(unique_results)} mentions online:**\n")
             for i, result in enumerate(unique_results[:10], 1):
                 response_parts.append(f"[{i}] **{result.get('title', 'No Title')}**")
@@ -113,6 +114,3 @@ class PhoneOSINTMixin:
             response_parts.append("This phone number may be private or not publicly listed.")
 
         return response_parts
-
-    def _deduplicate_results(self, results: list) -> list:
-        return list(unique_by_url(results))

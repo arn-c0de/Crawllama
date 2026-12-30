@@ -14,97 +14,53 @@ Usage:
     from core.health import HealthDashboard
     dashboard = HealthDashboard()
     dashboard.run()
-    
+
     # Terminal Dashboard (for live monitoring)
     from core.health import RichHealthDashboard
     dashboard = RichHealthDashboard(project_root)
     dashboard.start()
-    
+
     # Quick integration with decorators
     from core.health import monitored
-    
+
     @monitored("my_operation")
     def expensive_function():
         pass
 """
-
-from .alert_system import Alert, AlertLevel, AlertRule, AlertSystem
-from .component_checker import ComponentHealth, ComponentHealthChecker, HealthStatus
-from .integration import (
-    HealthMonitoringContext,
-    create_monitored_llm_client,
-    create_monitored_rag,
-    create_monitored_web_search,
-    get_alert_system,
-    get_performance_tracker,
-    get_system_monitor,
-    monitored,
-    monitored_async,
-    print_health_summary,
-    shutdown_monitoring,
-)
-from .performance_tracker import PerformanceStats, PerformanceTimer, PerformanceTracker
-from .result_parser import ResultParser
-from .rich_dashboard import RichHealthDashboard, run_terminal_dashboard
-
-# New v1.2 components
-from .system_monitor import SystemMetrics, SystemMonitor
-from .test_collector import TestCollector
-from .test_runner import TestRunner
-
-
-def __getattr__(name):
-    """Lazily import the Tkinter-based GUI dashboard.
-
-    ``HealthDashboard`` depends on ``tkinter``, which is a GUI toolkit that may
-    not be installed in headless/server environments. Importing it lazily keeps
-    ``core.health`` usable for monitoring/tests when Tkinter is unavailable.
-    """
-    if name == "HealthDashboard":
-        from .dashboard import HealthDashboard as _HealthDashboard
-        return _HealthDashboard
-    if name == "DarkTheme":
-        from .theme import DarkTheme as _DarkTheme
-        return _DarkTheme
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-__all__ = [
-    # Original components
-    'HealthDashboard',
-    'TestRunner',
-    'TestCollector',
-    'ResultParser',
-    'DarkTheme',
-    
-    # v1.2 Health Monitoring
-    'SystemMonitor',
-    'SystemMetrics',
-    'ComponentHealthChecker',
-    'HealthStatus',
-    'ComponentHealth',
-    'PerformanceTracker',
-    'PerformanceStats',
-    'PerformanceTimer',
-    'AlertSystem',
-    'Alert',
-    'AlertLevel',
-    'AlertRule',
-    'RichHealthDashboard',
-    'run_terminal_dashboard',
-    
-    # Integration helpers
-    'monitored',
-    'monitored_async',
-    'HealthMonitoringContext',
-    'create_monitored_llm_client',
-    'create_monitored_web_search',
-    'create_monitored_rag',
-    'get_performance_tracker',
-    'get_alert_system',
-    'get_system_monitor',
-    'print_health_summary',
-    'shutdown_monitoring'
-]
+from core._exports import lazy_exports
 
 __version__ = '1.2.0'
+_EXPORTS = {
+    "HealthDashboard": ".dashboard",
+    "TestRunner": ".test_runner",
+    "TestCollector": ".test_collector",
+    "ResultParser": ".result_parser",
+    "DarkTheme": ".theme",
+    "SystemMonitor": ".system_monitor",
+    "SystemMetrics": ".system_monitor",
+    "ComponentHealthChecker": ".component_checker",
+    "HealthStatus": ".component_checker",
+    "ComponentHealth": ".component_checker",
+    "PerformanceTracker": ".performance_tracker",
+    "PerformanceStats": ".performance_tracker",
+    "PerformanceTimer": ".performance_tracker",
+    "AlertSystem": ".alert_system",
+    "Alert": ".alert_system",
+    "AlertLevel": ".alert_system",
+    "AlertRule": ".alert_system",
+    "RichHealthDashboard": ".rich_dashboard",
+    "run_terminal_dashboard": ".rich_dashboard",
+    "monitored": ".integration",
+    "monitored_async": ".integration",
+    "HealthMonitoringContext": ".integration",
+    "create_monitored_llm_client": ".integration",
+    "create_monitored_web_search": ".integration",
+    "create_monitored_rag": ".integration",
+    "get_performance_tracker": ".integration",
+    "get_alert_system": ".integration",
+    "get_system_monitor": ".integration",
+    "print_health_summary": ".integration",
+    "shutdown_monitoring": ".integration",
+}
+__all__ = list(_EXPORTS)
+__getattr__ = lazy_exports(__name__, _EXPORTS)

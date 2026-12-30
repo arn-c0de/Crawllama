@@ -67,7 +67,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 def _load_base_config() -> dict[str, Any]:
     """Read the user's config.json (falls back to the example); never writes."""
-    from cli.bootstrap import adjust_config_for_provider
+    from cli.config import adjust_config_for_provider
 
     for name in ("config.json", "config/config.json.example"):
         path = _REPO_ROOT / name

@@ -30,7 +30,7 @@ from pydantic import Field
 from arena.collectors.latency import llm_duration_ns
 from arena.redact import EMAIL_RE, redact_keys
 from arena.schema import RunManifest, RunResult, _Strict, code_label, model_label
-from arena.scoring.judge import JUDGE_PROMPT_VERSION, Judge
+from arena.scoring.judge import JUDGE_PROMPT_VERSION, Judge, PointwiseResult
 from arena.statistics import ci_excludes_zero, mean, paired_bootstrap_ci
 
 Verdict = Literal["after_better", "before_better", "tie", "unsure", "failed"]
@@ -171,21 +171,7 @@ def _answered(r: RunResult) -> bool:
     return r.metrics.success is not False and bool((r.raw_output or "").strip())
 
 
-def _judge_one(
-    b: RunResult | None,
-    a: RunResult,
-    judge: Judge,
-    *,
-    category: str,
-    pointwise: bool,
-    redact: bool,
-) -> JudgedScenario:
-    """Pairwise (when a baseline result exists) + pointwise for one scenario."""
-    red = redact_for_judge if redact else (lambda x: x)
-    query = str(a.structured_output.get("query") or (b.structured_output.get("query") if b else "") or "")
-    history = a.structured_output.get("history")
-    shown_query = red(f"{history}\n\nFinal question:\n{query}" if history else query)
-    reference = red(a.structured_output.get("reference") or (b.structured_output.get("reference") if b else None))
+def _scenario_details(b: RunResult | None, a: RunResult, query: str, category: str) -> JudgedScenario:
     js = JudgedScenario(
         scenario_id=a.scenario_id,
         repeat_index=a.repeat_index,
@@ -205,61 +191,72 @@ def _judge_one(
     )
     js.llm_calls_before, js.tokens_out_before, _ = _usage(b)
     js.llm_calls_after, js.tokens_out_after, js.llm_s_after = _usage(a)
-    answer_a = red(a.raw_output) or ""
-    answer_b = (red(b.raw_output) or "") if b else ""
+    return js
 
-    # A crashed or empty answer needs no judge call: it loses against any answer
-    # and scores 0, instead of dropping out of the tally and the mean.
-    if not _answered(a):
-        b_ok = b is not None and _answered(b)
-        if b is not None:
-            js.verdict = "before_better" if b_ok else "tie"
-        else:
-            js.verdict = "tie"
-        js.rationale_after = "no answer (scenario failed or returned nothing)"
-        if pointwise:
-            js.score_after = 0.0
-            if b_ok:
-                pb = judge.pointwise(shown_query, answer_b, reference, tool_trace=js.tools_before)
-                if not pb.failed:
-                    js.score_before, js.rationale_before = pb.score, pb.rationale
-                    js.criteria_before, js.hallucination_before = pb.criteria, pb.hallucination
-            elif b is not None:
-                js.score_before = 0.0
-        return js
-    if b is not None and not _answered(b):
-        js.verdict = "after_better"
-        if pointwise:
-            js.score_before = 0.0
-            pa = judge.pointwise(shown_query, answer_a, reference, tool_trace=js.tools_after)
-            if not pa.failed:
-                js.score_after, js.rationale_after = pa.score, pa.rationale
-                js.criteria_after, js.hallucination_after = pa.criteria, pa.hallucination
-        return js
 
+def _compare_answers(
+    judge: Judge, js: JudgedScenario, query: str, before: str | None, after: str, reference: str | None,
+) -> Verdict:
+    """None means no baseline. An empty answer loses against any usable answer."""
+    if before is None or (not before and not after):
+        return "tie"
+    if not before:
+        return "after_better"
+    if not after:
+        return "before_better"
+
+    blind = judge.pairwise_blind(query, before, after, reference)
+    js.rationale_ab = blind.order_ab.rationale
+    js.rationale_ba = blind.order_ba.rationale
+    if blind.failed:
+        return "failed"
+    if blind.positional_disagreement:
+        return "unsure"
+    return _VERDICT_BY_WINNER[blind.winner]
+
+
+def _grade_answer(
+    judge: Judge, query: str, answer: str, reference: str | None, tools: list[str] | None,
+) -> PointwiseResult:
+    """Count a missing answer as zero and leave an unsuccessful judge call unscored."""
+    if not answer:
+        return PointwiseResult(failed=False, score=0.0)
+    grade = judge.pointwise(query, answer, reference, tool_trace=tools)
+    return PointwiseResult(failed=True) if grade.failed else grade
+
+
+def _judge_one(
+    b: RunResult | None,
+    a: RunResult,
+    judge: Judge,
+    *,
+    category: str,
+    pointwise: bool,
+    redact: bool,
+) -> JudgedScenario:
+    """Pairwise (when a baseline result exists) + pointwise for one scenario."""
+    red = redact_for_judge if redact else (lambda x: x)
+    query = str(a.structured_output.get("query") or (b.structured_output.get("query") if b else "") or "")
+    history = a.structured_output.get("history")
+    shown_query = red(f"{history}\n\nFinal question:\n{query}" if history else query) or ""
+    reference = red(a.structured_output.get("reference") or (b.structured_output.get("reference") if b else None))
+    js = _scenario_details(b, a, query, category)
+    after = (red(a.raw_output) or "") if _answered(a) else ""
+    before = None
     if b is not None:
-        blind = judge.pairwise_blind(shown_query, answer_b, answer_a, reference)  # A=before, B=after
-        js.rationale_ab = blind.order_ab.rationale
-        js.rationale_ba = blind.order_ba.rationale
-        if blind.failed:
-            js.verdict = "failed"
-        elif blind.positional_disagreement:
-            js.verdict = "unsure"
-        else:
-            js.verdict = _VERDICT_BY_WINNER[blind.winner]
-    else:
-        js.verdict = "tie"  # nothing to compare against; pointwise only
+        before = (red(b.raw_output) or "") if _answered(b) else ""
+    js.verdict = _compare_answers(judge, js, shown_query, before, after, reference)
 
     if pointwise:
-        pa = judge.pointwise(shown_query, answer_a, reference, tool_trace=js.tools_after)
-        if not pa.failed:
-            js.score_after, js.rationale_after = pa.score, pa.rationale
-            js.criteria_after, js.hallucination_after = pa.criteria, pa.hallucination
-        if b is not None:
-            pb = judge.pointwise(shown_query, answer_b, reference, tool_trace=js.tools_before)
-            if not pb.failed:
-                js.score_before, js.rationale_before = pb.score, pb.rationale
-                js.criteria_before, js.hallucination_before = pb.criteria, pb.hallucination
+        grade = _grade_answer(judge, shown_query, after, reference, js.tools_after)
+        js.score_after, js.rationale_after = grade.score, grade.rationale
+        js.criteria_after, js.hallucination_after = grade.criteria, grade.hallucination
+        if before is not None:
+            grade = _grade_answer(judge, shown_query, before, reference, js.tools_before)
+            js.score_before, js.rationale_before = grade.score, grade.rationale
+            js.criteria_before, js.hallucination_before = grade.criteria, grade.hallucination
+    if not after:
+        js.rationale_after = "no answer (scenario failed or returned nothing)"
     return js
 
 

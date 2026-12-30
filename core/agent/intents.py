@@ -8,6 +8,7 @@ import re
 from enum import StrEnum
 
 from core.agent.constants import URL_PATTERN, is_result_reference, mentions_local_documents
+from core.agent.memory_forget import unsupported_forget_notice
 from core.robustness import normalize_query_text
 
 # Keywords that trigger automatic intel extraction ("merke dir diese email").
@@ -91,6 +92,8 @@ def session_route(query: str) -> SessionRoute | None:
     query = normalize_query_text(query)
     if query.startswith("<"):
         return SessionRoute.CONTEXT
+    if unsupported_forget_notice(query):
+        return SessionRoute.MEMORY
     if mentions_local_documents(query.lower()):
         return SessionRoute.DOCUMENTS
     if is_result_reference(query):

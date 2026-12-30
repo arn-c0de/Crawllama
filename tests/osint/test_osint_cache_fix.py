@@ -7,10 +7,11 @@ Goal:
 This test is fully mocked to avoid network/LLM dependencies and CI timeouts.
 """
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 
-def test_osint_results_are_referenced_after_osint_search(monkeypatch):
+def test_osint_results_are_referenced_after_osint_search(monkeypatch, make_agent, tmp_path):
+    monkeypatch.chdir(tmp_path)
     # Mock web search results returned by tools.web_search.search_with_fallback
     fake_results = [
         {
@@ -44,29 +45,10 @@ def test_osint_results_are_referenced_after_osint_search(monkeypatch):
     mock_llm = Mock()
     mock_llm.generate = Mock(return_value="Summary")
 
-    with patch("core.llm_client.OllamaClient", return_value=mock_llm):
-        from core.agent import SearchAgent
+    agent = make_agent(llm=mock_llm, model="test")
+    agent.query("site:python.org")
+    assert agent.session.last_search_results[0]["url"] == "https://www.python.org/"
 
-        config = {
-            "llm": {"provider": "ollama", "model": "test", "stream": False},
-            "search": {"region": "de-de", "max_results": 5},
-            "osint": {"max_results": 5, "safesearch": "strict"},
-            "cache": {"enabled": False},
-            "rag": {"enabled": False},
-            "security": {"max_context_length": 2000},
-            "paths": {"session_file": "data/session.json"},
-        }
-
-        agent = SearchAgent(config=config, enable_web=True, debug=False)
-
-        # 1) Run an OSINT operator query (should store results in session).
-        agent.query("site:python.org")
-        assert agent.session.last_search_results
-        assert agent.session.last_search_results[0]["url"] == "https://www.python.org/"
-
-        # 2) Reference the previous result; should NOT say "No previous search results available".
-        resp = agent.query("quelle 1")
-        assert "No previous search results available" not in resp
-
-        # 3) Ensure we attempted to load the referenced page (mocked).
-        read_page_mock.assert_called()
+    response = agent.query("quelle 1")
+    assert "No previous search results available" not in response
+    read_page_mock.assert_called_once()

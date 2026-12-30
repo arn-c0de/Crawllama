@@ -146,14 +146,9 @@ def test_query_and_memory_endpoints_share_only_the_callers_notes(client):
         get_rbac_manager().revoke_role(bob_id)
 
 
-def test_query_cache_keys_are_scoped_to_api_sessions(tmp_path, monkeypatch):
+def test_query_cache_keys_are_scoped_to_api_sessions(tmp_path, make_agent):
     sessions = PrincipalSessions(base_dir=tmp_path / "sessions")
-    agent = SearchAgent.__new__(SearchAgent)
-    agent.cache = object()
-    agent.enable_web = True
-    for method in ("_is_result_reference", "_is_explicit_web_search_intent", "_depends_on_conversation"):
-        monkeypatch.setattr(agent, method, lambda query: False)
-
+    agent = make_agent(cache=object())
     agent.session = sessions.get("alice")
     assert agent._cache_policy("test question", True, False)[0]
     alice_key = agent._cache_policy("test question", True, False)[1]

@@ -14,9 +14,11 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from core.memory.constants import BY_NAME
 from utils.patterns import EMAIL_RE
 
 logger = logging.getLogger("crawllama")
+_RECALL_CATEGORIES = "|".join(map(re.escape, BY_NAME))
 
 # Mail providers: an address there is never published on the provider's own
 # site, so "site:gmail.com" would only filter out every useful result.
@@ -77,7 +79,7 @@ class SearchQuery:
     remember_value: str | None = None
     recall_category: str | None = None  # emails, phones, ips, usernames, domains, notes, all, search
     recall_query: str | None = None
-    forget_type: str | None = None  # email, phone, ip, username, category, all
+    forget_type: str | None = None  # email, phone, ip, username, domain, note, category, all
     forget_value: str | None = None
 
     def __repr__(self):
@@ -125,7 +127,7 @@ class OSINTQueryParser:
         # Only a whole-query command with a known category: "toyota recalled
         # cars" and "Recall election results 2024" are searches, not commands
         'recall': (
-            r'^\s*recall(?:\s+((?:email|phone|ip|username|domain|note)s?|all))?'
+            rf'^\s*recall(?:\s+({_RECALL_CATEGORIES}|all))?'
             r'(?:\s+search:(.+))?\s*$'
         ),
         'forget': r'(?<!\S)forget\s+(\w+):(?:(?<=note:)(.+)$|(\S+))'
@@ -220,12 +222,12 @@ class OSINTQueryParser:
         if recall_match:
             category = recall_match.group(1).lower() if recall_match.group(1) else 'all'
             # "recall email" means the emails category
-            parsed.recall_category = category if category == 'all' or category.endswith('s') else category + 's'
+            parsed.recall_category = category if category == 'all' else BY_NAME[category].plural
             parsed.recall_query = recall_match.group(2).strip() if recall_match.group(2) else None
             remaining = _cut(remaining, recall_match)
 
         # Forget
-        # type: email, phone, ip, username, category, all
+        # type: email, phone, ip, username, domain, note, category, all
         forget_type, forget_value, remaining = self._extract_typed_memory_operator('forget', remaining)
         if forget_type:
             parsed.forget_type, parsed.forget_value = forget_type, forget_value

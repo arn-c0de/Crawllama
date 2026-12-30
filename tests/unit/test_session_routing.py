@@ -5,27 +5,19 @@ import pytest
 
 from core.adaptive_hops import AdaptiveHopManager
 from core.adaptive_integration import AdaptiveQueryProcessor
-from core.agent.agent import SearchAgent
 from core.agent.constants import INJECTION_REFUSAL_MESSAGE
 from core.agent.intents import session_route
-from core.agent.session import SessionManager
 
 
 @pytest.fixture
-def agent(tmp_path, monkeypatch):
-    agent = SearchAgent.__new__(SearchAgent)
-    agent.config = {}
-    agent.session = SessionManager(tmp_path / "session.json")
+def agent(make_agent, monkeypatch):
+    agent = make_agent(cache=Mock())
     agent.session.set_search_results([
         {"title": name, "url": f"https://example.org/{name}"} for name in ("One", "Two", "Three")
     ], "examples")
-    agent.context_limit_small = 500
-    agent.cache = Mock()
-    agent.enable_web = True
     agent.tools_flow = Mock()
     agent.result_flow = Mock()
     agent.intel_flow = Mock()
-    agent.llm = Mock()
     agent.context_manager = Mock()
     agent.context_builder = Mock()
     monkeypatch.setattr("core.agent.agent.health_checker.is_healthy", Mock(side_effect=AssertionError))

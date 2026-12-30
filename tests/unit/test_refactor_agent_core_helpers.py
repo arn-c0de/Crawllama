@@ -1,5 +1,6 @@
 """Helpers introduced while refactoring the agent core."""
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 from core.adaptive_integration import AdaptiveQueryProcessor
 from core.agent import osint_flow
@@ -28,10 +29,9 @@ def _osint_flow(components, parsed):
 
 def test_osint_entities_are_processed_in_report_order(monkeypatch):
     monkeypatch.setattr(osint_flow.telemetry, "tool_span", lambda *a, **k: _NullSpan())
-    components = OSINTComponents(
-        parser=object(), compliance=object(), email="E", phone="P", domain="D", ip="I", username="U"
-    )
+    components = OSINTComponents(parser=object(), compliance=object())
     flow = _osint_flow(components, _parsed(username="bob", ip="1.1.1.1", email="a@b.de"))
+    flow._optional_component = Mock(side_effect=["E", "I", "U"])
     flow._process_email_intelligence = lambda value, intel: [f"email:{value}:{intel}"]
     flow._process_ip_intelligence = lambda value, intel: [f"ip:{value}:{intel}"]
     flow._process_username_intelligence = lambda value, intel: [f"user:{value}:{intel}"]
@@ -39,12 +39,25 @@ def test_osint_entities_are_processed_in_report_order(monkeypatch):
     assert flow.handle_osint_query("q").split("\n") == [
         "email:a@b.de:E", "ip:1.1.1.1:I", "user:bob:U", "stats",
     ]
+    assert flow._optional_component.call_args_list == [
+        call("EmailIntelligence"), call("IPIntelligence"), call("SocialIntelligence"),
+    ]
+
+
+def test_blocked_query_does_not_initialize_optional_components():
+    components = OSINTComponents(parser=object(), compliance=object())
+    flow = _osint_flow(components, _parsed(domain="example.org"))
+    flow._check_osint_compliance = lambda *args: "blocked"
+    flow._optional_component = Mock()
+    assert flow.handle_osint_query("q") == "blocked"
+    flow._optional_component.assert_not_called()
 
 
 def test_osint_entity_without_component_is_skipped(monkeypatch):
     monkeypatch.setattr(osint_flow.telemetry, "tool_span", lambda *a, **k: _NullSpan())
     components = OSINTComponents(parser=object(), compliance=object())  # email init failed
     flow = _osint_flow(components, _parsed(email="a@b.de"))
+    flow._optional_component = Mock(return_value=None)
 
     assert flow.handle_osint_query("q") == "No OSINT operators detected or processed.\nstats"
 

@@ -63,7 +63,6 @@ def test_model_selected_rag_also_requires_evidence():
     rag = Mock(return_value="No relevant documents found.")
     flow = _flow(rag)
     flow.agent._is_connection_analysis = lambda q: False
-    flow.agent._is_result_reference = lambda q: False
     flow.check_company_osint_intent = lambda q: False
     flow.decide_which_tool = Mock(return_value="rag_search")
     assert flow.query_with_tools("project milestones") == "No relevant documents found."

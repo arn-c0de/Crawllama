@@ -4,7 +4,7 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
-from core.agent.constants import DEFAULT_SEARCH_REGION, compaction_limits
+from core.agent.result_formatting import store_search_results
 
 logger = logging.getLogger("crawllama")
 
@@ -42,45 +42,23 @@ class SearchOSINTMixin:
         return response_parts
 
     def _execute_osint_search(self, search_query: str, parsed) -> list:
+        from tools.search_options import search_options
         from tools.search_ranking import resolve_region_from_preferences
         from tools.web_search import search_with_fallback
 
         response_parts = []
         osint_config = self.agent.config.get("osint", {})
-        search_config = self.agent.config.get("search", {})
-        max_results = osint_config.get("max_results", 25)
-        default_region = search_config.get("region", DEFAULT_SEARCH_REGION)
-        safesearch = osint_config.get("safesearch", "strict")
-        ranking_profile = osint_config.get(
-            "ranking_profile",
-            search_config.get("ranking_profile", "osint")
-        )
-        region = resolve_region_from_preferences(
-            default_region=default_region,
+        options = search_options(self.agent.config, osint=True)
+        options["region"] = resolve_region_from_preferences(
+            default_region=options["region"],
             region=getattr(parsed, "region", None),
             country=getattr(parsed, "country", None),
             lang=getattr(parsed, "lang", None),
         )
 
-        logger.info(
-            f"Executing OSINT search (max_results={max_results}, region={region}, safesearch={safesearch})"
-        )
-        results = search_with_fallback(
-            search_query,
-            max_results=max_results,
-            region=region,
-            safesearch=safesearch,
-            ranking_profile=ranking_profile,
-        )
-
-        if results:
-            context_results = self.agent._store_compact_search_results(
-                results,
-                search_query,
-                **compaction_limits(osint_config),
-                label="OSINT search",
-            )
-
+        results = search_with_fallback(search_query, **options)
+        context_results = store_search_results(self.agent.session, results, search_query, osint_config)
+        if context_results:
             response_parts.append("\n**Search Results:**")
             for i, result in enumerate(context_results, 1):
                 response_parts.append(f"\n[{i}] **{result.get('title', 'No Title')}**")

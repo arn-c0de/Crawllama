@@ -30,15 +30,9 @@ from cli.bootstrap import (
     _clean_cache_on_startup,
     _configure_logging,
     _handle_unavailable_ollama,
-    _initialize_tor_mode_or_exit,
-    _load_and_adjust_config,
     _require_config_file,
     _verify_ollama_model_installed,
     clear_configured_cache,
-    model_override_cleared,
-    set_session_config,
-    startup_check,
-    stop_ollama_model,
 )
 from cli.commands import (
     _handle_interactive_command,
@@ -47,9 +41,12 @@ from cli.commands import (
     _report_unknown_command,
     _show_session_conflict,
 )
+from cli.config import apply_model_override, load_and_adjust_config, set_session_config
 from cli.errors import CrawllamaException
+from cli.ollama import stop_ollama_model
 from cli.plugin_commands import load_cli_plugins, restart_cli_plugins, shutdown_cli_plugins
 from cli.providers import configured_provider
+from cli.startup_checks import _initialize_tor_mode_or_exit, startup_check
 from cli.ui import console
 from core.agent import SearchAgent
 from core.agent.constants import has_osint_operators
@@ -514,10 +511,8 @@ def _load_runtime_config(args: argparse.Namespace) -> dict:
     Shared by startup and the /settings restart, so a provider switch gets the
     same token/context adjustments after a restart as on a fresh start.
     """
-    config = _load_and_adjust_config(args.config)
-    # /model or /settings picked another model: the startup flag no longer applies
-    if args.model and not model_override_cleared():
-        config.setdefault("llm", {})["model"] = args.model
+    config = load_and_adjust_config(args.config)
+    apply_model_override(config)
     return config
 
 
@@ -553,7 +548,8 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
     """Own the active clients until exit and retire each replaced group once."""
     try:
         while True:
-            running_config = agent.config
+            # Interactive edits replace whole sections on the shared dictionary.
+            running_config = agent.config.copy()
             if interactive_mode(agent, adaptive_processor, multihop_agent) != "RESTART":
                 return
 
@@ -568,7 +564,8 @@ def _run_interactive_with_restart(args: argparse.Namespace, agent: SearchAgent,
             except Exception as exc:
                 # The settings command may already have published a new config.
                 # The clients still use the old one until a restart succeeds.
-                agent.config = running_config
+                agent.config.clear()
+                agent.config.update(running_config)
                 console.print(f"[red]Error restarting ({type(exc).__name__})[/red]")
                 console.print("[yellow]Continuing with old agents. Saved settings remain on disk.[/yellow]\n")
                 continue

@@ -9,13 +9,9 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from _version import __version__ as VERSION
-from cli.bootstrap import (
-    _with_default_tag,
-    active_config_path,
-    fetch_local_ollama_models,
-    save_config,
-)
+from cli.config import active_config_path, save_config
 from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
+from cli.ollama import fetch_local_ollama_models, with_default_tag
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.providers import configured_provider, valid_model_name
 from cli.settings_editor import edit_settings, show_settings
@@ -348,7 +344,9 @@ def _commit_settings(agent: SearchAgent, edited: dict) -> bool:
     """Publish the new settings only after the config file has been replaced."""
     if not save_config(edited, active_config_path(), previous=agent.config):
         return False
-    agent.config = edited
+    # Both tool registries and the adaptive agent share this top-level dict.
+    # Publish only after saving, and keep their reference live.
+    agent.config.update(edited)
     return True
 
 
@@ -391,8 +389,8 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
         return None
 
     current = str(current)
-    current_tag = _with_default_tag(current) if local else current
-    wanted_tag = _with_default_tag(wanted) if local else wanted
+    current_tag = with_default_tag(current) if local else current
+    wanted_tag = with_default_tag(wanted) if local else wanted
     if wanted and wanted_tag == current_tag:
         console.print(f"[yellow]Model is already {escape(current)}.[/yellow]")
         return None
@@ -403,7 +401,7 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
         console.print(f"[cyan]Model:[/cyan]    [bold]{escape(current)}[/bold]")
         if installed:
             lines = "\n".join(
-                f"  {'[green]*[/green]' if _with_default_tag(m) == current_tag else ' '} {escape(m)}"
+                f"  {'[green]*[/green]' if with_default_tag(m) == current_tag else ' '} {escape(m)}"
                 for m in installed
             )
             console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
@@ -414,7 +412,7 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
             console.print("[yellow]No Ollama models installed.[/yellow]")
         return None
 
-    if local and not error and wanted_tag not in {_with_default_tag(m) for m in installed}:
+    if local and not error and wanted_tag not in {with_default_tag(m) for m in installed}:
         console.print(
             f"[red]Model '{wanted}' is not installed.[/red] "
             f"[dim]Run: ollama pull {wanted}[/dim]"

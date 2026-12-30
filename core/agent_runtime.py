@@ -8,7 +8,7 @@ logger = logging.getLogger("crawllama")
 
 
 def close_clients(*clients: Any, keep: tuple = ()) -> None:
-    """Release distinct model clients independently, including shared classifiers."""
+    """Release distinct clients and tool registries independently."""
     seen = {id(client) for client in keep}
     for client in clients:
         if client is None or id(client) in seen:
@@ -19,12 +19,18 @@ def close_clients(*clients: Any, keep: tuple = ()) -> None:
             if callable(close):
                 close()
         except Exception as exc:
-            logger.warning("Model client cleanup failed (%s)", type(exc).__name__)
+            logger.warning("Agent resource cleanup failed (%s)", type(exc).__name__)
 
 
 def _clients(agent, multihop, processor) -> tuple:
     manager = getattr(processor, "adaptive_manager", None)
-    return tuple(getattr(owner, "llm", None) for owner in (agent, multihop, manager))
+    return (
+        getattr(agent, "llm", None),
+        getattr(multihop, "llm", None),
+        getattr(manager, "llm", None),
+        getattr(agent, "tool_registry", None),
+        getattr(multihop, "tool_registry", None),
+    )
 
 
 def release_agents(agent, multihop=None, processor=None, *, replacement: tuple | None = None) -> None:

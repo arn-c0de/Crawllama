@@ -94,13 +94,15 @@ def test_restart_failure_keeps_original_config_and_clients_until_exit(monkeypatc
     old = group()
     new = group()
     seen = []
+    registry_config = old[0].config
 
     def interact(agent, processor, reasoning):
         seen.append(agent)
         if len(seen) == 1:
-            agent.config = {"model": "pending"}
+            agent.config.update({"model": "pending", "search": {"region": "de-de"}})
             return "RESTART"
         if len(seen) == 2:
+            assert agent.config is registry_config
             assert agent.config == {"model": "active"}
             agent.llm.close.assert_not_called()
             return "RESTART"

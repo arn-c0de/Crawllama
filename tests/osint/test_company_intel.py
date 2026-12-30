@@ -22,7 +22,7 @@ def test_extract_company_name():
 
 
 def test_analyze_company_with_mocked_search(monkeypatch):
-    def fake_search(query, max_results, region, safesearch, ranking_profile):
+    def fake_search(query, **options):
         if "CEO OR CFO" in query:
             return [
                 {
@@ -78,7 +78,7 @@ def test_analyze_company_with_mocked_search(monkeypatch):
 
 
 def test_category_dedup_keeps_specialized_category(monkeypatch):
-    def fake_search(query, max_results, region, safesearch, ranking_profile):
+    def fake_search(query, **options):
         if "CEO OR CFO" in query:
             return [{
                 "title": "ExampleCorp appoints CEO",
@@ -107,7 +107,7 @@ def test_category_dedup_keeps_specialized_category(monkeypatch):
 
 
 def test_risk_category_filters_irrelevant_results(monkeypatch):
-    def fake_search(query, max_results, region, safesearch, ranking_profile):
+    def fake_search(query, **options):
         if "lawsuit OR fine OR sanction OR compliance" in query:
             return [{
                 "title": "examplecorp.de - ExampleCorp",

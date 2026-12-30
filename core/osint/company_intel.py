@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from functools import cached_property
 from urllib.parse import urlparse
 
-from core.osint.domain_intel import DomainIntelligence
-from tools.search_ranking import DEFAULT_REGION, resolve_region_from_preferences
+from tools.search_options import SearchOptions, search_options
+from tools.search_ranking import resolve_region_from_preferences
 from tools.web_search import search_with_fallback
 from utils.patterns import unique_by_url
 from utils.validators import host_matches_domain, url_host
@@ -189,7 +190,12 @@ class CompanyIntelligence:
 
     def __init__(self, config: dict | None = None):
         self.config = config or {}
-        self.domain_intelligence = DomainIntelligence()
+
+    @cached_property
+    def domain_intelligence(self):
+        from core.osint.domain_intel import DomainIntelligence
+
+        return DomainIntelligence()
 
     @staticmethod
     def is_company_intent(query: str) -> bool:
@@ -288,33 +294,21 @@ class CompanyIntelligence:
             "domain_intelligence": domain_intel,
         }
 
-    def _build_search_params(self, query: str) -> dict:
-        """Resolve search configuration (region, safesearch, etc.) for one analysis run."""
-        osint_config = self.config.get("osint", {})
-        search_config = self.config.get("search", {})
-        return {
-            "max_results": min(max(5, osint_config.get("context_max_results", 6)), 10),
-            "region": resolve_region_from_preferences(
-                default_region=search_config.get("region", DEFAULT_REGION),
-                region=self._extract_inline_operator(query, "region"),
-                country=self._extract_inline_operator(query, "country"),
-                lang=self._extract_inline_operator(query, "lang"),
-            ),
-            "safesearch": osint_config.get("safesearch", "strict"),
-            "ranking_profile": osint_config.get(
-                "ranking_profile",
-                search_config.get("ranking_profile", "osint"),
-            ),
-        }
+    def _build_search_params(self, query: str) -> SearchOptions:
+        """Company discovery limits the number of sources for each category."""
+        options = search_options(self.config, osint=True)
+        context_limit = self.config.get("osint", {}).get("context_max_results", 6)
+        options["max_results"] = min(max(5, context_limit), 10)
+        options["region"] = resolve_region_from_preferences(
+            default_region=options["region"],
+            region=self._extract_inline_operator(query, "region"),
+            country=self._extract_inline_operator(query, "country"),
+            lang=self._extract_inline_operator(query, "lang"),
+        )
+        return options
 
-    def _search(self, search_query: str, search_params: dict) -> list[dict]:
-        return search_with_fallback(
-            search_query,
-            max_results=search_params["max_results"],
-            region=search_params["region"],
-            safesearch=search_params["safesearch"],
-            ranking_profile=search_params["ranking_profile"],
-        ) or []
+    def _search(self, search_query: str, search_params: SearchOptions) -> list[dict]:
+        return search_with_fallback(search_query, **search_params) or []
 
     def _run_discovery_searches(self, company_name, name_parts, search_params):
         """Run the per-category discovery searches and collect filtered sources."""
@@ -397,7 +391,7 @@ class CompanyIntelligence:
                 sources.append(source)
         return sources
 
-    def format_report(self, data: dict) -> str:
+    def format_report(self, data: dict, *, sources: list[dict] | None = None) -> str:
         if data.get("error"):
             return f"⚠️ Company intelligence failed: {data['error']}"
 
@@ -419,27 +413,29 @@ class CompanyIntelligence:
             else:
                 lines.append(f"- {empty_line}")
 
-        lines.extend(self._format_source_lines(data.get("sources_by_category", {})))
+        if sources is None:
+            sources = self.report_sources(data)
+        lines.extend(self._format_source_lines(sources))
 
         return "\n".join(lines)
 
-    def _format_source_lines(self, sources_by_category: dict) -> list[str]:
-        """The report's "Sources" section: unique URLs across all categories."""
-        # Aggregate sources from all categories, preserving insertion order.
-        all_sources = list(unique_by_url(
-            src for cat in _REPORT_SOURCE_CATEGORIES for src in sources_by_category.get(cat, [])
+    def report_sources(self, data: dict) -> list[dict]:
+        """Determine the exact ordered references shared by the report and session."""
+        by_category = data.get("sources_by_category", {})
+        sources = list(unique_by_url(
+            {**src, "category": category}
+            for category in _REPORT_SOURCE_CATEGORIES
+            for src in by_category.get(category, []) if isinstance(src, dict)
         ))
-        if not all_sources:
+        preferred = [src for src in sources if not self._is_low_value_source(src["url"])]
+        return preferred[:_MAX_REPORT_SOURCES] or sources[:_MAX_LOW_VALUE_SOURCES]
+
+    @staticmethod
+    def _format_source_lines(sources: list[dict]) -> list[str]:
+        if not sources:
             return []
-
-        # Prefer non-directory/non-proxy sources in visible report output.
-        preferred_sources = [
-            src for src in all_sources if not self._is_low_value_source(src.get("url", ""))
-        ]
-        display_sources = preferred_sources or all_sources[:_MAX_LOW_VALUE_SOURCES]
-
         lines = ["\n### Sources"]
-        for idx, src in enumerate(display_sources[:_MAX_REPORT_SOURCES], 1):
+        for idx, src in enumerate(sources, 1):
             snippet = src.get("snippet", "").strip()
             lines.append(f"{idx}. **[{src.get('category', '')}] {src.get('title', 'No title')}**")
             lines.append(f"   {src.get('url', '')}")

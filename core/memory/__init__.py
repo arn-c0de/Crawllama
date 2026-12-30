@@ -8,22 +8,16 @@ Security Features:
 - Global entry limits as fallback
 - User ID tracking for all entries
 """
-
-from .constants import (
-    CATEGORIES,
-    DEFAULT_GLOBAL_LIMIT,
-    DEFAULT_PER_USER_LIMIT,
-    DEFAULT_USER_ID,
-)
-from .store import MemoryStore, get_memory_store
-
-__all__ = [
-    "MemoryStore",
-    "get_memory_store",
-    "DEFAULT_PER_USER_LIMIT",
-    "DEFAULT_GLOBAL_LIMIT",
-    "DEFAULT_USER_ID",
-    "CATEGORIES",
-]
+from core._exports import lazy_exports
 
 __version__ = "2.0.0"
+_EXPORTS = {
+    "MemoryStore": ".store",
+    "get_memory_store": ".store",
+    "DEFAULT_PER_USER_LIMIT": ".constants",
+    "DEFAULT_GLOBAL_LIMIT": ".constants",
+    "DEFAULT_USER_ID": ".constants",
+    "CATEGORIES": ".constants",
+}
+__all__ = list(_EXPORTS)
+__getattr__ = lazy_exports(__name__, _EXPORTS)

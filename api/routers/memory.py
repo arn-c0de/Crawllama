@@ -7,35 +7,26 @@ from typing import TypeVar
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from api import runtime
-from api.constants import MEMORY_CATEGORY_SINGULAR
 from api.dependencies import USER_WRITE, check_rate_limit, get_principal_id
 from api.errors import http_errors, require_available
 from api.models import ForgetRequest, MemoryRequest
 from api.validation import validate_memory_category
+from core.memory.constants import BY_NAME
 from core.memory_store import MemoryStore, get_memory_store
 
 router = APIRouter()
 T = TypeVar("T")
 
-# Store method name patterns per singular category ("{}" is the category name)
-_METHOD_PATTERNS = {
-    'remember': 'remember_{}',
-    'recall': 'get_all_{}s',
-    'forget': 'forget_{}',
-}
-# Notes have their own "add" verb instead of remember_note()
-_METHOD_OVERRIDES = {('remember', 'note'): 'add_note'}
-
 
 def _store_method(store: MemoryStore, action: str, category: str):
     """Resolve the memory-store method for an action on a category, or raise 400."""
-    singular = MEMORY_CATEGORY_SINGULAR.get(category.lower())
-    if singular is None:
+    spec = BY_NAME.get(category.lower())
+    if spec is None or action not in {"remember", "recall", "forget"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported category for {action}: {category}"
         )
-    name = _METHOD_OVERRIDES.get((action, singular), _METHOD_PATTERNS[action].format(singular))
+    name = getattr(spec, action)
     return getattr(store, name)
 
 

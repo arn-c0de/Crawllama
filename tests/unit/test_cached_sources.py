@@ -3,7 +3,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.agent.agent import SearchAgent
 from core.agent.response_cache import cache_entry, restore_answer
 from core.agent.session import SessionManager
 from core.cache import CacheManager
@@ -17,16 +16,9 @@ SOURCES = [
 
 
 @pytest.fixture
-def agent(tmp_path, monkeypatch):
-    agent = SearchAgent.__new__(SearchAgent)
-    agent.config = {}
-    agent.session = SessionManager(tmp_path / "session.json")
-    agent.context_limit_small = 500
-    agent.enable_web = True
-    agent.cache = CacheManager(str(tmp_path / "cache"))
+def agent(tmp_path, make_agent):
+    agent = make_agent(cache=CacheManager(str(tmp_path / "cache")))
     agent.tools_flow = Mock()
-    agent.tools_flow.is_explicit_web_search_intent.return_value = False
-    monkeypatch.setattr("core.agent.agent.health_checker.is_healthy", lambda _: True)
     return agent
 
 
@@ -140,3 +132,36 @@ def test_adaptive_retry_discards_sources_pages_and_export_from_failed_turn(agent
     assert disk.load()
     assert disk.conversation_history == session.conversation_history
     assert disk.last_search_results == []
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_cache_follows_active_provider_and_model_across_restarts(make_agent, tmp_path, tools):
+    def ask(provider, model, answer):
+        agent = make_agent(provider=provider, model=model, cache=CacheManager(str(tmp_path / "cache")))
+        agent._dispatch_query = Mock(return_value=answer)
+        # A settings edit alone must not change the active cache identity.
+        agent.config["llm"].update(provider="pending", model="pending")
+        result = agent.query(QUESTION, use_tools=tools)
+        return result, agent.last_query_cached, agent._dispatch_query.call_count
+
+    assert ask("ollama", "qwen3:8b", "first") == ("first", False, 1)
+    assert ask("OLLAMA", "qwen3:8b", "unused") == ("first", True, 0)
+    assert ask("ollama", "llama3:8b", "second") == ("second", False, 1)
+    assert ask("groq", "llama3:8b", "third") == ("third", False, 1)
+
+
+@pytest.mark.parametrize(("setting", "value"), [
+    ("region", "us-en"), ("safesearch", "strict"), ("ranking_profile", "osint"),
+    ("provider", "brave"), ("fallback_providers", []), ("max_results", 4),
+    ("session_max_results", 3), ("context_max_results", 4), ("max_snippet_chars", 10),
+])
+def test_changed_search_preferences_do_not_replay_an_old_answer(agent, setting, value):
+    agent.tools_flow.query_with_tools.side_effect = ["first", "new"]
+    direct_key = agent._cache_policy(QUESTION, False, False)[1]
+    assert agent.query(QUESTION) == "first"
+    assert agent.query(QUESTION) == "first" and agent.last_query_cached
+    agent.config["search"] = {setting: value}
+    assert agent.query(QUESTION) == "new" and not agent.last_query_cached
+    assert agent._cache_policy(QUESTION, False, False)[1] == direct_key
+    agent.config["search"] = {}
+    assert agent.query(QUESTION) == "first" and agent.last_query_cached

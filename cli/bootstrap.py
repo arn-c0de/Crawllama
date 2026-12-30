@@ -1,17 +1,23 @@
-"""Startup bootstrap for the CLI: config loading, provider setup, env checks."""
-import json
+"""Interactive provider setup, startup guidance, logging and cache maintenance."""
 import logging
-import os
 import sys
-import time
-from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 
 from rich.panel import Panel
 from rich.prompt import Prompt
 
+from cli.config import (
+    active_config_path,
+    adjust_config_for_provider,
+    config_for_saving,
+    load_config,
+    model_override_cleared,
+    save_config,
+    set_session_config,
+)
 from cli.errors import CrawllamaException
+from cli.ollama import fetch_local_ollama_models, stop_ollama_model, with_default_tag
 from cli.providers import (
     DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL,
@@ -19,435 +25,29 @@ from cli.providers import (
     PROVIDERS,
     SUGGESTED_OLLAMA_MODELS,
     api_key_env_var,
-    configured_provider,
     needs_api_key,
-    ollama_base_url,
     print_provider_overview,
     valid_model_name,
 )
+from cli.startup_checks import _check_ollama_connection, startup_check
 from cli.ui import confirm, console
-from core.ollama_http import InvalidEndpoint, failure_message, json_object, normalize_base_url, retryable, unload_model
-from utils.config_file import (
-    ConfigConflict,
-    locked_config,
-    read_config,
-    read_config_snapshot,
-    same_setting,
-    stage_config,
-    validate_setting,
-)
+from core.ollama_http import InvalidEndpoint, normalize_base_url
 from utils.logger import Logger
-from utils.private_files import file_revision, private_file_writer
 
-logger = logging.getLogger(__name__)
-
-# llm.max_tokens defaults; a value on the wrong side marks a provider switch
-DEFAULT_OLLAMA_TOKENS = 16000
-DEFAULT_CLOUD_TOKENS = 2048
-
-# Token/context limits applied when the provider type (local vs cloud) changes
-_OLLAMA_LIMITS = {
-    "max_tokens": DEFAULT_OLLAMA_TOKENS,
-    "max_context_length": 16000,
-    "context_limits": {
-        "small": 4000,
-        "medium": 6000,
-        "large": 8000,
-        "xlarge": 12000,
-        "max_storage": 8000,
-    },
-}
-_CLOUD_LIMITS = {
-    "max_tokens": DEFAULT_CLOUD_TOKENS,
-    "max_context_length": 6000,
-    "context_limits": {
-        "small": 1500,
-        "medium": 2500,
-        "large": 3500,
-        "xlarge": 5000,
-        "max_storage": 3000,
-    },
-}
-
-_CHECK_OK = {"status": True, "error_msg": ""}
-
-# Timeouts (seconds) for requests to the local Ollama server
-_OLLAMA_LIST_TIMEOUT = 3
-_OLLAMA_STATUS_TIMEOUT = 5
-_OLLAMA_UNLOAD_TIMEOUT = 30
-# Attempts of the startup connection check and the pause between them
-_OLLAMA_CHECK_ATTEMPTS = 2
-_OLLAMA_CHECK_RETRY_DELAY = 1
+# Keep the public bootstrap imports available to existing CLI callers.
+__all__ = [
+    "CrawllamaException", "active_config_path", "adjust_config_for_provider",
+    "clear_configured_cache", "config_for_saving", "fetch_local_ollama_models",
+    "load_config", "model_override_cleared", "save_config", "set_session_config",
+    "startup_check", "stop_ollama_model",
+]
 
 # Longest error excerpt shown in the model hints
 _ERROR_PREVIEW_CHARS = 120
 _PANEL_RULE = "=" * 70
 
 
-def _check_passed() -> dict:
-    """Result of a passed startup check."""
-    return dict(_CHECK_OK)
-
-
-def _check_failed(message: str) -> dict:
-    """Result of a failed startup check."""
-    return {"status": False, "error_msg": message}
-
-
-def _ollama_get_json(base_url: str, path: str, timeout: float) -> dict:
-    """Fetch one complete JSON object and always release its connection."""
-    import requests
-
-    with closing(requests.get(f"{base_url}{path}", timeout=timeout)) as response:
-        response.raise_for_status()
-        return json_object(response)
-
-
-def _ollama_model_names(payload: dict, *, include_aliases: bool = False) -> list[str]:
-    """Collect names from the tags or running-models endpoint in server order."""
-    if not isinstance(payload, dict):
-        raise ValueError("Expected an Ollama model list")
-    rows = payload.get("models")
-    if payload.get("error") or not isinstance(rows, list):
-        raise ValueError("Invalid Ollama model list")
-    names = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        for key in ("name", "model"):
-            value = row.get(key)
-            if isinstance(value, str) and valid_model_name(value.strip()):
-                names[value.strip()] = None
-                if not include_aliases:
-                    break
-    if rows and not names:
-        raise ValueError("Ollama returned no usable model names")
-    return list(names)
-
-
-def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
-    """Fetch locally downloaded Ollama models from Ollama API."""
-    try:
-        base_url = ollama_base_url(config.get("llm", {}))
-        payload = _ollama_get_json(base_url, "/api/tags", _OLLAMA_LIST_TIMEOUT)
-        return _ollama_model_names(payload), ""
-    except Exception as e:
-        return [], failure_message(e)
-
-
-def _with_default_tag(model: str) -> str:
-    """Ollama lists "llama3.1" as "llama3.1:latest"."""
-    return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
-
-
-def stop_ollama_model(config: dict) -> None:
-    """Unload the configured Ollama model from RAM/VRAM now (``--stop``).
-
-    Ollama keeps a model loaded for ``keep_alive`` after the last request;
-    this frees the memory right away. Ollama itself keeps running.
-    Raises CrawllamaException when Ollama cannot be reached or refuses.
-    """
-    import requests
-
-    llm_config = config.get("llm", {})
-    if configured_provider(config) != "ollama":
-        console.print(
-            f"[yellow]--stop only applies to Ollama; the provider is "
-            f"'{llm_config.get('provider')}'. Nothing to unload.[/yellow]"
-        )
-        return
-
-    model = llm_config.get("model")
-    if not isinstance(model, str) or not valid_model_name(model.strip()):
-        raise CrawllamaException("No model set in llm.model, nothing to unload", 1)
-
-    model = model.strip()
-    try:
-        base_url = ollama_base_url(llm_config)
-        running = _ollama_get_json(base_url, "/api/ps", _OLLAMA_STATUS_TIMEOUT)
-        loaded = {_with_default_tag(name) for name in _ollama_model_names(running, include_aliases=True)}
-    except Exception as e:
-        raise CrawllamaException(failure_message(e), 1) from None
-
-    if _with_default_tag(model) not in loaded:
-        console.print(f"[green][OK] Model '{model}' is not loaded, nothing to unload.[/green]")
-        others = sorted(loaded)
-        if others:
-            console.print(f"[dim]Other loaded models: {', '.join(others)}[/dim]")
-        return
-
-    try:
-        unload_model(requests.post, base_url, model, _OLLAMA_UNLOAD_TIMEOUT)
-    except Exception as e:
-        raise CrawllamaException(
-            f"Could not unload '{model}'. {failure_message(e)}", 1
-        ) from None
-    console.print(f"[green][OK] Unloaded '{model}' from memory (Ollama keeps running).[/green]")
-
-
-def load_config(config_path: str = "config.json") -> dict:
-    """Load configuration from JSON file."""
-    try:
-        return read_config(config_path)
-    except FileNotFoundError:
-        raise CrawllamaException(f"Config file not found: {config_path}", 1) from None
-    except json.JSONDecodeError as e:
-        raise CrawllamaException(f"Invalid JSON in config file at line {e.lineno}, column {e.colno}", 1) from e
-    except (ValueError, OSError) as exc:
-        raise CrawllamaException(f"Cannot read configuration ({type(exc).__name__})", 1) from exc
-
-
-def adjust_config_for_provider(config: dict) -> dict:
-    """
-    Automatically adjust token limits based on LLM provider.
-
-    Local models (Ollama): High limits (16000+ tokens, large context)
-    Cloud APIs (OpenAI, Anthropic, Groq): Lower limits (4096 tokens, smaller context)
-
-    Note: Adjusts if max_tokens doesn't match the provider's expected default.
-
-    Args:
-        config: Configuration dictionary
-
-    Returns:
-        Modified config with adjusted limits
-    """
-    provider = configured_provider(config)
-    current_max_tokens = config.get("llm", {}).get("max_tokens")
-
-    if provider == "ollama":
-        # Only the other provider's untouched default marks a provider switch;
-        # a value the user chose (e.g. 2000 on a CPU-only machine) is kept.
-        limits = _OLLAMA_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_CLOUD_TOKENS
-    else:
-        # For cloud providers, if max_tokens is too high (ollama default), adjust it
-        limits = _CLOUD_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_OLLAMA_TOKENS
-
-    if needs_adjustment:
-        config.setdefault("llm", {})["max_tokens"] = limits["max_tokens"]
-        config.setdefault("security", {})["max_context_length"] = limits["max_context_length"]
-        config["context_limits"] = dict(limits["context_limits"])
-
-    return config
-
-
-# What the running CLI session was started with, set once by main():
-# the --config path and the --model override (session-only, never saved).
-_session: dict = {"config_path": "config.json", "model_override": None, "override_cleared": False}
-
-
-def set_session_config(config_path: str, model_override: str | None = None) -> None:
-    """Remember the active config file and the --model override of this session."""
-    _session.update(config_path=config_path, model_override=model_override or None, override_cleared=False)
-
-
-def active_config_path() -> str:
-    """The config file this session was started with (``--config``)."""
-    return _session["config_path"]
-
-
-def model_override_cleared() -> bool:
-    """True once the user picked another model in the session (/model, /settings)."""
-    return _session["override_cleared"]
-
-
-def _record_model_choice(config: dict) -> None:
-    override = _session["model_override"]
-    if override and config.get("llm", {}).get("model") != override:
-        _session["override_cleared"] = True
-
-
-def config_for_saving(config: dict) -> dict:
-    """Preserve the file model when exporting an already accepted session config."""
-    _record_model_choice(config)
-    if not _session["model_override"] or model_override_cleared():
-        return config
-    stored = load_config(active_config_path()).get("llm", {})
-    llm = dict(config["llm"])
-    if "model" in stored:
-        llm["model"] = stored["model"]
-    else:
-        llm.pop("model", None)
-    return {**config, "llm": llm}
-
-
-def _merge_edits(stored: dict, previous: dict, edited: dict, *, section: str = "") -> None:
-    """Merge a partial edit without overwriting a concurrent change to the same field."""
-    for key, value in edited.items():
-        if key in previous and same_setting(previous[key], value):
-            continue
-        validate_setting(section.removesuffix("."), key, value)
-        if isinstance(value, dict):
-            current = stored.setdefault(key, {})
-            old = previous.get(key, {})
-            if not isinstance(current, dict) or not isinstance(old, dict):
-                raise ConfigConflict("Configuration section changed type")
-            _merge_edits(current, old, value, section=f"{section}{key}.")
-            continue
-        override = (
-            section == "llm." and key == "model" and _session.get("model_override")
-            and not model_override_cleared() and previous.get(key) == _session["model_override"]
-        )
-        if key in previous and key in stored and not override:
-            if not same_setting(stored[key], previous[key]) and not same_setting(stored[key], value):
-                raise ConfigConflict("Setting changed on disk. Reload before editing.")
-        stored[key] = value
-
-
-def save_config(config: dict, config_path: str = "config.json", *, previous: dict | None = None) -> bool:
-    """Serialize full saves and interactive merges with other configuration writers."""
-    try:
-        with locked_config(config_path) as path:
-            if previous is None:
-                output, revision = config, file_revision(path)
-            else:
-                output, revision = read_config_snapshot(path)
-                _merge_edits(output, previous, config)
-            with private_file_writer(path) as stream:
-                stage_config(stream, output, path, revision)
-    except ConfigConflict:
-        console.print("[red][X] Configuration changed or is busy. Reload and retry.[/red]")
-        return False
-    except (OSError, TypeError, ValueError, RecursionError) as exc:
-        console.print(f"[red][X] Error saving configuration ({type(exc).__name__})[/red]")
-        return False
-
-    if previous is not None and config.get("llm", {}).get("model") != previous.get("llm", {}).get("model"):
-        _record_model_choice(config)
-    console.print(f"[green][OK] Configuration saved: {config_path}[/green]")
-    return True
-
-
-# ---------------------------------------------------------------------------
-# Startup checks
-# ---------------------------------------------------------------------------
-
 OLLAMA_SETUP_DOCS = "docs/getting-started/INSTALLATION.md#8-ollama-on-another-host-port-docker-or-wsl"
-
-
-def _check_ollama_connection(llm_config: dict) -> dict:
-    """Check the tags endpoint once, repeating only transient failures."""
-    for attempt in range(_OLLAMA_CHECK_ATTEMPTS):
-        try:
-            base_url = ollama_base_url(llm_config)
-            payload = _ollama_get_json(base_url, "/api/tags", _OLLAMA_STATUS_TIMEOUT)
-            models = _ollama_model_names(payload)
-        except Exception as exc:
-            if retryable(exc) and attempt + 1 < _OLLAMA_CHECK_ATTEMPTS:
-                time.sleep(_OLLAMA_CHECK_RETRY_DELAY)
-                continue
-            message = failure_message(exc)
-            console.print(f"[yellow][!] {message}[/yellow]")
-            return _check_failed(message)
-        console.print("[green][OK] Ollama connection successful[/green]")
-        return {**_check_passed(), "models": models}
-    return _check_failed("Could not reach Ollama")
-
-
-def _check_cloud_api_key(provider: str) -> dict:
-    """For cloud providers, just check if the API key is set."""
-    key_name = api_key_env_var(provider)
-    if os.getenv(key_name):
-        console.print(f"[green][OK] {provider.title()} API key configured[/green]")
-        return _check_passed()
-
-    msg = f"{provider.title()} API key not found. Please set {key_name} in .env file"
-    console.print(f"[yellow][!] {msg}[/yellow]")
-    return _check_failed(msg)
-
-
-def _check_directories(config: dict) -> dict:
-    """Create the data directories from config and report failures."""
-    paths_config = config.get("paths", {})
-    directories = [
-        paths_config.get("cache_dir", "data/cache"),
-        paths_config.get("embeddings_dir", "data/embeddings"),
-        paths_config.get("logs_dir", "logs")
-    ]
-    dir_errors = []
-    for directory in directories:
-        try:
-            Path(directory).mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            dir_errors.append(f"{directory}: {e}")
-
-    if dir_errors:
-        console.print(f"[red][X] Directory initialization failed: {dir_errors}[/red]")
-        return _check_failed("; ".join(dir_errors))
-
-    console.print("[green][OK] Directories initialized[/green]")
-    return _check_passed()
-
-
-def _check_proxies() -> dict:
-    """Validate proxies if configured."""
-    from utils.proxy_validator import ProxyValidator
-    from utils.tor_mode import get_tor_config, is_tor_enabled
-
-    if is_tor_enabled():
-        # Tor mode already verified the circuit on startup; the regular proxy
-        # validation would only report its own SOCKS settings back.
-        console.print(f"[green][OK] Tor mode active ({get_tor_config().proxy_url})[/green]")
-        return _check_passed()
-
-    proxy_validator = ProxyValidator.load_from_env()
-
-    if not proxy_validator.is_configured():
-        console.print("[dim]No proxy configured (direct connection)[/dim]")
-        return _check_passed()
-
-    console.print("[cyan]Validating proxy configuration...[/cyan]")
-    proxy_results = proxy_validator.validate_proxies()
-    if all(proxy_results.values()):
-        console.print("[green][OK] Proxy configuration valid[/green]")
-        return _check_passed()
-
-    msg = "Some proxies failed validation (will proceed without proxy)"
-    console.print(f"[yellow]⚠ {msg}[/yellow]")
-    return _check_failed(msg)
-
-
-def _initialize_tor_mode_or_exit(config: dict) -> None:
-    """Activate and verify Tor mode if enabled; abort startup on failure."""
-    from utils.tor_mode import TorError, initialize_tor_mode
-
-    try:
-        tor_config = initialize_tor_mode(config)
-    except TorError as e:
-        raise CrawllamaException(f"Tor mode startup failed: {e}", 1) from e
-
-    if tor_config.enabled:
-        console.print(
-            f"[green][OK] Tor mode active — all web traffic is routed via {tor_config.proxy_url}[/green]"
-        )
-
-
-def startup_check(config: dict) -> dict:
-    """
-    Perform startup health checks.
-
-    Args:
-        config: Configuration dictionary
-
-    Returns:
-        Dict with component status and error messages
-    """
-    console.print("[cyan]Performing startup checks...[/cyan]")
-    results = {}
-
-    # Check LLM connection based on provider
-    llm_config = config.get("llm", {})
-    provider = configured_provider(config)
-    if provider == "ollama":
-        results["ollama"] = _check_ollama_connection(llm_config)
-    else:
-        results[provider] = _check_cloud_api_key(provider)
-
-    results["directories"] = _check_directories(config)
-    results["proxy"] = _check_proxies()
-    return results
 
 
 def _require_config_file(config_path: str) -> None:
@@ -471,22 +71,6 @@ def _require_config_file(config_path: str) -> None:
         console.print("[bold yellow]No interactive input available; exiting.[/bold yellow]")
         console.print(f"[dim]stdin readline failed: {e}[/dim]")
     sys.exit(1)
-
-
-def _load_and_adjust_config(config_path: str) -> dict:
-    """Load the config and auto-adjust token limits based on the provider."""
-    config = load_config(config_path)
-
-    # Automatically adjust token limits based on provider (local vs cloud)
-    previous = deepcopy(config)
-    original_max_tokens = config.get("llm", {}).get("max_tokens")
-    config = adjust_config_for_provider(config)
-
-    # Save config if max_tokens was adjusted
-    if config.get("llm", {}).get("max_tokens") != original_max_tokens:
-        save_config(config, config_path, previous=previous)
-
-    return config
 
 
 def _configure_logging(config: dict, debug: bool) -> None:
@@ -711,8 +295,8 @@ def _verify_ollama_model_installed(config: dict, config_path: str, models: list[
         local_models = models
 
     # Ollama lists "llama3.1" as "llama3.1:latest": compare with the default tag
-    installed_tags = {_with_default_tag(m) for m in local_models}
-    if local_models and _with_default_tag(selected_model) not in installed_tags:
+    installed_tags = {with_default_tag(m) for m in local_models}
+    if local_models and with_default_tag(selected_model) not in installed_tags:
         console.print("\n" + _PANEL_RULE)
         console.print(Panel.fit(
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"

@@ -21,7 +21,6 @@ def _flow_with_stale_results():
         context_limit_small=500,
         context_manager=SimpleNamespace(build_prompt=lambda **kw: "prompt"),
         llm=SimpleNamespace(generate=lambda **kw: "answer"),
-        _append_source_urls=lambda: "\n[1] https://old.example",
     )
     return ToolsFlow(agent)
 
@@ -41,19 +40,12 @@ def test_wiki_answer_does_not_get_previous_web_sources():
     flow.execute_tool_based_query = lambda q, t: "wiki text"
     flow.agent._is_prompt_injection_attempt = lambda q: False
     flow.agent._is_connection_analysis = lambda q: False
-    flow.agent._is_result_reference = lambda q: False
     flow.check_company_osint_intent = lambda q: False
     assert flow.query_with_tools("Who was Alan Turing according to wiki") == "answer"
 
 
-def test_memory_queries_are_not_cached():
-    from core.agent.agent import SearchAgent
-
-    agent = SearchAgent.__new__(SearchAgent)
-    agent.cache = object()
-    agent.enable_web = True
-    agent.session = SimpleNamespace(cache_namespace=None, conversation_history=[])
-    agent.tools_flow = SimpleNamespace(is_explicit_web_search_intent=lambda q: False)
+def test_memory_queries_are_not_cached(make_agent):
+    agent = make_agent(cache=object())
     allowed, _ = agent._cache_policy("was hast du gemerkt", True, False)
     assert allowed is False
 

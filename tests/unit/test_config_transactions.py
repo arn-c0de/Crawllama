@@ -14,6 +14,7 @@ from filelock import Timeout
 from api.models import ConfigUpdateRequest
 from api.routers import config as router
 from cli import bootstrap
+from cli import config as cli_config
 from cli.errors import CrawllamaException
 from core.plugins.config import load_plugin_config
 from utils import config_file
@@ -28,7 +29,7 @@ def settings(tmp_path, monkeypatch):
     path.write_text(json.dumps(initial))
     monkeypatch.setattr(router, "config", deepcopy(initial))
     monkeypatch.setattr(router.app_config, "CONFIG_LOADED_FROM_FILE", True)
-    monkeypatch.setattr(bootstrap, "_session", {})
+    monkeypatch.setattr(cli_config, "_session", cli_config.SessionConfig())
     bootstrap.set_session_config(str(path))
     return path
 
@@ -176,6 +177,9 @@ def test_api_lock_timeout_is_a_conflict(settings, monkeypatch):
     ("llm", "max_tokens", 100, 1.5), ("llm", "max_tokens", 100, True),
     ("llm", "context_window", 0, 1), ("llm", "max_requests_per_minute", 0, -1),
     ("llm", "timeout", 120, 0), ("llm", "model", "stored", "  "),
+    ("search", "provider", "duckduckgo", "unknown"),
+    ("search", "fallback_providers", ["brave"], ["unknown"]),
+    ("search", "fallback_providers", ["serper"], "brave"),
     ("search", "max_results", 10, 0), ("cache", "max_size_mb", 5, -0.5),
     ("rag", "top_k", 10, 21), ("memory", "max_entries", 5, 0),
 ])
@@ -205,3 +209,27 @@ def test_save_through_symlink_preserves_link(settings):
     assert bootstrap.save_config({"cache": {"enabled": False}}, str(link), previous=router.config)
     assert link.is_symlink()
     assert not read_config(settings)["cache"]["enabled"]
+
+
+@pytest.mark.parametrize("concurrent", [None, 3, 4])
+def test_cli_detects_concurrent_additions_including_null(settings, concurrent):
+    previous = read_config(settings)
+    host = deepcopy(previous)
+    host["llm"]["timeout"] = concurrent
+    settings.write_text(json.dumps(host))
+    accepted = bootstrap.save_config({"llm": {"timeout": 4}}, str(settings), previous=previous)
+    assert accepted is (concurrent == 4)
+    assert read_config(settings) == host
+
+
+def test_recreating_removed_setting_is_cli_only(settings):
+    previous = read_config(settings)
+    host = deepcopy(previous)
+    del host["llm"]["temperature"]
+    settings.write_text(json.dumps(host))
+    with pytest.raises(HTTPException) as error:
+        patch("llm", "temperature", 0.9)
+    assert error.value.status_code == 409
+    assert read_config(settings) == host
+    assert bootstrap.save_config({"llm": {"temperature": 0.9}}, str(settings), previous=previous)
+    assert read_config(settings)["llm"]["temperature"] == 0.9

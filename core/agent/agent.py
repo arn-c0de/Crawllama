@@ -4,10 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agent.constants import (
-    DEFAULT_CONTEXT_MAX_RESULTS,
     DEFAULT_HISTORY_CHARS,
-    DEFAULT_MAX_SNIPPET_CHARS,
-    DEFAULT_SESSION_MAX_RESULTS,
     EMPTY_ANSWER_NOTICE,
     INJECTION_REFUSAL_MESSAGE,
     INVALID_RESPONSE_NOTICE,
@@ -27,11 +24,13 @@ from core.agent.injection_guard import (
 from core.agent.intel_flow import MemoryIntelFlow
 from core.agent.intents import _INTEL_STORE_RE as _INTEL_STORE_RE  # compatibility export
 from core.agent.intents import is_memory_query, is_store_command
+from core.agent.memory_forget import unsupported_forget_notice
 from core.agent.osint_flow import OSINTFlow
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
 from core.agent.response_cache import needs_live_answer, read_answer, response_key, write_answer
 from core.agent.result_flow import ResultFlow
 from core.agent.result_formatting import format_source_overview
+from core.agent.search_query import is_explicit_web_search_intent
 from core.agent.session import SessionManager
 from core.agent.source_context import selected_source_context
 from core.agent.tools_flow import ToolsFlow
@@ -40,6 +39,7 @@ from core.cache import CacheManager
 from core.cloud_llm_client import create_budgeted_llm_client
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
+from core.model_registry import provider_name
 from core.robustness import (
     MAX_QUERY_LENGTH,
     health_checker,
@@ -154,6 +154,8 @@ class SearchAgent:
             create_budgeted_llm_client(self.config.get("llm", {}))
         )
 
+        # A settings edit can update self.config before the client is replaced.
+        self._cache_model = (provider_name(provider), model_name)
         context_config = self.config.get("security", {})
         self.context_manager = ContextManager(
             max_tokens=context_config.get("max_context_length", 16000),  # Increased default for RTX 3080
@@ -240,6 +242,8 @@ class SearchAgent:
 
     def _run_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Run one guarded turn and record a cached or freshly generated answer once."""
+        if not force_context_mode and (notice := unsupported_forget_notice(user_query)):
+            return notice
         if is_store_command(user_query):
             self._auto_store_intel(user_query)
 
@@ -290,12 +294,16 @@ class SearchAgent:
         cache_allowed = (
             self.cache is not None
             and not force_context_mode
-            and not self._is_result_reference(user_query)
-            and not self._is_explicit_web_search_intent(user_query)
+            and not is_result_reference(user_query)
+            and not is_explicit_web_search_intent(user_query)
             and not needs_live_answer(user_query)
             and not self._uses_session_context(user_query, tool_assisted)
         )
-        return cache_allowed, response_key(user_query, self.session.cache_namespace, tool_assisted)
+        if not cache_allowed:
+            return False, ""
+        return True, response_key(
+            user_query, self.session.cache_namespace, tool_assisted, self._cache_model, config=self.config,
+        )
 
     def _uses_session_context(self, query: str, tool_assisted: bool) -> bool:
         if not tool_assisted:
@@ -327,7 +335,7 @@ class SearchAgent:
             if has_osint_operators(user_query):
                 return "This lookup requires search tools, which are disabled."
 
-        if force_context_mode or (not tools_enabled and self._is_result_reference(user_query)):
+        if force_context_mode or (not tools_enabled and is_result_reference(user_query)):
             return self._query_saved_context(user_query)
 
         if not health_checker.is_healthy("llm"):
@@ -340,7 +348,7 @@ class SearchAgent:
         """Use session data only, preserving the original source numbers."""
         if is_source_list(user_query):
             return format_source_overview(self.session.last_search_results, extract_result_numbers(user_query))
-        if self._is_result_reference(user_query):
+        if is_result_reference(user_query):
             context, error = selected_source_context(self.session, user_query)
             if error:
                 return error
@@ -439,26 +447,6 @@ class SearchAgent:
         """
         return self.tools_flow.query_with_tools(user_query)
 
-    def _check_osint_operators(self, query: str) -> bool:
-        """Check if query contains OSINT operators."""
-        return self.tools_flow.check_osint_operators(query)
-
-    def _is_explicit_web_search_intent(self, query: str) -> bool:
-        """Detect explicit intent to search the web/internet."""
-        return self.tools_flow.is_explicit_web_search_intent(query)
-
-    def _is_result_reference(self, query: str) -> bool:
-        """
-        Check if query references a previous search result.
-
-        Args:
-            query: User query
-
-        Returns:
-            True if query references a result (e.g., "ergebnis 1", "result 2", "quelle 3", "quellen 2, 3, 5")
-        """
-        return is_result_reference(query)
-
     def _handle_result_reference(self, query: str) -> str:
         """Delegate 'result N' reference handling to the ResultFlow collaborator."""
         return self.result_flow._handle_result_reference(query)
@@ -497,57 +485,6 @@ class SearchAgent:
     def _build_conversation_context(self) -> str:
         """Delegate conversation-context assembly to the ContextBuilder collaborator."""
         return self.context_builder._build_conversation_context()
-
-    def _append_source_urls(self) -> str:
-        """Delegate source-URL appending to the ContextBuilder collaborator."""
-        return self.context_builder._append_source_urls()
-
-    def _format_search_results_with_links(self, results: list) -> str:
-        """Delegate search-result link formatting to the ContextBuilder collaborator."""
-        return self.context_builder._format_search_results_with_links(results)
-
-    def _compact_search_results(
-        self,
-        results: list,
-        max_results: int = DEFAULT_SESSION_MAX_RESULTS,
-        max_snippet_chars: int = DEFAULT_MAX_SNIPPET_CHARS,
-    ) -> list:
-        """Delegate search-result compaction to the ContextBuilder collaborator."""
-        return self.context_builder._compact_search_results(
-            results, max_results=max_results, max_snippet_chars=max_snippet_chars
-        )
-
-    def _store_compact_search_results(
-        self,
-        results: list,
-        search_query: str,
-        *,
-        session_max_results: int = DEFAULT_SESSION_MAX_RESULTS,
-        context_max_results: int = DEFAULT_CONTEXT_MAX_RESULTS,
-        max_snippet_chars: int = DEFAULT_MAX_SNIPPET_CHARS,
-        label: str = "search",
-    ) -> list:
-        """Compact *results*, remember them in the session, return the context slice.
-
-        The session keeps up to ``session_max_results`` entries for follow-up
-        questions; the returned list holds the first ``context_max_results``
-        (at least one) for the current prompt.
-        """
-        compact_results = self._compact_search_results(
-            results,
-            max_results=session_max_results,
-            max_snippet_chars=max_snippet_chars,
-        )
-        context_results = compact_results[:max(1, context_max_results)]
-
-        self.session.set_search_results(compact_results, search_query)
-        logger.info(
-            "Stored %s compact %s results in session state (context uses %s)",
-            len(compact_results),
-            label,
-            len(context_results),
-        )
-        return context_results
 
     def _prepare_page_content_for_analysis(self, content: str, max_tokens: int = 600) -> str:
         """Delegate page-content preparation to the ContextBuilder collaborator."""

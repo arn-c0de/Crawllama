@@ -1,18 +1,25 @@
 """Tests for web search functionality."""
+from unittest.mock import MagicMock
+
 from tools.web_search import format_search_results, web_search
 
 
-def test_web_search_returns_results():
-    """Test that web search returns results."""
-    results = web_search("Python programming", max_results=3)
+def test_web_search_returns_results(monkeypatch, live_services):
+    if not live_services:
+        client = MagicMock()
+        client.return_value.__enter__.return_value.text.return_value = [
+            {"title": "<b>Python</b>", "href": "https://example.org/python", "body": "Programming"},
+            {"title": "Missing address"},
+        ]
+        monkeypatch.setattr("tools.web_search.DDGS", client)
 
+    results = web_search("Python programming", max_results=3)
     assert isinstance(results, list)
     assert len(results) <= 3
-
-    if results:
-        assert "url" in results[0]
-        assert "title" in results[0]
-        assert "snippet" in results[0]
+    for hit in results:
+        assert {"title", "url", "snippet"} <= hit.keys()
+    if not live_services:
+        assert results == [{"title": "Python", "url": "https://example.org/python", "snippet": "Programming"}]
 
 
 def test_web_search_empty_query():

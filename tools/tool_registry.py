@@ -8,7 +8,7 @@ from langchain_core.tools import StructuredTool
 from core import telemetry
 from tools.page_reader import read_page
 from tools.rag_search import configured_top_k
-from tools.search_ranking import DEFAULT_RANKING_PROFILE, DEFAULT_REGION
+from tools.search_options import search_options
 from tools.web_search import format_search_results, search_with_fallback
 from tools.wiki_lookup import wiki_lookup
 from utils.content_sanitizer import sanitize_crawled_content_for_llm
@@ -36,18 +36,22 @@ class ToolRegistry:
         self._rag_tool: StructuredTool | None = None
         self._rag_lock = Lock()
         self._rag_manager: RAGManager | None = None
-        self.config = config or {}
+        self._owns_rag_manager = False
+        self.config = config if config is not None else {}
+        logger.info("Tool registry initialized (RAG: %s)", self.rag_enabled)
 
-        # Get search config
-        search_config = self.config.get("search", {})
-        self.max_results = search_config.get("max_results", 10)
-        self.search_region = search_config.get("region", DEFAULT_REGION)
-        self.ranking_profile = search_config.get("ranking_profile", DEFAULT_RANKING_PROFILE)
+    # Keep the existing read accessors in sync with the current configuration.
+    @property
+    def max_results(self) -> int:
+        return search_options(self.config)["max_results"]
 
-        logger.info(
-            "Tool registry initialized (RAG: %s, max_results: %s, region: %s)",
-            self.rag_enabled, self.max_results, self.search_region,
-        )
+    @property
+    def search_region(self) -> str:
+        return search_options(self.config)["region"]
+
+    @property
+    def ranking_profile(self) -> str:
+        return search_options(self.config)["ranking_profile"]
 
     @property
     def rag_manager(self) -> "RAGManager | None":
@@ -65,6 +69,7 @@ class ToolRegistry:
                         self.rag_enabled = False
                         return None
                     self._rag_manager = manager
+                    self._owns_rag_manager = True
                 except Exception as e:
                     # Keep other tools available and don't retry initialization
                     # on every request when the dependency or index is missing.
@@ -74,8 +79,25 @@ class ToolRegistry:
 
     @rag_manager.setter
     def rag_manager(self, manager: "RAGManager | None") -> None:
+        """Borrow an injected manager. Its caller retains ownership."""
         with self._rag_lock:
+            if self._rag_manager is manager:
+                return
+            previous = self._rag_manager if self._owns_rag_manager else None
             self._rag_manager = manager
+            self._owns_rag_manager = False
+        if previous is not None:
+            previous.close()
+
+    def close(self) -> None:
+        """Release an already opened index without triggering lazy initialization."""
+        with self._rag_lock:
+            self.rag_enabled = False
+            manager = self._rag_manager if self._owns_rag_manager else None
+            self._rag_manager = None
+            self._owns_rag_manager = False
+        if manager is not None:
+            manager.close()
 
     @staticmethod
     def _run_tool(
@@ -105,12 +127,7 @@ class ToolRegistry:
         """Web search tool wrapper."""
         return self._run_tool(
             "web_search", query,
-            lambda: format_search_results(search_with_fallback(
-                query,
-                max_results=self.max_results,
-                region=self.search_region,
-                ranking_profile=self.ranking_profile,
-            )),
+            lambda: format_search_results(search_with_fallback(query, **search_options(self.config))),
             "Web search", "Search failed",
         )
 

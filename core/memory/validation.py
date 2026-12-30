@@ -1,9 +1,9 @@
 """Structural checks shared by stored memory and JSON imports."""
-from .constants import CATEGORIES
+from .constants import BY_PLURAL, CATEGORIES
 
 
 def entry_key(category: str) -> str:
-    return "text" if category == "notes" else "value"
+    return BY_PLURAL[category].entry_key
 
 
 def validate_memory_data(data: object) -> dict:

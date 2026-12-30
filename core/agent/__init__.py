@@ -1,6 +1,9 @@
 """Agent package entrypoint."""
-from core.llm_client import OllamaClient
+from core._exports import lazy_exports
 
-from .agent import SearchAgent
-
-__all__ = ["SearchAgent", "OllamaClient"]
+_EXPORTS = {
+    "SearchAgent": ".agent",
+    "OllamaClient": "core.llm_client",
+}
+__all__ = list(_EXPORTS)
+__getattr__ = lazy_exports(__name__, _EXPORTS)

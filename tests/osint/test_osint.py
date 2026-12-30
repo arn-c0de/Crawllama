@@ -1,10 +1,8 @@
 """Pytest tests for OSINT module - Category: osint"""
 import os
-import sys
-from pathlib import Path
 from unittest.mock import Mock
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest
 
 from core.llm_client import OllamaClient
 from core.osint import (
@@ -27,6 +25,8 @@ class TestQueryParser:
         result = parser.parse("python programming")
         assert result is not None
 
+
+@pytest.mark.usefixtures("domain_services")
 class TestEmailIntelligence:
     def test_email_intel_initialization(self):
         email_intel = EmailIntelligence()
@@ -34,7 +34,7 @@ class TestEmailIntelligence:
     
     def test_valid_email_analysis(self):
         email_intel = EmailIntelligence()
-        result = email_intel.analyze_email("test@example.com")
+        result = email_intel.analyze_email("test@example.com", include_breaches=False)
         assert result is not None
         assert isinstance(result, dict)
         assert "valid" in result
@@ -53,6 +53,8 @@ class TestPhoneIntelligence:
         assert result is not None
         assert isinstance(result, dict)
 
+
+@pytest.mark.usefixtures("domain_services")
 class TestDomainIntelligence:
     def test_domain_intel_initialization(self):
         domain_intel = DomainIntelligence()
@@ -95,10 +97,12 @@ class TestOSINTCompliance:
         result = compliance.check_query("site:github.com python")
         assert result is not None
 
+
+@pytest.mark.usefixtures("domain_services")
 class TestOSINTIntegration:
     def test_full_email_workflow(self):
         email_intel = EmailIntelligence()
-        result = email_intel.analyze_email("test@example.com")
+        result = email_intel.analyze_email("test@example.com", include_breaches=False)
         assert result is not None
 
     def test_full_domain_workflow(self):

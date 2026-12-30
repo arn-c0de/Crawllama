@@ -13,29 +13,21 @@ phone number analysis, and AI-powered query enhancement.
 
 All OSINT operations are logged for compliance.
 """
-
-from .company_intel import CompanyIntelligence
-from .compliance import OSINTCompliance
-from .domain_intel import DomainIntelligence
-from .email_intel import EmailIntelligence
-from .ip_intel import IPIntelligence
-from .phone_intel import PhoneIntelligence
-from .query_enhancer import QueryEnhancer
-from .query_parser import OSINTQueryParser, SearchQuery
-from .social_intel import SocialIntelligence
-from .sources import BreachManager
+from core._exports import lazy_exports
 
 __version__ = "1.2.0"
-__all__ = [
-    "OSINTQueryParser",
-    "SearchQuery",
-    "EmailIntelligence",
-    "PhoneIntelligence",
-    "QueryEnhancer",
-    "OSINTCompliance",
-    "SocialIntelligence",
-    "DomainIntelligence",
-    "IPIntelligence",
-    "CompanyIntelligence",
-    "BreachManager"
-]
+_EXPORTS = {
+    "OSINTQueryParser": ".query_parser",
+    "SearchQuery": ".query_parser",
+    "EmailIntelligence": ".email_intel",
+    "PhoneIntelligence": ".phone_intel",
+    "QueryEnhancer": ".query_enhancer",
+    "OSINTCompliance": ".compliance",
+    "SocialIntelligence": ".social_intel",
+    "DomainIntelligence": ".domain_intel",
+    "IPIntelligence": ".ip_intel",
+    "CompanyIntelligence": ".company_intel",
+    "BreachManager": ".sources",
+}
+__all__ = list(_EXPORTS)
+__getattr__ = lazy_exports(__name__, _EXPORTS)

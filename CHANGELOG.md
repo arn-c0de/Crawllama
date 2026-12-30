@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
 
 ### Changed
+- The agent, memory, OSINT and health packages load public exports on demand. The agent initializes optional analyzers only after the query passes compliance checks.
+- CLI configuration, Ollama commands and startup checks now live in separate modules. Agent, tool and API memory operations share one category list and keep their existing permissions.
 - First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
 - `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
@@ -58,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.
 ### Fixed
+- Company reports and numbered follow-ups use the same visible sources. Empty operator and phone searches clear previous results and cached pages.
+- Cached answers are scoped to the running provider and model. A pending settings edit leaves that identity intact until the client restarts.
+- Standard and multi-hop web searches read the same current options. Empty or fully filtered Brave results now fall through to Serper.
+- The CLI detects conflicting additions to the settings file and keeps search settings in sync across tools after a save.
+- The web console confirms memory changes only when the API reports success. The agent handles unsupported individual note and domain deletions locally.
 - `core.health.create_monitored_rag` and `create_monitored_llm_client` imported classes that do not exist (`tools.rag.RAG`, `core.llm_client.LLMClient`) and raised `ImportError`. They now build a `RAGManager` (wrapping `search`) and the configured LLM client from `config.json`.
 - Health dashboard: the current-test label turned near-black on the dark background after a reset; it now returns to the normal text color.
 - `scripts/extract_all_functions.py` writes the current date instead of a fixed one and also scans `api/`, `cli/` and `arena/`.

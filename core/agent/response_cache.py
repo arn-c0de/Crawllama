@@ -5,7 +5,7 @@ import re
 from typing import TypeGuard
 
 from core.agent.answers import is_usable_answer
-from core.agent.constants import has_osint_operators, mentions_local_documents
+from core.agent.constants import compaction_limits, has_osint_operators, mentions_local_documents
 from core.agent.intents import is_memory_query, is_store_command
 from core.agent.result_selection import SOURCE_FIELDS, result_url, valid_source_fields
 from core.agent.search_query import CURRENT_TERMS
@@ -14,6 +14,7 @@ from core.agent.session_restore import MAX_RESTORED_RESULTS
 from core.cache import CacheManager
 from core.robustness import safe_execute
 from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.search_options import search_options
 
 logger = logging.getLogger("crawllama")
 
@@ -34,11 +35,16 @@ def needs_live_answer(query: str) -> bool:
     )
 
 
-def response_key(query: str, namespace: str | None, tool_assisted: bool) -> str:
-    """Encode every mode consistently so literal query prefixes cannot alias other keys."""
-    # Older tool answers did not carry their numbered sources.
-    prefix = "agent-response-v2" if tool_assisted else "agent-response"
-    return json.dumps([prefix, namespace, tool_assisted, query])
+def response_key(
+    query: str, namespace: str | None, tool_assisted: bool, model: tuple[str, str],
+    *, config: dict | None = None,
+) -> str:
+    """Scope cached answers to the running model and effective web search settings."""
+    settings = None
+    if tool_assisted:
+        config = config or {}
+        settings = {**search_options(config), **compaction_limits(config.get("search", {}))}
+    return json.dumps(["agent-response-v4", namespace, tool_assisted, model, settings, query], sort_keys=True)
 
 
 def _copy_sources(rows: object) -> list[dict[str, str]] | None:

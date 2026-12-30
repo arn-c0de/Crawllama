@@ -8,8 +8,21 @@ each test start with enforcement ON by default; suites that genuinely need the
 development bypass (e.g. integration) re-enable it via their own conftest.
 """
 import os
+from unittest.mock import Mock
 
 import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--live-services", action="store_true",
+        help="Use external services and Chroma's model in the web, domain and local index integration tests.",
+    )
+
+
+@pytest.fixture
+def live_services(request):
+    return request.config.getoption("--live-services")
 
 
 @pytest.fixture(autouse=True)
@@ -46,3 +59,33 @@ def fake_redis(fake_redis_server):
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture
+def make_agent(tmp_path, monkeypatch):
+    """Build isolated agents without a live model or global runtime activation."""
+    from core.agent import SearchAgent
+    from core.agent_runtime import release_agents
+
+    agents = []
+    monkeypatch.setattr("core.agent.agent.health_checker.is_healthy", lambda _: True)
+
+    def build(*, llm=None, cache=None, history_chars=500, provider="ollama", model="qwen3:8b"):
+        client = llm if llm is not None else Mock()
+        config = {
+            "paths": {"session_file": str(tmp_path / "session.json")},
+            "cache": {"enabled": False},
+            "rag": {"enabled": False},
+            "context_limits": {"small": history_chars},
+            "llm": {"provider": provider, "model": model},
+        }
+        with monkeypatch.context() as scoped:
+            scoped.setattr("core.cloud_llm_client.get_llm_client", Mock(return_value=client))
+            agent = SearchAgent(config, defer_activation=True)
+        agents.append(agent)
+        agent.cache = cache
+        return agent
+
+    yield build
+    for agent in agents:
+        release_agents(agent)

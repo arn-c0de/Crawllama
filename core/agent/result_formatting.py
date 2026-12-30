@@ -3,8 +3,9 @@
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import islice
 
-from core.agent.constants import DEFAULT_MAX_SNIPPET_CHARS, DEFAULT_SESSION_MAX_RESULTS
+from core.agent.constants import DEFAULT_MAX_SNIPPET_CHARS, DEFAULT_SESSION_MAX_RESULTS, compaction_limits
 from core.agent.result_selection import result_url, validate_result_numbers
+from core.agent.session import SessionManager
 from tools.search_ranking import NO_SEARCH_RESULTS
 from utils.patterns import unique_by_url
 from utils.text_cleaner import truncate_at_word
@@ -50,6 +51,16 @@ def compact_search_results(
         )
         compact.append(result)
     return compact
+
+
+def store_search_results(
+    session: SessionManager, results: Iterable[object], query: str, settings: dict,
+) -> list[dict[str, str]]:
+    """Replace even empty results so follow-ups never refer to a previous search."""
+    limits = compaction_limits(settings)
+    compact = compact_search_results(results, limits["session_max_results"], limits["max_snippet_chars"])
+    session.set_search_results(compact, query)
+    return compact[:max(1, limits["context_max_results"])]
 
 
 def format_result_context(results: Iterable[object]) -> str:

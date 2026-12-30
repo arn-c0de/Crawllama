@@ -5,15 +5,15 @@ from datetime import date
 
 from core import telemetry
 from core.agent.constants import (
-    DEFAULT_SEARCH_REGION,
     INJECTION_REFUSAL_MESSAGE,
     LLM_FAILURE_ANSWER,
     URL_PATTERN,
-    compaction_limits,
     has_osint_operators,
+    is_result_reference,
     mentions_local_documents,
 )
 from core.agent.intents import is_memory_query
+from core.agent.result_formatting import format_search_results_with_links, format_source_urls, store_search_results
 from core.agent.search_query import CURRENT_INFO as _CURRENT_INFO
 from core.agent.search_query import (
     extract_explicit_search_query,
@@ -25,7 +25,7 @@ from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
 from core.plugins.tools import PluginTool
 from core.robustness import safe_execute
 from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
-from tools.search_ranking import DEFAULT_RANKING_PROFILE
+from tools.search_options import search_options
 
 logger = logging.getLogger("crawllama")
 
@@ -120,7 +120,7 @@ class ToolsFlow:
             return self.generate_final_answer(user_query, context)
 
         # Priority 3: Previous search result reference
-        if self.agent._is_result_reference(user_query):
+        if is_result_reference(user_query):
             return self.agent._handle_result_reference(user_query)
 
         # Priority 4: Regular tool-based query. No tool chosen (small talk,
@@ -313,15 +313,9 @@ Respond with exactly one word: {", ".join(options)}"""
     def is_explicit_web_search_intent(self, query: str) -> bool:
         return is_explicit_web_search_intent(query)
 
-    def _extract_search_query_heuristic(self, user_query: str) -> str:
-        return extract_explicit_search_query(user_query)
-
-    def _normalize_extracted_query(self, value: str) -> str:
-        return normalize_extracted_query(value)
-
     def extract_search_query(self, user_query: str) -> str:
         """Extract search query from user input with conversation context."""
-        heuristic_query = self._extract_search_query_heuristic(user_query)
+        heuristic_query = extract_explicit_search_query(user_query)
         if heuristic_query:
             logger.info("Extracted search query via heuristic")
             return heuristic_query
@@ -364,7 +358,7 @@ Return ONLY the search term, nothing else."""
         logger.info("Extracted search query (with context: %s)", bool(context_hint))
         if not success or not isinstance(search_query, str):
             search_query = user_query
-        return self._normalize_extracted_query(search_query) or user_query
+        return normalize_extracted_query(search_query) or user_query
 
     def execute_selected_tool(self, tool_name: str | PluginTool, search_query: str, original_query: str) -> str:
         """Execute the selected tool and return context."""
@@ -391,36 +385,24 @@ Return ONLY the search term, nothing else."""
         """Execute web search and return formatted context."""
         from tools.web_search import search_with_fallback
         search_config = self.agent.config.get("search", {})
-        max_results = search_config.get("max_results", 10)
-        region = search_config.get("region", DEFAULT_SEARCH_REGION)
-        safesearch = search_config.get("safesearch", "moderate")
-        ranking_profile = search_config.get("ranking_profile", DEFAULT_RANKING_PROFILE)
-
         with telemetry.tool_span("web_search", search_query):
             success, results = safe_execute(
                 search_with_fallback,
                 search_query,
-                max_results=max_results,
-                region=region,
-                safesearch=safesearch,
-                ranking_profile=ranking_profile,
+                **search_options(self.agent.config),
                 default=[],
                 log_error=True
             )
 
-        if not success or not results:
-            self.agent.session.set_search_results([], search_query)
+        context_results = store_search_results(
+            self.agent.session, results if success else [], search_query, search_config,
+        )
+        if not context_results:
             logger.error("Web search failed")
             return ""
 
-        context_results = self.agent._store_compact_search_results(
-            results,
-            search_query,
-            **compaction_limits(search_config),
-        )
-
         success, context = safe_execute(
-            self.agent._format_search_results_with_links,
+            format_search_results_with_links,
             context_results,
             default="",
             log_error=True
@@ -496,7 +478,7 @@ document) is cited by its number and name only - never make up a URL for it."""
 
         if append_sources and self.agent.session.last_search_results:
             success, urls = safe_execute(
-                self.agent._append_source_urls,
+                format_source_urls, self.agent.session.last_search_results,
                 default="",
                 log_error=False
             )

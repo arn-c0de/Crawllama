@@ -8,13 +8,7 @@ points. These methods reach back into the agent through ``self.agent``.
 import re
 from typing import Any
 
-from core.agent.constants import DEFAULT_MAX_SNIPPET_CHARS, DEFAULT_SESSION_MAX_RESULTS
-from core.agent.result_formatting import (
-    compact_search_results,
-    format_result_context,
-    format_search_results_with_links,
-    format_source_urls,
-)
+from core.agent.result_formatting import format_result_context
 from core.agent.result_selection import get_result
 from core.agent.session_restore import page_matches_result
 from utils.content_sanitizer import EXTERNAL_CONTENT_END as _EXTERNAL_CONTENT_END
@@ -29,7 +23,7 @@ _SUBPAGE_DUMP_PATTERNS = tuple(
 
 
 class ContextBuilder:
-    """Build conversation context, compact search results and prep page content."""
+    """Build conversation context and prepare page content."""
 
     def __init__(self, agent):
         self.agent = agent
@@ -112,20 +106,6 @@ class ContextBuilder:
                 "priority": 4,
             })
         return sections
-
-    def _append_source_urls(self) -> str:
-        return format_source_urls(self.agent.session.last_search_results)
-
-    def _format_search_results_with_links(self, results: list) -> str:
-        return format_search_results_with_links(results)
-
-    def _compact_search_results(
-        self,
-        results: list,
-        max_results: int = DEFAULT_SESSION_MAX_RESULTS,
-        max_snippet_chars: int = DEFAULT_MAX_SNIPPET_CHARS,
-    ) -> list:
-        return compact_search_results(results, max_results, max_snippet_chars)
 
     def _prepare_page_content_for_analysis(self, content: str, max_tokens: int = 600) -> str:
         """

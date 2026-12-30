@@ -246,79 +246,71 @@ class TestLazyLoading:
 
 
 class TestRAGOptimizations:
-    """Test RAG optimizations."""
+    """Exercise the real local index without writing to a user's document collection."""
 
-    def test_batch_processing(self):
-        """Test batch document processing."""
+    @pytest.fixture
+    def rag(self, tmp_path, live_services):
+        from chromadb.api.types import EmbeddingFunction
+
         from tools.rag import RAGManager
 
-        rag = RAGManager(
-            persist_dir="data/test_embeddings",
-            batch_size=10
+        class LocalEmbeddings(EmbeddingFunction):
+            def __init__(self):
+                pass
+
+            def __call__(self, input):
+                words = ("relevant", "python", "javascript", "document")
+                return [[float(word in text.lower().split()) for word in words] + [0.1] for text in input]
+
+            @staticmethod
+            def name():
+                return "local-test-embeddings"
+
+            def get_config(self):
+                return {}
+
+            @staticmethod
+            def build_from_config(config):
+                return LocalEmbeddings()
+
+        manager = RAGManager(
+            persist_dir=str(tmp_path / "index"), batch_size=10, max_workers=2,
+            embedding_function=None if live_services else LocalEmbeddings(),
         )
-
-        # Create large document set
-        docs = [f"Document {i} with content" for i in range(50)]
-
         try:
-            # Should use batch processing
-            rag.add_documents(docs, use_batch=True)
-
-            # Verify documents were added
-            stats = rag.get_stats()
-            assert stats["document_count"] == 50
-
+            assert not manager.fallback_mode
+            yield manager
         finally:
-            rag.clear_collection()
+            manager.close()
 
-    def test_multi_query_search(self):
-        """Test multi-query search."""
-        from tools.rag import RAGManager
+    def test_batch_processing(self, rag):
+        docs = [f"Document {i} with content" for i in range(50)]
+        assert rag.add_documents(docs, use_batch=True)
+        assert rag.get_stats()["document_count"] == 50
 
-        rag = RAGManager(
-            persist_dir="data/test_embeddings",
-            max_workers=2
-        )
-
-        # Add test documents
+    def test_multi_query_search(self, rag):
         docs = [
             "Python is a programming language",
             "JavaScript is used for web development",
-            "Machine learning with Python"
+            "Machine learning with Python",
         ]
-        rag.add_documents(docs)
+        assert rag.add_documents(docs)
+        results = rag.multi_query_search(["Python", "programming", "development"], top_k=5, deduplicate=True)
+        assert len(results) == len(docs)
+        assert {result["text"] for result in results} == set(docs)
 
-        try:
-            # Multi-query search
-            queries = ["Python", "programming", "development"]
-            results = rag.multi_query_search(queries, top_k=5, deduplicate=True)
+    def test_relevance_filtering(self, rag):
+        assert rag.add_documents(["Highly relevant document", "Less useful content"])
+        matches = rag.search("Highly relevant document", top_k=5, min_relevance=0.95)
+        assert [row["text"] for row in matches] == ["Highly relevant document"]
+        assert all(row["relevance"] >= 0.95 for row in matches)
 
-            assert isinstance(results, list)
-            # Should have deduplicated results
-            assert len(results) <= 15
-
-        finally:
-            rag.clear_collection()
-
-    def test_relevance_filtering(self):
-        """Test search with relevance filtering."""
-        from tools.rag import RAGManager
-
-        rag = RAGManager(persist_dir="data/test_embeddings")
-
-        docs = ["Highly relevant document", "Less relevant content"]
-        rag.add_documents(docs)
-
-        try:
-            # Search with minimum relevance
-            results = rag.search("relevant", top_k=5, min_relevance=0.5)
-
-            # All results should meet threshold
-            for result in results:
-                assert result["relevance"] >= 0.5
-
-        finally:
-            rag.clear_collection()
+    def test_clearing_reuses_the_configured_encoder(self, rag):
+        assert rag.add_documents(["old document"])
+        rag.clear_collection()
+        assert rag.get_stats()["document_count"] == 0
+        assert rag.add_documents(["new document"])
+        assert [row["text"] for row in rag.search("new document")] == ["new document"]
 
 
 class TestResourceMonitoring:

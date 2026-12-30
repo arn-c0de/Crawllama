@@ -94,7 +94,7 @@ DEFAULT_MAX_SNIPPET_CHARS = 220
 
 
 def compaction_limits(section: dict) -> dict[str, int]:
-    """Keyword arguments for ``_store_compact_search_results`` from a config section."""
+    """Session and prompt limits for standard or operator searches."""
     return {
         "session_max_results": section.get("session_max_results", DEFAULT_SESSION_MAX_RESULTS),
         "context_max_results": section.get("context_max_results", DEFAULT_CONTEXT_MAX_RESULTS),

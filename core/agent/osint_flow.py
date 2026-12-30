@@ -11,7 +11,6 @@ from core.agent.osint_phone_flow import PhoneOSINTMixin
 from core.agent.osint_search_flow import SearchOSINTMixin
 from core.memory_store import get_memory_store
 from core.robustness import safe_execute
-from utils.patterns import unique_by_url
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -21,26 +20,19 @@ _COMPLIANCE_INIT_FAILED = "⚠️ OSINT compliance could not be initialized."
 
 @dataclass(frozen=True)
 class OSINTComponents:
-    """OSINT collaborators for one query; optional ones are None if their init failed."""
+    """Required collaborators. Optional analyzers are created after compliance checks."""
 
     parser: Any
     compliance: Any
-    email: Any = None
-    phone: Any = None
-    domain: Any = None
-    ip: Any = None
-    username: Any = None
-    enhancer: Any = None
 
 
-# (parsed-query field / OSINTComponents attribute, telemetry span, handler),
-# in report order.
+# Parsed field, optional class and handler in report order.
 _ENTITY_HANDLERS = (
-    ("email", "osint.email", "_process_email_intelligence"),
-    ("phone", "osint.phone", "_process_phone_intelligence"),
-    ("domain", "osint.domain", "_process_domain_intelligence"),
-    ("ip", "osint.ip", "_process_ip_intelligence"),
-    ("username", "osint.username", "_process_username_intelligence"),
+    ("email", "EmailIntelligence", "_process_email_intelligence"),
+    ("phone", "PhoneIntelligence", "_process_phone_intelligence"),
+    ("domain", "DomainIntelligence", "_process_domain_intelligence"),
+    ("ip", "IPIntelligence", "_process_ip_intelligence"),
+    ("username", "SocialIntelligence", "_process_username_intelligence"),
 )
 _ADVANCED_SEARCH_FIELDS = ("site", "inurl", "intext", "intitle", "filetype")
 
@@ -78,25 +70,30 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         logger.info("Parsed OSINT query")
         response_parts = []
 
-        for field, span_name, handler_name in _ENTITY_HANDLERS:
+        has_entity = False
+        for field, component, handler_name in _ENTITY_HANDLERS:
             value = getattr(parsed, field)
-            intel = getattr(components, field)
-            if value and intel:
-                with telemetry.tool_span(span_name, query):
+            if not value:
+                continue
+            has_entity = True
+            intel = self._optional_component(component)
+            if intel is not None:
+                with telemetry.tool_span(f"osint.{field}", query):
                     parts = getattr(self, handler_name)(value, intel)
                 response_parts.extend(parts)
 
         if parsed.forget_type:
-            response_parts.extend(self._process_forget_command(parsed.forget_type, parsed.forget_value))
+            response_parts.extend(process_forget_command(parsed.forget_type, parsed.forget_value))
 
         if any(getattr(parsed, field) for field in _ADVANCED_SEARCH_FIELDS):
             with telemetry.tool_span("osint.advanced_search", query):
                 search_parts = self._process_advanced_search(components.parser, parsed, query)
             response_parts.extend(search_parts)
 
-        has_entity = any(getattr(parsed, field) for field, *_ in _ENTITY_HANDLERS)
-        if not has_entity and components.enhancer:
-            response_parts.extend(self._generate_ai_suggestions(components.enhancer, query))
+        if not has_entity and not parsed.forget_type:
+            enhancer = self._optional_component("QueryEnhancer", self.agent.llm, log_error=False)
+            if enhancer is not None:
+                response_parts.extend(self._generate_ai_suggestions(enhancer, query))
 
         if not response_parts:
             response_parts.append("No OSINT operators detected or processed.")
@@ -132,10 +129,11 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
 
         with telemetry.tool_span("osint.company", query):
             analysis = company_intel.analyze_company(query)
-        report = company_intel.format_report(analysis)
+        sources = company_intel.report_sources(analysis)
+        report = company_intel.format_report(analysis, sources=sources)
 
         if not analysis.get("error"):
-            self._save_company_session(analysis)
+            self._save_company_session(analysis, sources)
 
         # Persist likely domain for later follow-up in memory store.
         likely_domain = analysis.get("official_domain")
@@ -162,16 +160,7 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
     def _initialize_osint_components(self) -> "OSINTComponents | str":
         """Build the OSINT collaborators, or return the error message to show."""
         try:
-            from core.osint import (
-                DomainIntelligence,
-                EmailIntelligence,
-                IPIntelligence,
-                OSINTCompliance,
-                OSINTQueryParser,
-                PhoneIntelligence,
-                QueryEnhancer,
-                SocialIntelligence,
-            )
+            from core.osint import OSINTCompliance, OSINTQueryParser
         except ImportError as e:
             logger.error(f"Failed to import OSINT modules: {e}")
             return "⚠️ OSINT features are not available. Modules missing."
@@ -180,29 +169,18 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         if not success or not parser:
             return "⚠️ OSINT Parser could not be initialized."
 
-        def optional(factory, *args, log_error: bool = True, **kwargs):
-            return safe_execute(factory, *args, default=None, log_error=log_error, **kwargs)[1]
-
-        email_intel = optional(EmailIntelligence)
-        phone_intel = optional(PhoneIntelligence)
-        domain_intel = optional(DomainIntelligence)
-        ip_intel = optional(IPIntelligence)
-        social_intel = optional(SocialIntelligence)
-        enhancer = optional(QueryEnhancer, self.agent.llm, log_error=False)
         compliance = self._init_compliance(OSINTCompliance)
         if not compliance:
             return _COMPLIANCE_INIT_FAILED
 
-        return OSINTComponents(
-            parser=parser,
-            compliance=compliance,
-            email=email_intel,
-            phone=phone_intel,
-            domain=domain_intel,
-            ip=ip_intel,
-            username=social_intel,
-            enhancer=enhancer,
-        )
+        return OSINTComponents(parser, compliance)
+
+    @staticmethod
+    def _optional_component(name: str, *args, log_error: bool = True):
+        """Isolate failures of optional imports as well as constructors."""
+        from core import osint
+
+        return safe_execute(lambda: getattr(osint, name)(*args), default=None, log_error=log_error)[1]
 
     @staticmethod
     def _osint_query_types(parsed) -> list[str]:
@@ -249,20 +227,9 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             return f"⚠️ Error parsing OSINT query: {query}"
         return parsed
 
-    def _process_forget_command(self, forget_type: str, forget_value: str) -> list:
-        return process_forget_command(forget_type, forget_value)
-
-    def _save_company_session(self, analysis: dict) -> None:
+    def _save_company_session(self, analysis: dict, sources: list[dict]) -> None:
         """Store company intelligence results in the agent's session state."""
         try:
-            # Flatten all sources into last_search_results so the agent session
-            # (and its session.json) carries them in the standard format.
-            sources_by_category = analysis.get("sources_by_category", {})
-            tagged = (
-                {**src, "category": cat}
-                for cat in ("profile", "leadership", "structure", "risk")
-                for src in sources_by_category.get(cat, [])
-            )
             all_sources = [
                 {
                     "title": src.get("title", ""),
@@ -270,7 +237,7 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
                     "snippet": src.get("snippet", "")[:200],
                     "category": src["category"],
                 }
-                for src in unique_by_url(tagged)
+                for src in sources
             ]
 
             self.agent.session.set_search_results(

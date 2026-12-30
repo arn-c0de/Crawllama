@@ -111,7 +111,7 @@ class MultiHopReasoningAgent:
             self.graph = self._build_graph()
             self.max_context_tokens = self._compute_context_budget()
         except BaseException:
-            close_clients(self.llm)
+            close_clients(self.llm, getattr(self, "tool_registry", None))
             raise
 
         logger.info("Multi-hop agent initialized (max_hops=%s, critique=%s)", max_hops, enable_critique)  # lgtm[py/log-injection] - parameterized logging; false positive

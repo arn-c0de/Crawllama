@@ -1,43 +1,17 @@
 """Memory command handlers for OSINTTool (remember / recall / forget).
 
-OSINTTool inherits them from OSINTMemoryOpsMixin; each handler dispatches via
-the tables below on ``self.memory``.
+The tool accepts singular item types and plural recall categories.
 """
 import logging
 from collections.abc import Callable
 
+from core.memory.constants import BY_NAME, BY_PLURAL, BY_SINGULAR
+
 logger = logging.getLogger("crawllama")
 
 
-# Data-driven dispatch tables for the memory commands. Each maps a command
-# keyword to the memory-store method (resolved via getattr) plus its labels,
-# replacing what used to be three long if/elif ladders.
-_REMEMBER_DISPATCH = {
-    'email':    ('remember_email',    'Email'),
-    'phone':    ('remember_phone',    'Phone'),
-    'ip':       ('remember_ip',       'IP'),
-    'username': ('remember_username', 'Username'),
-    'domain':   ('remember_domain',   'Domain'),
-}
-
-_RECALL_GETTERS = {
-    'emails':    ('get_all_emails',    'emails'),
-    'phones':    ('get_all_phones',    'phones'),
-    'ips':       ('get_all_ips',       'IPs'),
-    'usernames': ('get_all_usernames', 'usernames'),
-    'domains':   ('get_all_domains',   'domains'),
-    'notes':     ('get_all_notes',     'notes'),
-}
-
-_FORGET_DISPATCH = {
-    'email':    ('forget_email',    'Email {v} forgotten',    'Email {v} not found in memory'),
-    'phone':    ('forget_phone',    'Phone {v} forgotten',    'Phone {v} not found in memory'),
-    'ip':       ('forget_ip',       'IP {v} forgotten',       'IP {v} not found in memory'),
-    'username': ('forget_username', 'Username {v} forgotten', 'Username {v} not found in memory'),
-    'domain':   ('forget_domain',   'Domain {v} forgotten',   'Domain {v} not found in memory'),
-    'note':     ('forget_note',     'Note forgotten',         'Note not found in memory'),
-    'category': ('clear_category',  'Category {v} cleared',   'Category {v} not found'),
-}
+def _item_label(name: str) -> str:
+    return "IP" if name == "ip" else name.capitalize()
 
 
 def _run_typed_memory_op(
@@ -78,13 +52,13 @@ class OSINTMemoryOpsMixin:
         value = parsed.remember_value
 
         def run() -> tuple[bool, str] | None:
-            if remember_type == 'note':
-                saved = self.memory.add_note(value)
-                return saved, "Note added successfully" if saved else "Could not save note"
-            if remember_type not in _REMEMBER_DISPATCH:
+            spec = BY_SINGULAR.get(remember_type)
+            if spec is None:
                 return None
-            method_name, label = _REMEMBER_DISPATCH[remember_type]
-            success = getattr(self.memory, method_name)(value)
+            success = getattr(self.memory, spec.remember)(value)
+            if remember_type == 'note':
+                return success, "Note added successfully" if success else "Could not save note"
+            label = _item_label(remember_type)
             return success, (
                 f"{label} {value} remembered" if success
                 else f"{label} {value} already in memory"
@@ -113,12 +87,12 @@ class OSINTMemoryOpsMixin:
                 # Summary first, then every category
                 result['data'] = {
                     'summary': self.memory.get_summary(),
-                    **{name: getattr(self.memory, getter)() for name, (getter, _label) in _RECALL_GETTERS.items()},
+                    **{name: getattr(self.memory, spec.recall)() for name, spec in BY_PLURAL.items()},
                 }
                 result['message'] = "All stored data retrieved"
-            elif category in _RECALL_GETTERS:
-                getter, label = _RECALL_GETTERS[category]
-                items = getattr(self.memory, getter)()
+            elif category in BY_PLURAL:
+                label = "IPs" if category == "ips" else category
+                items = getattr(self.memory, BY_PLURAL[category].recall)()
                 result['data'][category] = items
                 result['message'] = f"Retrieved {len(items)} {label}"
             else:
@@ -140,10 +114,14 @@ class OSINTMemoryOpsMixin:
             if forget_type == 'all':
                 cleared = self.memory.clear_all()
                 return cleared, "All memory cleared" if cleared else "Could not clear memory"
-            if forget_type not in _FORGET_DISPATCH:
+            if forget_type == 'category':
+                success = value in BY_NAME and self.memory.clear_category(value)
+                return success, f"Category {value} cleared" if success else f"Category {value} not found"
+            spec = BY_SINGULAR.get(forget_type)
+            if spec is None:
                 return None
-            method_name, ok_msg, fail_msg = _FORGET_DISPATCH[forget_type]
-            success = getattr(self.memory, method_name)(value)
-            return success, (ok_msg if success else fail_msg).format(v=value)
+            success = getattr(self.memory, spec.forget)(value)
+            label = "Note" if forget_type == "note" else f"{_item_label(forget_type)} {value}"
+            return success, f"{label} forgotten" if success else f"{label} not found in memory"
 
         return _run_typed_memory_op('forget', forget_type, value, run)

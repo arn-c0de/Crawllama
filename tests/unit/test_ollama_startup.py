@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from cli import bootstrap, commands, providers
+from cli import bootstrap, commands, providers, startup_checks
 from core.llm_client import OllamaClient
 from core.model_registry import default_model_for, get_model_context_window
 from core.ollama_http import InvalidEndpoint, normalize_base_url
@@ -57,8 +57,8 @@ def test_startup_reuses_successful_tags_response(monkeypatch, tmp_path):
     response = reply({"models": [{"name": "demo:latest"}]})
     get = Mock(return_value=response)
     monkeypatch.setattr(requests, "get", get)
-    monkeypatch.setattr(bootstrap, "_check_proxies", bootstrap._check_passed)
-    monkeypatch.setattr(bootstrap, "_check_directories", lambda _: bootstrap._check_passed())
+    monkeypatch.setattr(startup_checks, "_check_proxies", startup_checks._check_passed)
+    monkeypatch.setattr(startup_checks, "_check_directories", lambda _: startup_checks._check_passed())
     config = {"llm": {"provider": "OLLAMA", "model": "demo"}}
     main._run_startup_checks(config, str(tmp_path / "config.json"))
     get.assert_called_once()
@@ -73,7 +73,7 @@ def test_startup_retries_only_temporary_http_failures(monkeypatch, status, capsy
     get = Mock(side_effect=[first, second])
     wait = Mock()
     monkeypatch.setattr(requests, "get", get)
-    monkeypatch.setattr(bootstrap.time, "sleep", wait)
+    monkeypatch.setattr(startup_checks.time, "sleep", wait)
     result = bootstrap._check_ollama_connection({"base_url": "https://user:password@host"})
     first.close.assert_called_once()
     if status in {408, 429, 500, 503}:

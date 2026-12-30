@@ -1,6 +1,6 @@
 # Project Structure
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-30 | **Last Reviewed:** 2026-12-30
 
 ---
 
@@ -148,11 +148,16 @@ api/
 
 ```
 cli/
-├── bootstrap.py         # Config loading, Tor init, Ollama startup checks
+├── bootstrap.py         # Interactive setup, logging and cache maintenance
 ├── commands.py          # Slash-prefixed interactive commands (/help, /export-report, ...)
+├── config.py            # Provider defaults, session overrides and config edits
 ├── context_display.py   # Context/memory status rendering
 ├── errors.py            # CrawllamaException hierarchy
+├── ollama.py            # Model discovery, tag comparison and unloading
+├── plugin_commands.py   # Plugin lifecycle and CLI commands
+├── providers.py         # Provider metadata and model validation
 ├── settings_editor.py   # Interactive /settings menu & validators
+├── startup_checks.py    # Provider, directory, proxy and Tor startup checks
 └── ui.py                # Shared Rich console instance
 ```
 
@@ -160,6 +165,7 @@ cli/
 
 ```
 core/
+├── _exports.py                # Load public package exports on demand
 ├── bootstrap.py               # Shared runtime bootstrap helpers
 ├── adaptive_hops.py           # Complexity detection & strategy decisions
 ├── adaptive_integration.py    # AdaptiveQueryProcessor & confidence escalation
@@ -175,7 +181,6 @@ core/
 ├── fallback_manager.py        # Provider/model fallback orchestration
 ├── robustness.py              # Retry decorators & circuit-breaker helpers
 ├── plugin_manager.py          # Allowlisted, SHA-256-verified plugin manager
-├── registry.py                # Component registry
 ├── lazy_loader.py             # Compatibility wrappers for UnifiedLoader
 ├── registry.py                # Shared services and named factories
 ├── unified_loader.py          # Unified module & plugin loader
@@ -196,7 +201,8 @@ core/
 │   ├── followups.py           # Recent names and follow-up detection
 │   ├── intel_flow.py          # Intelligence extraction helpers
 │   ├── intents.py             # Memory intent detection and session routing
-│   ├── osint_flow.py          # OSINT query orchestration
+│   ├── memory_forget.py       # Agent permissions and aliases for memory deletion
+│   ├── osint_flow.py          # Query parsing and compliance before analyzer setup
 │   ├── result_flow.py         # Numbered result reference handling
 │   ├── result_formatting.py   # Search snippets and numbered source lists
 │   ├── result_references.py   # Parse numbered lists, ranges and ordinals

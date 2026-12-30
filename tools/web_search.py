@@ -1,15 +1,19 @@
 """Web search tool using DuckDuckGo with fallback support."""
 import html
 import logging
+import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from itertools import chain
+from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import requests
 from ddgs import DDGS
 
+from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
 from tools.search_ranking import (
     DEFAULT_RANKING_PROFILE,
     DEFAULT_REGION,
@@ -23,7 +27,7 @@ from utils.content_sanitizer import filter_prompt_injection
 from utils.domain_blacklist import filter_safe_urls
 from utils.patterns import unique_by_url
 from utils.text_cleaner import truncate_at_word
-from utils.validators import host_matches_domain, url_host
+from utils.validators import ALLOWED_SCHEMES, host_matches_domain, url_host
 
 logger = logging.getLogger("crawllama")
 
@@ -40,9 +44,6 @@ def _describe_error(exc: BaseException) -> str:
 # Length caps for result fields that flow into the LLM prompt
 _MAX_TITLE_CHARS = 180
 _MAX_SNIPPET_CHARS = 320
-
-# Timeout for the Brave/Serper API calls
-_API_TIMEOUT_SECONDS = 10
 
 # Per-domain result cap for supplemental "site:" searches
 _MAX_SUPPLEMENTAL_RESULTS = 5
@@ -75,31 +76,53 @@ def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> s
     return truncate_at_word(cleaned, max_chars, rstrip=True)
 
 
-def _safe_search_result(title: str, url: str, snippet: str, **extra: str) -> dict[str, str]:
-    """Build a normalized result dict from provider-specific fields."""
-    result = {
-        "title": _sanitize_text_fragment(title, max_chars=_MAX_TITLE_CHARS),
-        "url": url or "",
-        "snippet": _sanitize_text_fragment(snippet, max_chars=_MAX_SNIPPET_CHARS),
-    }
-    result.update(extra)
-    return result
+def _result_address(value: object) -> str | None:
+    """Accept a usable HTTP link without resolving any host during result parsing."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip()
+    if not address or not address.isprintable() or " " in address:
+        return None
+    try:
+        parts = urlsplit(address)
+        if parts.scheme not in ALLOWED_SCHEMES or not parts.hostname or parts.username is not None:
+            return None
+        if parts.port == 0 or "\\" in parts.netloc:
+            return None
+    except ValueError:
+        return None
+    return address
 
 
-def _filter_safe_results(results: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Drop empty and blacklisted URLs while preserving result order."""
-    results_with_urls = [result for result in results if result.get("url", "").strip()]
-    removed_empty = len(results) - len(results_with_urls)
-    if removed_empty:
-        logger.warning(f"Removed {removed_empty} results with empty URLs")
+def _normalize_hits(
+    items: Iterable[object], *, url_keys: tuple[str, ...], snippet_keys: tuple[str, ...],
+) -> list[dict[str, str]]:
+    """Ignore individual malformed hits and normalize provider-specific fields."""
+    results = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        address = next((url for key in url_keys if (url := _result_address(item.get(key)))), None)
+        if address is None:
+            continue
+        title = item.get("title")
+        snippet = next((text for key in snippet_keys if isinstance(text := item.get(key), str) and text), "")
+        results.append({
+            "title": _sanitize_text_fragment(title if isinstance(title, str) else "", _MAX_TITLE_CHARS),
+            "url": address,
+            "snippet": _sanitize_text_fragment(snippet),
+        })
+    return results
 
-    safe_urls = set(filter_safe_urls([result["url"] for result in results_with_urls]))
-    safe_results = [result for result in results_with_urls if result["url"] in safe_urls]
-    filtered_count = len(results_with_urls) - len(safe_results)
-    if filtered_count:
-        logger.warning(f"Filtered {filtered_count} blacklisted URLs")
 
-    return safe_results
+def _rank_hits(
+    results: list[dict[str, str]], query: str, profile: str, limit: int,
+) -> list[dict[str, str]]:
+    """Apply one blacklist snapshot and count only unique usable hits toward the limit."""
+    unique = list(unique_by_url(results))
+    allowed = set(filter_safe_urls([row["url"] for row in unique]))
+    kept = [row for row in unique if row["url"] in allowed]
+    return rerank_results(query, kept, ranking_profile=profile)[:limit]
 
 
 def _extract_domain_candidates(query: str, region: str) -> list[str]:
@@ -212,10 +235,10 @@ def _collect_text_results(
     max_results: int,
     region: str,
     safesearch: str,
+    timeout: float,
 ) -> list[dict[str, str]]:
     """Run a DDGS text search and normalize the raw results."""
-    collected = []
-    with DDGS(proxy=tor_mode.ddgs_proxy()) as ddgs:
+    with DDGS(proxy=tor_mode.ddgs_proxy(), timeout=math.ceil(timeout)) as ddgs:
         search_results = ddgs.text(
             query,
             max_results=max_results,
@@ -223,33 +246,34 @@ def _collect_text_results(
             safesearch=_ddgs_safesearch(safesearch),
         )
 
-        for r in search_results:
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(f"Raw search result keys: {list(r.keys())}")
+        return _normalize_hits(
+            search_results, url_keys=("href", "link", "url"), snippet_keys=("body", "snippet", "description"),
+        )
 
-            # ddgs uses 'href' for URL, 'body' for snippet
-            # Old duckduckgo_search used 'link' and 'body'
-            url = r.get("href") or r.get("link") or r.get("url") or ""
-            title = r.get("title") or ""
 
-            if url:  # Only add if we have a URL
-                collected.append(_safe_search_result(
-                    title=title,
-                    url=url,
-                    snippet=r.get("body") or r.get("snippet") or r.get("description") or "",
-                ))
-                logger.debug(f"✓ Added result: {title[:50]} - {url}")
-            else:
-                logger.warning(f"✗ Skipping result with no URL: {title[:50]}")
-    return collected
+class _ResolvedQuery(NamedTuple):
+    text: str
+    region: str
+    profile: str
+
+
+def _resolve(
+    query: str | _ResolvedQuery, profile: str, region: str = DEFAULT_REGION,
+) -> _ResolvedQuery:
+    """Keep local operators out of the request and resolve them only once across providers."""
+    if isinstance(query, _ResolvedQuery):
+        return query
+    return _ResolvedQuery(*resolve_query_settings(query, profile, default_region=region))
 
 
 def web_search(
-    query: str,
+    query: str | _ResolvedQuery,
     max_results: int = 3,
     region: str = DEFAULT_REGION,
     safesearch: str = "moderate",
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> list[dict[str, str]]:
     """
     Search the web using DuckDuckGo.
@@ -263,11 +287,8 @@ def web_search(
     Returns:
         List of search result dictionaries with title, url, snippet
     """
-    cleaned_query, effective_region, effective_profile = resolve_query_settings(
-        query, ranking_profile, default_region=region
-    )
-    if not cleaned_query:
-        logger.warning("Web search skipped because cleaned query is empty")
+    cleaned_query, effective_region, effective_profile = _resolve(query, ranking_profile, region)
+    if not cleaned_query or max_results <= 0:
         return []
 
     logger.info("Starting web search")
@@ -279,23 +300,15 @@ def web_search(
 
     try:
         results = _ddgs_with_retry(
-            lambda: _collect_text_results(cleaned_query, max_results, effective_region, safesearch),
+            lambda: _collect_text_results(cleaned_query, max_results, effective_region, safesearch, timeout),
             "search",
         )
         if results is None:
             return []
 
-        original_count = len(results)
-        safe_results = _filter_safe_results(results)
-
-        reranked_results = rerank_results(cleaned_query, safe_results, ranking_profile=effective_profile)
-        logger.info(f"Found {len(reranked_results)} results (from {original_count} raw results)")
-        
-        # Log if DuckDuckGo returned fewer results than requested
-        if len(reranked_results) < max_results:
-            logger.warning(f"DuckDuckGo returned only {len(reranked_results)} results (requested: {max_results}). This is a known limitation.")
-        
-        return reranked_results
+        ranked = _rank_hits(results, cleaned_query, effective_profile, max_results)
+        logger.info("Found %d usable results from %d DuckDuckGo hits", len(ranked), len(results))
+        return ranked
 
     except Exception as e:
         logger.error(f"Web search failed with critical error: {_describe_error(e)}")
@@ -333,43 +346,10 @@ def _require_api_key(provider: str, api_key: str | None, env_var: str) -> str:
     return api_key
 
 
-def _start_api_search(provider: str, query: str, ranking_profile: str) -> tuple[str, str]:
-    """Log the search; return the query without ``ranking:``/``profile:``/
-    ``region:`` operators (as web_search sends it) and the resolved profile."""
-    logger.info("Starting %s search", provider)
-    cleaned_query, _region, effective_profile = resolve_query_settings(query, ranking_profile)
-    logger.info("%s ranking profile resolved | profile=%s", provider, effective_profile)
-    return cleaned_query, effective_profile
-
-
-def _finish_api_search(
-    provider: str,
-    query: str,
-    items: list[dict],
-    url_key: str,
-    snippet_key: str,
-    effective_profile: str,
-) -> list[dict[str, str]]:
-    """Turn raw API hits into sanitized, filtered and reranked results."""
-    results = [
-        _safe_search_result(
-            title=item.get("title", ""),
-            url=item.get(url_key, ""),
-            snippet=item.get(snippet_key, ""),
-        )
-        for item in items
-    ]
-    reranked_results = rerank_results(
-        query, _filter_safe_results(results), ranking_profile=effective_profile
-    )
-    logger.info(f"{provider} search found {len(reranked_results)} results")
-    return reranked_results
-
-
 def _run_api_search(
     provider: str,
     env_var: str,
-    query: str,
+    query: str | _ResolvedQuery,
     max_results: int,
     api_key: str | None,
     ranking_profile: str,
@@ -385,20 +365,18 @@ def _run_api_search(
     are logged and re-raised so ``search_with_fallback`` can try the next
     provider.
     """
-    api_key = _require_api_key(provider, api_key, env_var)
-    query, effective_profile = _start_api_search(provider, query, ranking_profile)
-    if not query:
-        logger.warning(f"{provider} search skipped because cleaned query is empty")
+    query, _, effective_profile = _resolve(query, ranking_profile)
+    if not query or max_results <= 0:
         return []
+    api_key = _require_api_key(provider, api_key, env_var)
 
     try:
         response = send(api_key, query)
         response.raise_for_status()
 
         items = extract_items(response.json())
-        return _finish_api_search(
-            provider, query, items[:max_results], url_key, snippet_key, effective_profile
-        )
+        results = _normalize_hits(items, url_keys=(url_key,), snippet_keys=(snippet_key,))
+        return _rank_hits(results, query, effective_profile, max_results)
 
     except Exception as e:
         logger.error(f"{provider} search failed: {_describe_error(e)}")
@@ -406,10 +384,12 @@ def _run_api_search(
 
 
 def brave_search(
-    query: str,
+    query: str | _ResolvedQuery,
     max_results: int = 3,
     api_key: str | None = None,
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> list[dict[str, str]]:
     """
     Search using Brave Search API as fallback.
@@ -428,7 +408,7 @@ def brave_search(
             "https://api.search.brave.com/res/v1/web/search",
             headers={"Accept": "application/json", "X-Subscription-Token": key},
             params={"q": cleaned_query, "count": max_results},
-            timeout=_API_TIMEOUT_SECONDS,
+            timeout=timeout,
         ),
         extract_items=lambda body: body.get("web", {}).get("results", []),
         url_key="url",
@@ -437,10 +417,12 @@ def brave_search(
 
 
 def serper_search(
-    query: str,
+    query: str | _ResolvedQuery,
     max_results: int = 3,
     api_key: str | None = None,
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> list[dict[str, str]]:
     """
     Search using Serper API as fallback.
@@ -459,7 +441,7 @@ def serper_search(
             "https://google.serper.dev/search",
             headers={"X-API-KEY": key, "Content-Type": "application/json"},
             json={"q": cleaned_query, "num": max_results},
-            timeout=_API_TIMEOUT_SECONDS,
+            timeout=timeout,
         ),
         extract_items=lambda body: body.get("organic", []),
         url_key="link",
@@ -470,11 +452,10 @@ def serper_search(
 def _supplement_missing_domains(
     results: list[dict[str, str]],
     domain_candidates: list[str],
-    query: str,
+    query: _ResolvedQuery,
     max_results: int,
-    region: str,
     safesearch: str,
-    ranking_profile: str,
+    timeout: float,
 ) -> list[dict[str, str]]:
     """Run site:-scoped searches for expected domains missing from results.
 
@@ -490,22 +471,38 @@ def _supplement_missing_domains(
 
     supplemental_results: list[dict[str, str]] = []
     for domain in missing_domains:
-        site_query = f"site:{domain} {query}"
+        site_query = query._replace(text=f"site:{domain} {query.text}")
         logger.info("Domain-focused supplemental search: %s", domain)
         supplemental_results.extend(
             web_search(
                 site_query,
                 max_results=max(1, min(_MAX_SUPPLEMENTAL_RESULTS, max_results)),
-                region=region,
                 safesearch=safesearch,
-                ranking_profile=ranking_profile,
+                timeout=timeout,
             )
         )
     if not supplemental_results:
         return results
 
     merged_results = _merge_unique_results(results, supplemental_results)
-    return rerank_results(query, merged_results, ranking_profile=ranking_profile)
+    return rerank_results(query.text, merged_results, ranking_profile=query.profile)
+
+
+def _duckduckgo_search(
+    query: _ResolvedQuery, limit: int, safesearch: str, timeout: float,
+) -> list[dict[str, str]]:
+    results = web_search(query, max_results=limit, safesearch=safesearch, timeout=timeout)
+    if not results:
+        return []
+    domains = _extract_domain_candidates(query.text, query.region)
+    if not domains:
+        return results[:limit]
+    try:
+        results = _supplement_missing_domains(results, domains, query, limit, safesearch, timeout)
+    except Exception as exc:
+        # A failed optional lookup must not discard a successful first response.
+        logger.warning("Supplemental search failed: %s", _describe_error(exc))
+    return _promote_domain_matches(results, domains)[:limit]
 
 
 def search_with_fallback(
@@ -514,63 +511,25 @@ def search_with_fallback(
     region: str = DEFAULT_REGION,
     safesearch: str = "moderate",
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
+    *,
+    providers: tuple[str, ...] = DEFAULT_PROVIDERS,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> list[dict[str, str]]:
-    """
-    Search with automatic fallback to alternative providers.
-
-    Tries in order: DuckDuckGo -> Brave -> Serper
-
-    Args:
-        query: Search query
-        max_results: Maximum number of results
-        region: Region code for search (default: de-de, should be passed from config)
-
-    Returns:
-        List of search results
-    """
-    cleaned_query, effective_region, effective_profile = resolve_query_settings(
-        query, ranking_profile, default_region=region
-    )
-    if not cleaned_query:
-        logger.warning("Search with fallback skipped because cleaned query is empty")
+    """Try configured providers in order until one returns usable results."""
+    resolved = _resolve(query, ranking_profile, region)
+    if not resolved.text or max_results <= 0:
         return []
-    logger.info(
-        "Fallback search preferences resolved | profile=%s | region=%s",
-        effective_profile,
-        effective_region,
-    )
 
-    domain_candidates = _extract_domain_candidates(cleaned_query, effective_region)
-
-    # Try DuckDuckGo first
-    try:
-        results = web_search(
-            cleaned_query,
-            max_results=max_results,
-            region=effective_region,
-            safesearch=safesearch,
-            ranking_profile=effective_profile,
-        )
+    api_searches = {"brave": brave_search, "serper": serper_search}
+    for name in providers:
+        try:
+            if name == "duckduckgo":
+                results = _duckduckgo_search(resolved, max_results, safesearch, timeout)
+            else:
+                results = api_searches[name](resolved, max_results, timeout=timeout)
+        except Exception as exc:
+            logger.warning("%s search failed: %s", name, _describe_error(exc))
+            continue
         if results:
-            results = _supplement_missing_domains(
-                results, domain_candidates, cleaned_query,
-                max_results, effective_region, safesearch, effective_profile,
-            )
-            results = _promote_domain_matches(results, domain_candidates)
-            return results[:max_results]
-    except Exception as e:
-        logger.warning(f"DuckDuckGo failed, trying fallback: {_describe_error(e)}")
-
-    # Try Brave
-    try:
-        return brave_search(cleaned_query, max_results, ranking_profile=effective_profile)
-    except Exception as e:
-        logger.warning(f"Brave search failed, trying Serper: {_describe_error(e)}")
-
-    # Try Serper
-    try:
-        return serper_search(cleaned_query, max_results, ranking_profile=effective_profile)
-    except Exception as e:
-        logger.error(f"All search providers failed: {_describe_error(e)}")
-
+            return results
     return []

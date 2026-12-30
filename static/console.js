@@ -42,13 +42,13 @@ function loadSavedInputs() {
     if (useTools !== null) document.getElementById('use-tools').checked = useTools === 'true';
 }
 
-function showNotification(message) {
+function showNotification(message, failed = false) {
     const notification = document.createElement('div');
     notification.style.cssText = `
         position: fixed;
         top: 80px;
         right: 20px;
-        background: var(--success);
+        background: ${failed ? 'var(--error, #ef4444)' : 'var(--success)'};
         color: #05120c;
         padding: 12px 18px;
         border-radius: 12px;
@@ -104,178 +104,95 @@ async function memoryWriteHeaders() {
     const response = await apiFetch('/csrf-token', {method: 'POST', headers});
     if (!response.ok) throw new Error('Could not authorize the memory operation');
     const {csrf_token} = await response.json();
+    if (typeof csrf_token !== 'string' || !csrf_token.trim()) {
+        throw new Error('Could not authorize the memory operation');
+    }
     return {...headers, 'X-CSRF-Token': csrf_token};
+}
+
+async function requestJson(url, {method = 'GET', body, memoryWrite = false} = {}) {
+    const headers = memoryWrite ? await memoryWriteHeaders() : {'X-API-Key': getApiKey()};
+    const options = {method, headers};
+    if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+    }
+    const response = await apiFetch(url, options);
+    if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
+    const data = await response.json();
+    if (memoryWrite && data?.status !== 'success') {
+        throw new Error(data?.message || 'Memory operation failed');
+    }
+    return data;
+}
+
+async function showResponse(elementId, url, options, success, failure) {
+    const output = document.getElementById(elementId);
+    output.style.display = 'block';
+    output.textContent = 'Loading...';
+    try {
+        const data = await requestJson(url, options);
+        output.textContent = JSON.stringify(data, null, 2);
+        showNotification(typeof success === 'function' ? success(data) : success);
+    } catch (error) {
+        output.textContent = 'Error: ' + error.message;
+        showNotification(failure, true);
+    }
 }
 
 async function executeQuery() {
     const query = document.getElementById('query').value;
-    const useMultihop = document.getElementById('use-multihop').checked;
-    const useTools = document.getElementById('use-tools').checked;
-    const responseDiv = document.getElementById('query-response');
-
     if (!query.trim()) {
         alert('Please enter a query');
         return;
     }
-
+    const useMultihop = document.getElementById('use-multihop').checked;
+    const useTools = document.getElementById('use-tools').checked;
     localStorage.setItem('crawllama_checkbox_multihop', useMultihop);
     localStorage.setItem('crawllama_checkbox_tools', useTools);
-
-    responseDiv.style.display = 'block';
-    responseDiv.textContent = 'Loading...';
-
-    try {
-        const response = await apiFetch('/query', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-API-Key': getApiKey() || ''
-            },
-            body: JSON.stringify({
-                query: query,
-                use_multihop: useMultihop,
-                use_tools: useTools
-            })
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
-        responseDiv.textContent = JSON.stringify(data, null, 2);
-        showNotification('Query executed');
-    } catch (error) {
-        responseDiv.textContent = 'Error: ' + error.message;
-        showNotification('Query failed');
-    }
+    return showResponse('query-response', '/query', {
+        method: 'POST', body: {query, use_multihop: useMultihop, use_tools: useTools}
+    }, 'Query executed', 'Query failed');
 }
 
 async function rememberValue() {
     const category = document.getElementById('memory-category').value;
     const value = document.getElementById('memory-value').value;
-    const responseDiv = document.getElementById('memory-response');
-
     if (!value.trim()) {
         alert('Please enter a value');
         return;
     }
-
     saveInput('category', category);
-
-    responseDiv.style.display = 'block';
-    responseDiv.textContent = 'Loading...';
-
-    try {
-        const response = await apiFetch('/memory/remember', {
-            method: 'POST',
-            headers: await memoryWriteHeaders(),
-            body: JSON.stringify({
-                category: category,
-                value: value
-            })
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
-        responseDiv.textContent = JSON.stringify(data, null, 2);
-        showNotification('Memory saved');
-    } catch (error) {
-        responseDiv.textContent = 'Error: ' + error.message;
-        showNotification('Failed to save');
-    }
+    return showResponse('memory-response', '/memory/remember', {
+        method: 'POST', memoryWrite: true, body: {category, value}
+    }, 'Memory saved', 'Failed to save');
 }
 
 async function recallCategory() {
     const category = document.getElementById('memory-category').value;
-    const responseDiv = document.getElementById('memory-response');
-
     saveInput('category', category);
-
-    responseDiv.style.display = 'block';
-    responseDiv.textContent = 'Loading...';
-
-    try {
-        const response = await apiFetch(`/memory/recall/${category}`, {
-            headers: {
-                'X-API-Key': getApiKey() || ''
-            }
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
-        responseDiv.textContent = JSON.stringify(data, null, 2);
-        showNotification(`Recalled ${data.count || 0} ${category} entries`);
-    } catch (error) {
-        responseDiv.textContent = 'Error: ' + error.message;
-        showNotification('Recall failed');
-    }
+    return showResponse('memory-response', `/memory/recall/${encodeURIComponent(category)}`, {},
+        data => `Recalled ${data.count || 0} ${category} entries`, 'Recall failed');
 }
 
 async function forgetValue() {
     const category = document.getElementById('memory-category').value;
-    // Whitespace-only input means "no value" (clear the category); the API
-    // rejects a blank value with HTTP 422, so it must be sent as null.
     const value = document.getElementById('memory-value').value.trim();
-    const responseDiv = document.getElementById('memory-response');
-
-    if (!value) {
-        if (!confirm('No value specified. Clear entire category?')) return;
-    }
-
-    responseDiv.style.display = 'block';
-    responseDiv.textContent = 'Loading...';
-
-    try {
-        const response = await apiFetch('/memory/forget', {
-            method: 'DELETE',
-            headers: await memoryWriteHeaders(),
-            body: JSON.stringify({
-                category: category,
-                value: value || null
-            })
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
-        responseDiv.textContent = JSON.stringify(data, null, 2);
-        showNotification('Memory deleted');
-    } catch (error) {
-        responseDiv.textContent = 'Error: ' + error.message;
-        showNotification('Delete failed');
-    }
+    if (!value && !confirm('No value specified. Clear entire category?')) return;
+    return showResponse('memory-response', '/memory/forget', {
+        method: 'DELETE', memoryWrite: true, body: {category, value: value || null}
+    }, 'Memory deleted', 'Delete failed');
 }
 
 async function executeOSINT() {
     const query = document.getElementById('osint-query').value;
-    const responseDiv = document.getElementById('osint-response');
-
     if (!query.trim()) {
         alert('Please enter an OSINT query');
         return;
     }
-
-
-    responseDiv.style.display = 'block';
-    responseDiv.textContent = 'Loading...';
-
-    try {
-        const response = await apiFetch('/osint/query', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-API-Key': getApiKey() || ''
-            },
-            body: JSON.stringify({
-                query: query
-            })
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
-        responseDiv.textContent = JSON.stringify(data, null, 2);
-        showNotification('OSINT query executed');
-    } catch (error) {
-        responseDiv.textContent = 'Error: ' + error.message;
-        showNotification('OSINT query failed');
-    }
+    return showResponse('osint-response', '/osint/query', {
+        method: 'POST', body: {query}
+    }, 'OSINT query executed', 'OSINT query failed');
 }
 
 async function loadStats() {
@@ -283,14 +200,7 @@ async function loadStats() {
     container.innerHTML = '<div class="loading"></div>';
 
     try {
-        const response = await apiFetch('/stats', {
-            headers: {
-                'X-API-Key': getApiKey() || ''
-            }
-        });
-
-        if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);
-        const data = await response.json();
+        const data = await requestJson('/stats');
         const uptimeMinutes = Number.isFinite(data?.uptime) ? Math.floor(data.uptime / 60) + 'm' : 'N/A';
         const cpuPercent = Number.isFinite(data?.resource_stats?.system?.cpu_percent)
             ? data.resource_stats.system.cpu_percent.toFixed(1) + '%'

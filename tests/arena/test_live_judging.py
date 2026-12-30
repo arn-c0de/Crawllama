@@ -4,16 +4,17 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
 from arena.drivers.base import DriverContext
 from arena.drivers.live import answer_checks, build_live_config
-from arena.judging import judge_runs, to_markdown
+from arena.judging import _judge_one, judge_runs, to_markdown
 from arena.loader import resolve_suite
 from arena.schema import MetricBundle, Profile, RunManifest, RunResult, ScenarioScore
 from arena.scoring.backends import JudgeBackendError, openai_compat_completion
-from arena.scoring.judge import Judge
+from arena.scoring.judge import Judge, PointwiseResult
 
 PROFILE = Profile(id="p", provider="ollama", model="llama3.1:8b",
                   params={"temperature": 0.0, "num_ctx": 16384, "max_tokens": 4096},
@@ -109,6 +110,48 @@ def _content_judge():
         answer = prompt.split("Answer:")[1]
         return '{"score": 0.9}' if "GOOD" in answer else '{"score": 0.3}'
     return Judge(complete, model="fake")
+
+
+@pytest.mark.parametrize("pointwise", [True, False])
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    (None, "GOOD", "tie"), (None, " ", "tie"),
+    (" ", " ", "tie"), (" ", "GOOD", "after_better"),
+    ("ok", " ", "before_better"), ("ok", "GOOD", "after_better"),
+])
+def test_judge_call_order_and_missing_answers(before, after, expected, pointwise):
+    b = _result("A", "s", before) if before is not None else None
+    a = _result("B", "s", after)
+    if b:
+        b.structured_output["tool_trace"] = ["before"]
+    a.structured_output["tool_trace"] = ["after"]
+    judge = Mock(wraps=_content_judge())
+    result = _judge_one(b, a, judge, category="test", pointwise=pointwise, redact=False)
+    assert result.verdict == expected
+    assert result.score_after == ((0.9 if after.strip() else 0.0) if pointwise else None)
+    assert result.score_before == ((0.3 if before.strip() else 0.0) if pointwise and b else None)
+    assert ("no answer" in result.rationale_after) == (not after.strip())
+    calls = []
+    if b and before.strip() and after.strip():
+        calls.append(call.pairwise_blind("Q s", before, after, "ref"))
+    if pointwise and after.strip():
+        calls.append(call.pointwise("Q s", after, "ref", tool_trace=["after"]))
+    if pointwise and b and before.strip():
+        calls.append(call.pointwise("Q s", before, "ref", tool_trace=["before"]))
+    assert judge.method_calls == calls
+
+
+def test_crashed_scenario_and_failed_judge_are_distinct():
+    b = _result("A", "s", "valid")
+    a = _result("B", "s", "partial")
+    a.metrics.success = False
+    judge = Mock()
+    judge.pointwise.return_value = PointwiseResult(failed=True)
+    result = _judge_one(b, a, judge, category="test", pointwise=True, redact=False)
+    assert result.score_before is None
+    assert result.score_after == 0.0
+    assert result.verdict == "before_better"
+    judge.pairwise_blind.assert_not_called()
+    judge.pointwise.assert_called_once_with("Q s", "valid", "ref", tool_trace=None)
 
 
 def test_judge_runs_counts_wins_losses_and_flags_regression():

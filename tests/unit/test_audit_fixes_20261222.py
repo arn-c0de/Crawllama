@@ -142,10 +142,11 @@ def test_user_chosen_max_tokens_survive_provider_adjustment():
 
 def test_model_override_is_not_written_to_the_config_file(tmp_path, monkeypatch):
     from cli import bootstrap
+    from cli import config as cli_config
 
     path = tmp_path / "other.json"
     path.write_text(json.dumps({"llm": {"model": "file-model"}}))
-    monkeypatch.setattr(bootstrap, "_session", dict(bootstrap._session))
+    monkeypatch.setattr(cli_config, "_session", cli_config.SessionConfig())
     bootstrap.set_session_config(str(path), "cli-model")
     assert bootstrap.active_config_path() == str(path)
 
