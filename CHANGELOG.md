@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.
 - `/settings` no longer asks for `rag.embedding_model`; the setting is unused (RAG uses ChromaDB's built-in `all-MiniLM-L6-v2`) and is documented as such.
-- `orjson` (transitive) is capped at `<3.12`: 3.12.0-3.13.0 carry an additional `dumps()` heap overflow (GHSA-gxwc-9pfr-x84p). Dependabot alerts #168-#170 stay open until upstream ships a patched release; the locked version is unchanged (3.11.9).
+- Replaced the vulnerable `orjson` dependency with `meteorjson` for ChromaDB, LangSmith and LangGraph SDK (#168–#170). Use uv 0.9.8 or newer and run `uv sync` with your usual extras to update existing installations.
 - GitHub workflows reference every action by full commit SHA instead of a movable version tag (`actions/checkout`, `actions/configure-pages`, `actions/jekyll-build-pages`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `astral-sh/setup-uv`); the versions are the ones the tags pointed to, so the runs do not change.
 - **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
   - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.
 ### Fixed
+- URL matching and memory query detection avoid backtracking on repeated URL prefixes and long whitespace runs (#733).
 - Company reports and numbered follow-ups use the same visible sources. Empty operator and phone searches clear previous results and cached pages.
 - Cached answers are scoped to the running provider and model. A pending settings edit leaves that identity intact until the client restarts.
 - Standard and multi-hop web searches read the same current options. Empty or fully filtered Brave results now fall through to Serper.

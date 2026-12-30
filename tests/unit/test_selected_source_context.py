@@ -27,9 +27,14 @@ def session(tmp_path):
 def test_selects_saved_sources_and_only_matching_pages(session):
     context, error = selected_source_context(session, "Vergleiche Quellen 2 und 3")
     assert error is None
-    assert "[2] Second" in context and "https://b.example/" in context
+    lines = context.splitlines()
+    assert "[2] Second" in lines
+    assert [line for line in lines if line.startswith("URL: ")] == [
+        "URL: https://b.example/",
+        "URL: https://c.example/",
+    ]
     assert "selected snippet" in context and "selected body" in context
-    assert "[3] Third" in context and "third snippet" in context
+    assert "[3] Third" in lines and "third snippet" in context
     assert context.count(EXTERNAL_CONTENT_START) == context.count(EXTERNAL_CONTENT_END) == 1
     for unrelated in ("[1]", "other.example", "not requested", "old answer", "unrelated", "wrong page"):
         assert unrelated not in context

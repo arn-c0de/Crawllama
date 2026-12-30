@@ -110,6 +110,9 @@ def test_connection_analysis_handles_unloadable_page(monkeypatch):
     ("What is in the memory store?", True),
     ("Search your documents for memory allocation", False),
     ("What do you remember about https://example.com?", False),
+    ("What do you remember about HTTPS://example.com/a_(b)?", False),
+    ("What do you remember about http://...?", True),
+    ("Erinnerst du dich schon bitte?!", True),
     ("was ist im memory", True),
     ("wie viel memory hat eine rtx 3080", False),
     ("how is data stored in a hard drive", False),
@@ -125,6 +128,13 @@ def test_memory_query_needs_assistant_target(query, expected):
     from core.agent.agent import is_memory_query
 
     assert is_memory_query(query) is expected
+
+
+def test_memory_query_handles_long_url_and_whitespace_runs():
+    from core.agent.intents import is_memory_query
+
+    assert not is_memory_query("what do you remember about " + "http://" * 10_000)
+    assert not is_memory_query("what do you remember" + " " * 10_000 + "who won?")
 
 
 @pytest.mark.parametrize("query,expected", [

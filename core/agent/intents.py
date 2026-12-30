@@ -53,11 +53,12 @@ _MEMORY_QUERY_RE = re.compile(
 # What may follow the memory phrase: nothing, an "about ..." topic, or
 # filler. Anything else is an ordinary question that merely starts like a
 # memory request ("show memory usage of chrome", "do you remember who won
-# the 1990 World Cup?").
+# the 1990 World Cup?"). Keep whitespace inside each optional phrase so a
+# failed match cannot redistribute a long run of spaces between phrases.
 _MEMORY_QUERY_TAIL_RE = re.compile(
     r"\s*(?:(?:about|über|ueber|zu|von)\b.*"
-    r"|(?:dich|you)?\s*(?:so\s+far|bisher|already|schon)?)"
-    r"\s*(?:please|bitte)?\s*[?!.]*\s*",
+    r"|(?:(?:dich|you)\s*)?(?:(?:so\s+far|bisher|already|schon)\s*)?"
+    r"(?:(?:please|bitte)\s*)?(?:[?!.]+\s*)?)",
     re.IGNORECASE | re.DOTALL,
 )
 

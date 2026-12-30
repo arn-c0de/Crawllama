@@ -355,7 +355,9 @@ def test_docs_pages_get_a_csp_that_lets_them_render():
     strict = client.get("/health").headers["Content-Security-Policy"]
     assert "script-src 'self';" in strict
     assert "upgrade-insecure-requests" not in strict  # plain HTTP request
-    assert "cdn.jsdelivr.net" in client.get("/docs").headers["Content-Security-Policy"]
+    docs = client.get("/docs").headers["Content-Security-Policy"]
+    directives = [part.split() for part in docs.split(";")]
+    assert ["script-src", "'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"] in directives
 
 
 def test_search_error_description_has_no_url():
@@ -456,6 +458,8 @@ def test_store_from_context_needs_a_real_reference(query, expected):
     ("(siehe https://example.com/a)", "https://example.com/a"),
     ("https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"),
     ("https://a.de/?q=1&b=2", "https://a.de/?q=1&b=2"),
+    ('"https://a.de/x...y?(one).!"', "https://a.de/x...y?(one)"),
+    ("http://... https://a.de/(unfinished", "https://a.de/"),
 ])
 def test_url_pattern_drops_trailing_punctuation(text, url):
     from core.agent.constants import URL_PATTERN

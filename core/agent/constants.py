@@ -16,7 +16,11 @@ from utils.patterns import EMAIL_RE
 # A URL in running text, without the punctuation that merely follows it:
 # "Lies https://example.com/seite." must not fetch ".../seite." (404).
 # Balanced parentheses stay part of the URL (".../wiki/Foo_(bar)").
-URL_PATTERN = re.compile(r'https?://(?:\([^\s()]*\)|[^\s()])+(?<![.,;:!?\]}\'"])')
+# Consume punctuation only with the next URL character or parenthesized part.
+# Possessive repeats keep the matcher from retrying a long suffix.
+_URL_PUNCTUATION = r"""[.,;:!?\]}'"]"""
+_URL_PART = r"(?:\([^\s()]*+\)|[^\s()])"
+URL_PATTERN = re.compile(rf"https?://(?:{_URL_PUNCTUATION}*+{_URL_PART})++")
 NAME_PATTERN = re.compile(r'\b[A-ZÄÖÜß][a-zäöüß]+(?: [A-ZÄÖÜß][a-zäöüß]+)+\b')
 EMAIL_PATTERN = EMAIL_RE
 PHONE_PATTERN = re.compile(r'(?:\+\d{1,3}[\s.-]?)?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s.-]?\d{1,9}')

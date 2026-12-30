@@ -38,6 +38,7 @@ dependencies = [
     # No patched release exists yet (latest is 1.5.9); bump once Chroma ships a
     # fix.
     "chromadb>=1.5.8",
+    "meteorjson[orjson]>=3.13.0,<4",  # ChromaDB still imports orjson
     "pyasn1>=0.6.5",
     "tenacity>=9.1.4",
     "rich>=15.0.0",
@@ -112,6 +113,11 @@ all = [
 # entry points (main.py / app.py) without building/installing the project.
 package = false
 
+# Older uv releases ignore exclude-dependencies and can reinstall vulnerable
+# orjson (#168-#170). The meteorjson extra provides ChromaDB's import.
+required-version = ">=0.9.8"
+exclude-dependencies = ["orjson"]
+
 # Require transitive security fixes while respecting upstream version ranges.
 # Incompatible requirements must fail resolution so they can be reviewed.
 constraint-dependencies = [
@@ -123,17 +129,16 @@ constraint-dependencies = [
     "soupsieve>=4.0.0",                # fix selector regex ReDoS (#100-#101, #136), CSS recursion (#135), descendant-combinator DoS (#134)
     "marshmallow==4.3.0",              # fix DoS CVE-2025-68480 (#22); GHSA-428g-f7cq-pgp5
     "protobuf>=7.34.1",                # fix JSON recursion depth bypass CVE-2026-0994 (#37); via chromadb
-    "langsmith>=0.8.18",               # fix SSRF CVE-2026-25528 (#38) + GHSA-rr7j-v2q5-chgv (#66) + TracingMiddleware arbitrary file read GHSA-f4xh-w4cj-qxq8 (#78); via langchain/langgraph
+    "langsmith>=0.16.11",              # native meteorjson support (#168-#170), includes fixes for #38, #66 and #78
     "pillow>=12.2.0",                  # fix PSD OOB write CVE-2026-25990 (#40) + FITS bomb CVE-2026-40192 (#65); via sentence-transformers
     "langgraph-checkpoint>=4.3.1",     # fix BaseCache deserialization RCE (#42); >=4.3 needed by langgraph>=1.2.14 (writes_sort_key)
-    "orjson>=3.11.8,<3.12",            # fix nested-JSON recursion DoS (#44); capped below 3.12: 3.12.0-3.13.0 add a dumps() heap overflow (GHSA-gxwc-9pfr-x84p). #168-#170 (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-xx49-6mph-j9xm) have no patched release yet - drop the cap once one ships; via chromadb, langchain*, langgraph
     "pygments>=2.20.0",                # fix ReDoS in GUID/ID regex CVE-2026-4539 (#50); via rich
     "langchain-text-splitters>=1.1.2", # fix split_text_from_url SSRF redirect bypass GHSA-fv5p-p927-qmxr (#67)
     "transformers>=5.5.4",             # fix Trainer RCE via torch.load CVE-2026-1839 (#61); via sentence-transformers
     "pydantic-settings>=2.14.2",       # fix NestedSecretsSettingsSource symlink escape / secrets_dir_max_size bypass GHSA-4xgf-cpjx-pc3j (#79); via langchain/langsmith
     "h2>=4.4.1",                       # fix duplicate Host header request smuggling CVE-2026-71554 (#96); via ddgs -> httpx[http2]
     "fsspec>=2026.6.0",                # fix ReferenceFileSystem template injection RCE CVE-2026-104851 (#110); via huggingface-hub
-    "langgraph-sdk>=0.4.4",            # fix custom auth ignoring actions= GHSA-fvww-7h3r-vfhp (#109); via langgraph
+    "langgraph-sdk>=0.4.16",           # native meteorjson support (#168-#170), includes custom auth fix (#109)
     "multidict>=6.9.1",                # fix items-view union/subtraction reference leak CVE-2026-104874 (#111); via aiohttp
     "certifi>=2026.10.19",             # drop emSign root CAs with compromised intermediate CA keys (#120); via requests/httpx
 ]

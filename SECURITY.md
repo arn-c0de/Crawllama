@@ -158,7 +158,7 @@ safety check
 
 # Check the lockfile and installed package requirements
 uv lock --check
-uv pip check
+uv run --no-sync python scripts/check_installed.py
 
 # Check the review list against pyproject.toml
 python scripts/check_packages.py --check --output config/packages_to_check.txt
@@ -166,6 +166,17 @@ python scripts/check_packages.py --check --output config/packages_to_check.txt
 # Refresh the review list after editing dependencies
 python scripts/check_packages.py --output config/packages_to_check.txt
 ```
+
+Use `uv >= 0.9.8` and `uv sync` with your usual extras to remove vulnerable
+`orjson` installations (#168–#170). LangSmith and LangGraph SDK now use
+`meteorjson` directly. ChromaDB still requires `orjson` by name, so we use the
+[compatibility extra](https://pypi.org/project/meteorjson/#migrating-from-orjson).
+The installed dependency check runs `uv pip check` and accepts that single
+missing requirement only after verifying that ChromaDB loads `meteorjson`
+and that the upstream `orjson` distribution is absent.
+
+Revisit the replacement before [Trail of Bits' maintenance commitment](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)
+ends on May 31, 2027.
 
 **Automatic updates:** Dependabot is enabled and creates PRs for security updates.
 
