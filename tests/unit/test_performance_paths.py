@@ -278,3 +278,51 @@ def test_supplemental_domain_searches_keep_their_order(monkeypatch):
     query = web_search._ResolvedQuery("x", "de-de", "general")
     rows = web_search._supplement_missing_domains([], ["a.example", "b.example"], query, 3, "moderate", 5)
     assert [row["url"] for row in rows] == ["https://a.example/", "https://b.example/"]
+
+
+def test_dns_lookup_survives_a_lost_packet(monkeypatch):
+    import dns.message
+    import dns.query
+    import dns.resolver
+    import dns.rrset
+
+    from core.osint import domain_intel, email_intel
+
+    asked = []
+
+    def udp(request, where, timeout=None, **kwargs):
+        asked.append(timeout)
+        if len(asked) % 2:
+            raise dns.exception.Timeout(timeout=timeout)
+        reply = dns.message.make_response(request)
+        reply.answer.append(dns.rrset.from_text(request.question[0].name, 60, "IN", "MX", "10 mx.example.com."))
+        return dns.message.from_wire(reply.to_wire())
+
+    original_init = dns.resolver.Resolver.__init__
+
+    def init(self, *args, **kwargs):
+        original_init(self, configure=False)
+        self.nameservers = ["192.0.2.53"]
+
+    monkeypatch.setattr(dns.resolver.Resolver, "__init__", init)
+    monkeypatch.setattr(dns.query, "udp", udp)
+    assert email_intel.EmailIntelligence._query_mx("example.com") == ["10 mx.example.com"]
+    assert domain_intel.DomainIntelligence()._resolve_mx_records("example.com") == ["10 mx.example.com."]
+    assert len(asked) == 4
+    assert max(asked) <= 2.0
+
+
+def test_mail_servers_are_checked_in_parallel(monkeypatch):
+    from core.osint import email_intel
+
+    hosts = [f"10 mx{index}.example.com" for index in range(3)]
+    barrier = threading.Barrier(len(hosts))
+
+    def resolve(host):
+        if host.startswith("mx"):
+            barrier.wait(2)  # breaks unless all lookups run at the same time
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(email_intel, "resolve_public_addresses", resolve)
+    monkeypatch.setattr(email_intel.EmailIntelligence, "_query_mx", staticmethod(lambda domain: hosts))
+    assert email_intel.EmailIntelligence().check_mx_records("example.com") == hosts

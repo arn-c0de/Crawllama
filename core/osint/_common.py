@@ -15,6 +15,7 @@ from utils.tor_mode import is_tor_enabled
 __all__ = [
     "DEFAULT_BROWSER_HEADERS",
     "DEFAULT_USER_AGENTS",
+    "DNS_ATTEMPT_TIMEOUT",
     "DNS_TIMEOUT",
     "EMAIL_SYNTAX_RE",
     "IP_API_URL",
@@ -50,8 +51,12 @@ DEFAULT_BROWSER_HEADERS = {
 EMAIL_SYNTAX_RE = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
 
 
-# Seconds a local DNS query may take (resolver timeout and lifetime)
-DNS_TIMEOUT = 5.0
+# Seconds a local DNS lookup may take in total. The system resolver repeats a
+# lost packet after 5 s, so the limit has to be longer.
+DNS_TIMEOUT = 6.0
+# Seconds dnspython waits for one reply before it asks again. With the total as
+# limit, a single lost packet would fail the whole lookup.
+DNS_ATTEMPT_TIMEOUT = 2.0
 
 # ip-api.com free tier (non-commercial use, 45 requests/minute)
 IP_API_URL = "http://ip-api.com/json/{ip}"

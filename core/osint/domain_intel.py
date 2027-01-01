@@ -21,6 +21,7 @@ from urllib.parse import quote
 import requests
 
 from core.osint._common import (
+    DNS_ATTEMPT_TIMEOUT,
     DNS_TIMEOUT,
     IP_API_URL,
     ip_api_geo,
@@ -316,7 +317,7 @@ class DomainIntelligence:
         try:
             import dns.resolver
             resolver = dns.resolver.Resolver()
-            resolver.timeout = _DNS_TIMEOUT
+            resolver.timeout = DNS_ATTEMPT_TIMEOUT
             resolver.lifetime = _DNS_TIMEOUT
             answers = resolver.resolve(domain, record_type)
             records = [formatter(rdata) for rdata in answers]

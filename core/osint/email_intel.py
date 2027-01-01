@@ -14,6 +14,7 @@ import logging
 import math
 
 from core.osint._common import (
+    DNS_ATTEMPT_TIMEOUT,
     DNS_TIMEOUT,
     EMAIL_SYNTAX_RE,
     classify_severity,
@@ -22,6 +23,7 @@ from core.osint._common import (
     weighted_confidence,
 )
 from core.osint.sources import BreachManagerMixin, any_source_answered
+from utils.parallel_search import parallel_map
 from utils.tor_mode import is_tor_enabled
 from utils.validators import resolve_public_addresses, sanitize_for_logging
 
@@ -205,10 +207,12 @@ class EmailIntelligence(BreachManagerMixin):
 
             mx_hosts = self._query_mx(domain)
             if mx_hosts is not None:
-                for mx_host in mx_hosts:
-                    if resolve_public_addresses(mx_host.split()[-1]) is None:
-                        logger.warning("MX check skipped: mail server resolves to a non-public address")
-                        return []
+                addresses = parallel_map(
+                    resolve_public_addresses, [mx_host.split()[-1] for mx_host in mx_hosts], max_workers=5
+                )
+                if None in addresses:
+                    logger.warning("MX check skipped: mail server resolves to a non-public address")
+                    return []
                 return mx_hosts
 
             # Confirmed absence of MX records: RFC 5321 falls back to the
@@ -236,7 +240,7 @@ class EmailIntelligence(BreachManagerMixin):
         except ImportError:
             return []
         resolver = dns.resolver.Resolver()
-        resolver.timeout = DNS_TIMEOUT
+        resolver.timeout = DNS_ATTEMPT_TIMEOUT
         resolver.lifetime = DNS_TIMEOUT
         try:
             answers = resolver.resolve(domain, 'MX')
