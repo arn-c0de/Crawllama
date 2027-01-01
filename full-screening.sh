@@ -90,8 +90,7 @@ START_TS=$(date +%s)
     run_stage "5/6  arena capabilities suite" uv run python -m arena run --suite capabilities --profile "$PROFILE" $STORE_FLAG
 } || true
 
-# The live suite is opt-in and never blocks the deterministic verdict on its own,
-# but a failure here is still reported.
+# The live suite is opt-in. Like every other stage, a failure makes the script exit 1.
 if [[ -z "$FAILED_STAGE" && "$RUN_LIVE" -eq 1 ]]; then
     run_stage "6/6  arena live suite"        uv run python -m arena run --suite live         --profile "$PROFILE" $STORE_FLAG || true
 fi

@@ -477,7 +477,7 @@ class AuditLogger:
         return True
 
     def get_stats(self) -> dict[str, Any]:
-        """Get audit log statistics.
+        """Get audit log statistics across the current and all rotated files.
 
         Returns:
             Dictionary with log statistics
@@ -489,12 +489,10 @@ class AuditLogger:
             "event_types": {}
         }
 
-        try:
-            if self.log_path.exists():
-                stats["file_size_bytes"] = self.log_path.stat().st_size
-
-                # Count events by type
-                with self.log_path.open("rb") as f:
+        for log_file in self._log_files_newest_first():
+            try:
+                with log_file.open("rb") as f:
+                    stats["file_size_bytes"] += log_file.stat().st_size
                     for line in f:
                         event = self._parse_event(line)
                         if event is None:
@@ -504,9 +502,10 @@ class AuditLogger:
                             continue
                         stats["total_events"] += 1
                         stats["event_types"][event_type] = stats["event_types"].get(event_type, 0) + 1
-
-        except Exception as e:
-            logger.error(f"Failed to get audit stats: {e}")
+            except FileNotFoundError:
+                continue  # The file may have rotated since listing it.
+            except Exception as e:
+                logger.error("Failed to get audit stats (%s)", type(e).__name__)
 
         return stats
 

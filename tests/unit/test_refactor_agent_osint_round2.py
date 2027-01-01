@@ -211,7 +211,7 @@ def test_builtin_tool_runner():
 
 
 def test_multi_result_page_entries(monkeypatch):
-    assert MULTI_PAGE_SEARCH_KEYWORDS == ["suche nach", "finde", "kontakt", "informationen über", "nach"]
+    assert {"suche nach", "finde", "kontakt", "nach", "search for", "find "} <= set(MULTI_PAGE_SEARCH_KEYWORDS)
 
     session = SimpleNamespace(last_search_results=[{"url": "https://a.example/x?token=1", "title": "A"}])
     flow = ResultFlow(SimpleNamespace(session=session))

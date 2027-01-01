@@ -29,8 +29,24 @@ from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger(__name__)
 
-# First-octet prefixes of common AWS (54/52/3/18) and GCP (35/34) ranges (simplified)
-_CLOUD_HOSTING_PREFIXES = ('54.', '52.', '3.', '18.', '35.', '34.')
+# Networks (AS numbers) of common cloud and hosting providers. Address prefixes are
+# no substitute: blocks such as 3.0.0.0/8 or 18.0.0.0/8 have several owners.
+_CLOUD_HOSTING_ASNS = frozenset({
+    16509, 14618,  # Amazon
+    396982,  # Google Cloud
+    8075,  # Microsoft
+    31898,  # Oracle Cloud
+    14061,  # DigitalOcean
+    63949,  # Akamai (Linode)
+    20473,  # Vultr
+    24940,  # Hetzner
+    16276,  # OVH
+    12876,  # Scaleway
+    51167,  # Contabo
+    45102,  # Alibaba Cloud
+    132203,  # Tencent Cloud
+})
+_AS_NUMBER_RE = re.compile(r'(?:AS)?(\d+)\b', re.IGNORECASE)
 
 # Reverse-DNS hostname fragments that hint at an anonymizing service
 _VPN_HOSTNAME_INDICATORS = ('vpn', 'proxy', 'tor', 'relay')
@@ -93,6 +109,15 @@ def _service_geo(service: str, data: dict) -> dict:
     if service == 'ip_api':
         return ip_api_geo(data, org_key='organization', as_key='as_number')
     return {key: data.get(field) for key, field in _SERVICE_GEO_FIELDS.get(service, {}).items()}
+
+
+def _is_cloud_network(geo: dict) -> bool:
+    """True if a service's AS number (16509, "AS16509 Amazon...") is a known cloud provider."""
+    # ipinfo has no AS field; its organization reads "AS14618 Amazon.com, Inc."
+    organization = str(geo.get('organization') or '')
+    value = geo.get('as_number') or (organization if organization.upper().startswith('AS') else '')
+    match = _AS_NUMBER_RE.match(str(value))
+    return bool(match) and int(match.group(1)) in _CLOUD_HOSTING_ASNS
 
 
 def _service_succeeded(service: str, data: Any) -> bool:
@@ -382,10 +407,6 @@ class IPIntelligence:
             # Add basic classifications
             classifications.extend(label for flag, label in _IP_CLASS_FLAGS if getattr(ip_obj, flag))
 
-            # Check for common hosting/cloud ranges (simplified)
-            if str(ip_obj).startswith(_CLOUD_HOSTING_PREFIXES):
-                classifications.append('cloud_hosting')
-
         except (ValueError, AttributeError):
             pass  # Invalid IP format or missing attributes, return empty classifications
 
@@ -411,7 +432,12 @@ class IPIntelligence:
 
                 # _service_succeeded already verified the ip_api/ipwhois
                 # status flags
-                _merge_known(geo_data, _service_geo(service, data))
+                service_geo = _service_geo(service, data)
+                _merge_known(geo_data, service_geo)
+                if _is_cloud_network(service_geo):
+                    labels = result.setdefault('security_info', {}).setdefault('classifications', [])
+                    if 'cloud_hosting' not in labels:
+                        labels.append('cloud_hosting')
 
             # Clean up and deduplicate geo data
             result['geolocation'] = {k: v for k, v in geo_data.items() if v is not None}

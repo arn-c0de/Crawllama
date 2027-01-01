@@ -11,10 +11,12 @@ from enum import Enum
 
 import requests
 
+from _version import __version__
+
 logger = logging.getLogger("crawllama")
 
 # One User-Agent for every breach-source request, so it cannot drift per source.
-SOURCE_USER_AGENT = "CrawlLama-OSINT/1.4.8"
+SOURCE_USER_AGENT = f"CrawlLama-OSINT/{__version__}"
 
 
 class SourceType(str, Enum):

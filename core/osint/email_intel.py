@@ -150,7 +150,7 @@ class EmailIntelligence(BreachManagerMixin):
             False
         """
         is_valid = bool(EMAIL_SYNTAX_RE.match(email))
-        logger.debug("Email syntax validation for '%s': %s", email, is_valid)  # lgtm[py/log-injection] - parameterized logging; false positive
+        logger.debug("Email syntax valid: %s", is_valid)
         return is_valid
 
     def extract_parts(self, email: str) -> tuple:

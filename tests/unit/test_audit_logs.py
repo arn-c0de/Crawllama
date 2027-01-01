@@ -34,7 +34,7 @@ def test_audit_search_handles_block_boundaries_rotation_and_bad_records(tmp_path
         assert audit.search_logs(limit=-1) == []
         assert audit.search_logs(limit=2) == [newest, large]
         assert audit.search_logs(event_type="ok") == [newest, large, older]
-        assert audit.get_stats()["event_types"] == {"ok": 2}
+        assert audit.get_stats()["event_types"] == {"ok": 3}  # including the rotated file
     finally:
         audit.handler.close()
 

@@ -168,7 +168,7 @@ class RobotsChecker:
 
         parser = self._current_parser(robots_url)
         can_fetch = parser.can_fetch(self.user_agent, url)
-        logger.debug(f"robots.txt check for {url}: {can_fetch}")
+        logger.debug("robots.txt check: %s", can_fetch)
         return can_fetch
 
     def _cached_parser(self, robots_url: str) -> RobotFileParser | None:

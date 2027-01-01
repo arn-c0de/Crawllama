@@ -576,7 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--profile", help="profile JSON to run (e.g. arena/scenarios/profiles/ollama-qwen3-4b.json)")
     ev.add_argument("--run", help="judge this existing run instead of running the suite")
     ev.add_argument("--suite", default="answers-full")
-    ev.add_argument("--area", help="comma-separated categories to run (e.g. tools,osint); never promoted")
+    ev.add_argument("--area", help="comma-separated categories to run (e.g. web,reasoning); never promoted")
     ev.add_argument("--repeats", type=int, default=None, help="override every scenario's repeats")
     ev.add_argument("--baseline", help="compare against this run instead of the registered baseline")
     ev.add_argument("--promote", action="store_true",

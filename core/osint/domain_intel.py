@@ -321,7 +321,7 @@ class DomainIntelligence:
             resolver.lifetime = _DNS_TIMEOUT
             answers = resolver.resolve(domain, record_type)
             records = [formatter(rdata) for rdata in answers]
-            logger.debug(f"Resolved {record_type} records for {domain}: {len(records)} records")
+            logger.debug("Resolved %s %s records", len(records), record_type)
             return records
         except ImportError:
             logger.warning(f"dnspython not installed, {record_type} lookup unavailable")
@@ -330,7 +330,7 @@ class DomainIntelligence:
             logger.warning(f"Timeout resolving {record_type} records for {sanitize_for_logging(domain, 'domain')}")
             return []
         except Exception as e:
-            logger.debug(f"Failed to resolve {record_type} records for {domain}: {e}")
+            logger.debug("Failed to resolve %s records (%s)", record_type, type(e).__name__)
             return []
 
     def _resolve_mx_records(self, domain: str) -> list[str]:
@@ -460,12 +460,12 @@ class DomainIntelligence:
             if result == 0:
                 ssl_info['port_443_open'] = True
                 ssl_info['cert_available'] = True
-                logger.debug(f"Port 443 open on {domain}")
+                logger.debug("Port 443 open")
             else:
-                logger.debug(f"Port 443 closed on {domain}")
+                logger.debug("Port 443 closed")
 
         except Exception as e:
-            logger.debug(f"SSL port check failed for {domain}: {e}")
+            logger.debug("SSL port check failed (%s)", type(e).__name__)
 
         return ssl_info
 

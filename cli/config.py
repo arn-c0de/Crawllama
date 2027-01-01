@@ -18,7 +18,7 @@ from utils.config_file import (
 )
 from utils.private_files import file_revision, private_file_writer
 
-# llm.max_tokens defaults; a value on the wrong side marks a provider switch
+# llm.max_tokens defaults; see _has_limits_of
 DEFAULT_OLLAMA_TOKENS = 16000
 DEFAULT_CLOUD_TOKENS = 2048
 
@@ -59,6 +59,19 @@ def load_config(config_path: str = "config.json") -> dict:
         raise CrawllamaException(f"Cannot read configuration ({type(exc).__name__})", 1) from exc
 
 
+def _has_limits_of(config: dict, limits: dict) -> bool:
+    """Whether the token settings are the untouched defaults of a provider type.
+
+    ``max_tokens`` alone is ambiguous: an Ollama user may choose 2048 on
+    purpose. An adjusted config also carries the matching
+    ``max_context_length``, so a different one means the user set the value.
+    """
+    return (
+        config.get("llm", {}).get("max_tokens") == limits["max_tokens"]
+        and config.get("security", {}).get("max_context_length") in (None, limits["max_context_length"])
+    )
+
+
 def adjust_config_for_provider(config: dict) -> dict:
     """
     Automatically adjust token limits based on LLM provider.
@@ -66,7 +79,8 @@ def adjust_config_for_provider(config: dict) -> dict:
     Local models (Ollama): High limits (16000+ tokens, large context)
     Cloud APIs (OpenAI, Anthropic, Groq): Lower limits (2048 tokens, smaller context)
 
-    Note: Adjusts if max_tokens doesn't match the provider's expected default.
+    Only a missing max_tokens or the other provider type's defaults are
+    replaced; a value the user chose is kept.
 
     Args:
         config: Configuration dictionary
@@ -81,11 +95,11 @@ def adjust_config_for_provider(config: dict) -> dict:
         # Only the other provider's untouched default marks a provider switch;
         # a value the user chose (e.g. 2000 on a CPU-only machine) is kept.
         limits = _OLLAMA_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_CLOUD_TOKENS
+        needs_adjustment = current_max_tokens is None or _has_limits_of(config, _CLOUD_LIMITS)
     else:
         # For cloud providers, if max_tokens is too high (ollama default), adjust it
         limits = _CLOUD_LIMITS
-        needs_adjustment = current_max_tokens is None or current_max_tokens == DEFAULT_OLLAMA_TOKENS
+        needs_adjustment = current_max_tokens is None or _has_limits_of(config, _OLLAMA_LIMITS)
 
     if needs_adjustment:
         config.setdefault("llm", {})["max_tokens"] = limits["max_tokens"]

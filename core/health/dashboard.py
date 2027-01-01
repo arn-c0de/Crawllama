@@ -5,6 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from _version import __version__
 from utils.private_files import private_file_writer
 
 from .result_parser import FAILED_STATUSES, ResultParser
@@ -453,9 +454,9 @@ class HealthDashboard:
 
     def _show_about(self):
         """Show about dialog."""
-        about_text = """
+        about_text = f"""
 🦙 CrawlLama Health Dashboard
-Version 1.0.0
+Version {__version__}
 
 A comprehensive test management dashboard for CrawlLama.
 

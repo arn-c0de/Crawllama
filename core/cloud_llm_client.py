@@ -357,6 +357,8 @@ def create_llm_client_from_config(
         }
         if context_window is not None:
             kwargs["num_ctx"] = context_window
+        if llm_config.get("seed") is not None:
+            kwargs["seed"] = int(llm_config["seed"])
         if llm_config.get("think") is not None:
             kwargs["think"] = bool(llm_config["think"])
         if "keep_alive" in llm_config:
@@ -373,6 +375,21 @@ def create_llm_client_from_config(
     if context_window is not None:
         kwargs["context_window"] = context_window
     return get_llm_client(provider, **kwargs)
+
+
+def apply_hallucination_config(client: BaseLLMClient, config: dict[str, Any]) -> None:
+    """Turn on answer checking if the "hallucination_detection" section enables it.
+
+    Only the Ollama client has the check; cloud clients ignore the section.
+    """
+    section = config.get("hallucination_detection")
+    if not isinstance(section, dict) or section.get("enabled") is not True:
+        return
+    enable = getattr(client, "enable_hallucination_detection", None)
+    if enable is None:
+        logger.warning("hallucination_detection is enabled but only supported with Ollama")
+        return
+    enable(section)
 
 
 class BudgetedLLM(NamedTuple):

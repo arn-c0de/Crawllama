@@ -18,10 +18,12 @@ from api.security_config import (
     RATE_LIMIT,
     RATE_LIMIT_SECRET,
     _dev_bypass_allowed,
+    _short_id,
     client_ip,
     derive_key_identity,
 )
 from core.api_key_manager import get_api_key_manager
+from core.audit_logger import get_audit_logger
 from core.csrf_manager import get_csrf_manager
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import get_rate_limit_for_endpoint
@@ -92,6 +94,14 @@ async def _record_auth_failure(ip_address: str) -> None:
         auth_failure_counts.setdefault(ip_address, []).append(now)
 
 
+def _audit(method: str, **event) -> None:
+    """Write a security event; a failing audit log must not change the response."""
+    try:
+        getattr(get_audit_logger(), method)(**event)
+    except Exception as error:
+        logger.error("Audit logging failed (%s)", type(error).__name__)
+
+
 def _is_bootstrap_key(api_key: str) -> bool:
     """Constant-time check against the bootstrap key (bytes: non-ASCII safe)."""
     return hmac.compare_digest(api_key.encode("utf-8"), API_KEY.encode("utf-8"))
@@ -150,6 +160,8 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
 
     if not x_api_key:
         await _record_auth_failure(ip_address)
+        _audit("log_authentication", user_id="anonymous", status="failure",
+               ip_address=ip_address, error="missing_api_key")
         logger.warning("Missing API key attempt")
         raise _unauthorized()
 
@@ -171,6 +183,8 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
 
     # SECURITY: Never log API keys - only log that authentication failed
     await _record_auth_failure(ip_address)
+    _audit("log_authentication", user_id="anonymous", status="failure",
+           ip_address=ip_address, error="invalid_api_key")
     logger.warning("Invalid or missing API key attempt")
     raise _unauthorized()
 
@@ -248,6 +262,9 @@ def verify_role(required_role: Role):
         
         # Check permission
         if not rbac_manager.check_permission(user_id, required_role):
+            _audit("log_authorization", user_id=_short_id(user_id), role=user_role.value,
+                   endpoint=getattr(request.scope.get("route"), "path", "<unmatched>"),
+                   status="failure", required_role=required_role.value)
             logger.warning(
                 f"Access denied: user role {user_role.value} "
                 f"attempted to access {required_role.value}-only endpoint"

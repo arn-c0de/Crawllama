@@ -36,6 +36,8 @@ _ENTITY_HANDLERS = (
 )
 _ADVANCED_SEARCH_FIELDS = ("site", "inurl", "intext", "intitle", "filetype")
 
+OSINT_DISABLED = "OSINT lookups are disabled in the configuration (osint.enabled)."
+
 
 class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTMixin):
     """OSINT query orchestration; per-entity processing lives in the mixins."""
@@ -43,11 +45,19 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
     def __init__(self, agent):
         self.agent = agent
 
+    def _enabled(self) -> bool:
+        """False only if the config switches OSINT off (``osint.enabled: false``)."""
+        config = getattr(self.agent, "config", None)
+        section = config.get("osint") if isinstance(config, dict) else None
+        return not (isinstance(section, dict) and section.get("enabled") is False)
+
     def handle_osint_query(self, query: str) -> str:
         """
         Handle OSINT query with operators.
         Refactored: Main orchestrator method.
         """
+        if not self._enabled():
+            return OSINT_DISABLED
         components = self._initialize_osint_components()
         if isinstance(components, str):
             return components
@@ -105,6 +115,8 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
 
     def handle_company_query(self, query: str) -> str:
         """Handle company-intelligence query without explicit OSINT operators."""
+        if not self._enabled():
+            return OSINT_DISABLED
         try:
             from core.osint import CompanyIntelligence, OSINTCompliance
         except ImportError as e:

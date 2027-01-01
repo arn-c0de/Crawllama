@@ -111,7 +111,7 @@ def reverse_dns(ip: str) -> tuple[str, list[str]] | None:
     try:
         hostname, aliases, _addresses = socket.gethostbyaddr(ip)
     except OSError as e:  # herror / gaierror / timeout
-        logger.debug(f"No reverse DNS for {ip}: {e}")
+        logger.debug("No reverse DNS (%s)", type(e).__name__)
         return None
     return hostname, aliases
 

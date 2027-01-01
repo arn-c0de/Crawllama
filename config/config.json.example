@@ -46,7 +46,7 @@
   "plugins": {
     "example_plugin": {
       "enabled": false,
-      "sha256": "9b1090892b72ff6c0f9c5bc7a1576321a0d3378fe73d8d70c516152501925b58"
+      "sha256": "b3a1d59ae408fed71ddf8149663cf8f86b6aa75f42d75b8512c9ccd36191a10f"
     }
   },
   "osint": {

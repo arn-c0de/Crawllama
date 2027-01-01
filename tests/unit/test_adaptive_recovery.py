@@ -72,6 +72,7 @@ def test_failed_escalation_restores_previous_tool_turn_once(processor, level, fa
 @pytest.mark.asyncio
 async def test_direct_graph_failure_reports_real_api_strategy(processor, monkeypatch):
     processor.multihop_agent.query.side_effect = RuntimeError("private path")
+    processor.agent.tools_flow = SimpleNamespace(check_company_osint_intent=lambda _query: False)
     monkeypatch.setattr(runtime, "agent", processor.agent)
     monkeypatch.setattr(runtime, "sessions", None)
     monkeypatch.setattr(runtime, "adaptive_query_processor", processor)

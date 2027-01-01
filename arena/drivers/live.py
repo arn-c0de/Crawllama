@@ -53,6 +53,7 @@ _PARAM_MAP = {
     "context_window": "context_window",
     "max_tokens": "max_tokens",
     "timeout": "timeout",
+    "seed": "seed",
 }
 
 
@@ -103,12 +104,25 @@ def build_live_config(
     for key in ("model", "provider"):
         hashed.get("llm", {}).pop(key, None)
     behaviour_hash = config_hash(hashed)
+    # after the hash: all repeats of a run are the same configuration
+    if llm.get("seed") is not None:
+        llm["seed"] = int(llm["seed"]) + context.repeat
 
     # isolation: these always win over the profile
     workdir = context.workdir
     config.setdefault("paths", {}).update(isolated_paths(workdir))
     config.setdefault("memory", {})["file_path"] = str(workdir / "memory.json")
     return config, behaviour_hash
+
+
+def _context_window(config: dict[str, Any]) -> int | None:
+    """Window the agents use for this config (None without an ``llm`` section)."""
+    from core.prompt_budget import compute_token_budgets
+
+    llm = config.get("llm") or {}
+    if not llm.get("provider") or not llm.get("model"):
+        return None
+    return compute_token_budgets(llm, llm["provider"], llm["model"])[0]
 
 
 def _groups(raw: Any) -> list[list[str]]:
@@ -168,6 +182,7 @@ def _answer_result(
     *,
     strategy: dict[str, Any] | None = None,
     attempts: int = 1,
+    context_window: int | None = None,
     extra_structured: dict[str, Any] | None = None,
     checks_input: dict[str, Any] | None = None,
 ) -> DriverResult:
@@ -193,6 +208,7 @@ def _answer_result(
         escalated=attempts > 1,
         escalation_attempts=attempts,
         final_complexity=strategy.get("complexity"),
+        context_window=context_window,
         extra_metrics={
             "keyword_recall": checks["keyword_recall"],
             "forbidden_clean": 0.0 if checks["forbidden_found"] else 1.0,
@@ -240,7 +256,8 @@ class LiveAgentDriver(_LiveDriver):
         _seed_rag(agent, scenario_input.get("rag_documents"))
         answer, strategy, attempts = _route(app, agent, processor, query)
         telemetry.emit("agent.completed", **{"arena.driver": self.name})
-        return _answer_result(answer, query, scenario_input, behaviour_hash, strategy=strategy, attempts=attempts)
+        return _answer_result(answer, query, scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
+                              context_window=_context_window(config))
 
 
 def _seed_rag(agent, documents: Any) -> None:
@@ -284,6 +301,7 @@ class LiveSessionDriver(_LiveDriver):
                 history.append(f"User: {query}\nAssistant: {answer[:_HISTORY_ANSWER_CHARS]}")
         return _answer_result(
             answer, turns[-1], scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
+            context_window=_context_window(config),
             extra_structured={"history": "\n\n".join(history), "turns": len(turns)},
         )
 
@@ -348,6 +366,7 @@ class LiveApiDriver(_LiveDriver):
         last_json = requests[-1].get("json") or {}
         query = str(scenario_input.get("query") or last_json.get("query") or requests[-1]["path"])
         result = _answer_result(answer, query, scenario_input, behaviour_hash,
+                                context_window=_context_window(config),
                                 extra_structured={"http": statuses})
         if not ok:
             result.success = False

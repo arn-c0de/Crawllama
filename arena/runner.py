@@ -17,6 +17,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+from arena.deadline import ScenarioTimeout, deadline
 from arena.drivers import DriverContext, DriverResult, get_driver
 from arena.events import EventCollector
 from arena.evidence import block_network
@@ -24,6 +25,7 @@ from arena.loader import ScenarioError, resolve_suite
 from arena.manifest import build_manifest
 from arena.schema import (
     Event,
+    GateResult,
     MetricBundle,
     Profile,
     RunManifest,
@@ -101,7 +103,7 @@ class ArenaRunner:
         driver = get_driver(scenario.driver)
         workdir = root / _safe(scenario.id) / str(repeat)
         workdir.mkdir(parents=True, exist_ok=True)
-        context = DriverContext(workdir=workdir, seed=seed, profile=profile)
+        context = DriverContext(workdir=workdir, seed=seed, repeat=repeat, profile=profile)
 
         # Deterministic fixture modes must not touch the network; an unexpected
         # connection is a hard failure (plan §7, §20). `live` scenarios opt out.
@@ -116,8 +118,14 @@ class ArenaRunner:
         started = time.perf_counter()
         with collector:
             try:
-                with guard:
+                with deadline(scenario.timeout_s), guard:
                     result = driver.run(scenario.input, context)
+            except ScenarioTimeout:
+                result = DriverResult(
+                    success=False,
+                    error=f"timeout after {scenario.timeout_s} s",
+                    structured_output=_crash_output(scenario.input),
+                )
             except Exception as exc:  # noqa: BLE001 - a driver crash is a failed scenario, not a crashed run
                 result = DriverResult(
                     success=False,
@@ -127,11 +135,16 @@ class ArenaRunner:
         latency_ms = (time.perf_counter() - started) * 1000.0
 
         metrics = _to_metrics(result, latency_ms)
-        _enrich_from_events(metrics, collector.events)
+        _enrich_from_events(metrics, collector.events, result.context_window, profile)
         trace = tool_trace(collector.events)
         if trace or scenario.expect.tools is not None:
             result.structured_output.setdefault("tool_trace", trace)
         score = score_scenario(scenario, metrics, result.raw_output, result.structured_output)
+        if 0 < scenario.timeout_s * 1000.0 <= latency_ms:
+            # its own gate: a scenario that expects a failure must not pass by timing out
+            score.passed = False
+            score.gates.append(GateResult(
+                name="timeout", passed=False, detail=f"{latency_ms / 1000.0:.1f} s, limit {scenario.timeout_s} s"))
         return RunResult(
             run_id=run_id,
             scenario_id=scenario.id,
@@ -174,7 +187,21 @@ def tool_trace(events: list[Event]) -> list[str]:
     return [str(e.attributes.get("gen_ai.tool.name", "?")) for e in events if e.name == "tool.started"]
 
 
-def _enrich_from_events(metrics: MetricBundle, events: list[Event]) -> None:
+def _cost_usd(metrics: MetricBundle, profile: Profile | None) -> float | None:
+    """Model cost from the profile's own prices (USD per million tokens); None without them."""
+    params = profile.params if profile else {}
+    price_in, price_out = params.get("usd_per_mtok_in"), params.get("usd_per_mtok_out")
+    if None in (price_in, price_out, metrics.tokens_in, metrics.tokens_out):
+        return None
+    return (metrics.tokens_in * float(price_in) + metrics.tokens_out * float(price_out)) / 1_000_000
+
+
+def _enrich_from_events(
+    metrics: MetricBundle,
+    events: list[Event],
+    context_window: int | None = None,
+    profile: Profile | None = None,
+) -> None:
     """Fold event-derived signals (token usage, tool calls) into the bundle.
 
     Driver-supplied values win; event-derived values fill the gaps. This lets a
@@ -191,6 +218,9 @@ def _enrich_from_events(metrics: MetricBundle, events: list[Event]) -> None:
             metrics.tokens_out = usage.tokens_out
         if metrics.token_source is None:
             metrics.token_source = usage.token_source
+        if context_window and usage.peak_call_tokens:
+            metrics.context_utilisation = usage.peak_call_tokens / context_window
+    metrics.cost_usd = _cost_usd(metrics, profile)
     if not metrics.tool_calls:
         metrics.tool_calls = len(tool_trace(events))
 

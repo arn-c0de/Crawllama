@@ -36,7 +36,7 @@ from core.agent.source_context import selected_source_context
 from core.agent.tools_flow import ToolsFlow
 from core.agent_runtime import release_agents
 from core.cache import CacheManager
-from core.cloud_llm_client import create_budgeted_llm_client
+from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
 from core.context_manager import ContextManager
 from core.memory_store import get_memory_store
 from core.model_registry import provider_name
@@ -153,6 +153,7 @@ class SearchAgent:
         self.llm, provider, model_name, model_context_window, response_reserve = (
             create_budgeted_llm_client(self.config.get("llm", {}))
         )
+        apply_hallucination_config(self.llm, self.config)
 
         # A settings edit can update self.config before the client is replaced.
         self._cache_model = (provider_name(provider), model_name)

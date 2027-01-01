@@ -15,4 +15,8 @@ from pathlib import Path
 
 import dotenv
 
-dotenv.load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+from utils.secure_config import load_encrypted_api_keys
+
+_ROOT = Path(__file__).resolve().parent.parent
+dotenv.load_dotenv(_ROOT / ".env")
+load_encrypted_api_keys(_ROOT / ".encryption_key")

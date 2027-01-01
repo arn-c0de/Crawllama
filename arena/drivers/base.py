@@ -27,6 +27,8 @@ class DriverContext:
 
     workdir: Path
     seed: int = 0
+    #: 0-based repeat; live drivers add it to the model seed so repeats can differ
+    repeat: int = 0
     #: the run's profile; only drivers that call a real model (``live_agent``) read it
     profile: Profile | None = None
 
@@ -59,6 +61,8 @@ class DriverResult:
     tokens_in: int | None = None
     tokens_out: int | None = None
     token_source: str | None = None
+    #: effective window of the model, the base of ``context_utilisation``
+    context_window: int | None = None
     extra_metrics: dict[str, float] = field(default_factory=dict)
 
 

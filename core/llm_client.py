@@ -82,6 +82,8 @@ class OllamaClient:
     retry_min_wait = 2
     retry_max_wait = 10
 
+    seed: int | None = None  # sampling seed; None = random
+
     def __init__(
         self,
         base_url: str = DEFAULT_OLLAMA_BASE_URL,
@@ -95,6 +97,7 @@ class OllamaClient:
         timeout: int = 120,
         max_requests_per_minute: int = 60,
         num_ctx: int = 0,
+        seed: int | None = None,
         think: bool | None = None,
         keep_alive: str | int | None = DEFAULT_KEEP_ALIVE,
         unload_on_exit: bool = False,
@@ -114,6 +117,7 @@ class OllamaClient:
             timeout: Request timeout in seconds (default: 120)
             max_requests_per_minute: Maximum requests per minute (default: 60)
             num_ctx: Ollama context window size (0 = use model default)
+            seed: sampling seed for repeatable answers (None = random)
             think: reasoning for final answers on thinking models (qwen3, ...):
                 None = model default, True/False = force. Internal decision
                 calls (``purpose="decision"``) never think.
@@ -133,6 +137,7 @@ class OllamaClient:
         self.retry_max_wait = retry_max_wait
         self.timeout = timeout
         self.num_ctx = num_ctx if num_ctx > 0 else 0
+        self.seed = seed
         self.think = think
         self._thinking_capable: str | None = None  # "yes" | "no" | "unknown", via /api/show
         self.keep_alive = keep_alive
@@ -171,6 +176,8 @@ class OllamaClient:
         window = kwargs.get("num_ctx", self.num_ctx)
         if window and window > 0:
             options["num_ctx"] = window
+        if self.seed is not None:
+            options["seed"] = self.seed
         return options
 
     def _wait_for_rate_limit(self) -> None:
@@ -460,7 +467,14 @@ class OllamaClient:
         if not result.is_hallucination or result.risk_level != "high":
             return text
         score = result.confidence_score
+        mode = self.hallu_detector.config.get("warning_mode", "flag_response")
+        if mode == "silent":
+            return text
         logger.warning("High hallucination risk detected (score: %.2f)", score)
+        if mode == "log":
+            return text
+        if mode == "block":
+            return "⚠️ The answer was withheld: the hallucination check rated it as high risk."
         return f"{text}\n\n⚠️ [Quality Warning: Response may contain inaccuracies - confidence: {score:.2f}]"
 
     def _post_generate(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str]:

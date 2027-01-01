@@ -72,6 +72,7 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     # Ollama local models
     "qwen2.5:3b": 32768,
     "qwen2.5:7b": 32768,
+    "qwen3:4b": 32768,
     "qwen3:8b": 32768,
     "gpt-oss": 131072,
     "deepseek-r1:8b": 32768,
@@ -80,6 +81,7 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "llama3.1:8b": 131072,
     "mistral:7b": 8192,
     "phi3:mini": 4096,
+    "phi3:14b": 32768,  # the model allows 128K; kept lower to save memory
 }
 
 # Conservative fallback per provider (used when model is unknown)

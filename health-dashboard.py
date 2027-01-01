@@ -106,7 +106,7 @@ def check_monitor_dependencies():
 
     if missing:
         _print_missing("Live Monitor", missing)
-        print("\nInstall with: pip install rich psutil")
+        print("\nInstall with: uv sync")
         return False
 
     return True
@@ -133,11 +133,11 @@ def check_test_dependencies():
             else:
                 print("   Install the Tk/tkinter package for your OS Python.")
             print("   Note: after installing, recreate the venv so it picks up tkinter:")
-            print("         rm -rf venv && ./setup.sh")
+            print("         rm -rf .venv && ./setup.sh")
 
         pip_missing = [d for d in missing if d != "tkinter"]
         if pip_missing:
-            print(f"\nInstall with: pip install {' '.join(pip_missing)}")
+            print("\nInstall with: uv sync --extra testing")
         return False
 
     return True

@@ -32,8 +32,8 @@ class ToolRegistry:
         """
         self.rag_enabled = rag_enabled
         self._tools_lock = Lock()
-        self._base_tools: "tuple[StructuredTool, ...] | None" = None
-        self._rag_tool: "StructuredTool | None" = None
+        self._base_tools: tuple[StructuredTool, ...] | None = None
+        self._rag_tool: StructuredTool | None = None
         self._rag_lock = Lock()
         self._rag_manager: RAGManager | None = None
         self._owns_rag_manager = False

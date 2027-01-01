@@ -2,6 +2,9 @@
 # Pre-push hook for CodeQL security scanning
 # Install: cp .git-hooks/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 
+# Without pipefail a failed CodeQL run would count as success.
+set -o pipefail
+
 echo "🔍 Running CodeQL security scan (pre-push)..."
 
 # Check if CodeQL is installed
@@ -13,23 +16,22 @@ fi
 
 # Create or update database
 echo "Creating/Updating CodeQL database..."
-if ! codeql database create codeql-db --language=python --source-root=. --overwrite 2>&1 | grep -v "^\["; then
+if ! codeql database create codeql-db --language=python --source-root=. --overwrite 2>&1 | { grep -v "^\[" || true; }; then
     echo "❌ CodeQL database creation failed"
     exit 1
 fi
 
 # Run analysis
 echo "Running security analysis..."
-if ! codeql database analyze codeql-db codeql/python-queries --format=sarif-latest --output=codeql-results.sarif 2>&1 | grep -v "^\["; then
+if ! codeql database analyze codeql-db codeql/python-queries --format=sarif-latest --output=codeql-results.sarif 2>&1 | { grep -v "^\[" || true; }; then
     echo "❌ CodeQL analysis failed"
     exit 1
 fi
 
-# Determine if there are high severity (error) findings
-HIGH_SEVERITY=$(grep -c '"level":"error"' codeql-results.sarif 2>/dev/null || echo "0")
-
-if [ "$HIGH_SEVERITY" -gt 0 ]; then
-    echo "❌ Found $HIGH_SEVERITY high severity security issues! Push aborted."
+# Check for error-level findings (fails if the report is missing or unreadable)
+PYTHON=$(command -v python3 || command -v python)
+if ! "$PYTHON" scripts/check_sarif.py codeql-results.sarif; then
+    echo "❌ High severity findings or no readable report! Push aborted."
     echo "   Review codeql-results.sarif for details"
     echo "   To bypass the check (not recommended), use: git push --no-verify"
     exit 1

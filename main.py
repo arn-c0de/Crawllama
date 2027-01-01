@@ -49,12 +49,12 @@ from cli.providers import configured_provider
 from cli.startup_checks import _initialize_tor_mode_or_exit, startup_check
 from cli.ui import console
 from core.agent import SearchAgent
-from core.agent.constants import has_osint_operators
-from core.agent.intents import session_route
+from core.agent.routing import route_query as _route_query
 from core.agent.session import SessionManager
 from core.agent_runtime import release_agents
 from utils.cli_input import read_user_input
 from utils.patterns import strip_control_chars
+from utils.secure_config import load_encrypted_api_keys
 
 # Force UTF-8 encoding for stdout/stderr to handle Unicode characters
 if sys.platform == "win32":
@@ -70,38 +70,6 @@ _COMPLEXITY_COLORS = {"low": "green", "mid": "yellow", "high": "red"}
 
 
 # ---------------------------------------------------------------------------
-# Query routing helpers (shared by interactive and direct query mode)
-# ---------------------------------------------------------------------------
-
-def _is_osint_query(agent: SearchAgent, query: str) -> bool:
-    """Check whether the query uses OSINT operators or has OSINT intent."""
-    return has_osint_operators(query) or agent.tools_flow.check_company_osint_intent(query)
-
-
-def _direct_search_result(answer: str, complexity: str, reasoning: str, *, use_tools: bool = True) -> dict:
-    """Build a result dict for queries that bypassed adaptive routing."""
-    return {
-        "answer": answer,
-        "confidence": 1.0,
-        "strategy": {
-            "complexity": complexity,
-            "agent_type": "SearchAgent",
-            "use_multihop": False,
-            "use_tools": use_tools,
-            "max_hops": 0,
-            "reasoning": [reasoning]
-        },
-        "metadata": {
-            "complexity_analysis": {},
-            "resource_status": {},
-            "attempts": 1,
-            "escalation_history": [],
-            "elapsed_time": 0.0
-        }
-    }
-
-
-# ---------------------------------------------------------------------------
 # Interactive mode
 # ---------------------------------------------------------------------------
 
@@ -114,7 +82,7 @@ def _ensure_osint_terms_accepted(agent: SearchAgent) -> None:
         return
 
     console.print("\n[bold yellow]=== OSINT Features Available ===[/bold yellow]")
-    console.print("[dim]CrawlLama v1.2 includes OSINT features for Email/Phone Intelligence.[/dim]")
+    console.print("[dim]CrawlLama includes OSINT features for Email/Phone Intelligence.[/dim]")
     console.print("[dim]Operators: email:, phone:, site:, inurl:, etc.[/dim]\n")
 
     console.print(compliance.display_terms())
@@ -191,37 +159,6 @@ def _print_query_failure(e: Exception) -> None:
 
 # Strategy "complexity" values of queries that bypassed adaptive routing
 _BYPASS_COMPLEXITIES = ("osint", "result_reference", "standard")
-
-
-def _route_query(agent: SearchAgent, adaptive_processor, query: str) -> dict:
-    """Run a query through the right pipeline and return an adaptive-style result.
-
-    OSINT queries and result references always use the SearchAgent directly
-    (they depend on its session/operators); everything else goes through the
-    Adaptive System, or the plain SearchAgent when it is unavailable.
-    """
-    # Multi-hop has its own search registry, independent of SearchAgent.tools.
-    if not agent.enable_web:
-        return _direct_search_result(
-            agent.query(query, use_tools=False), "standard", "Web search disabled", use_tools=False,
-        )
-
-    route = session_route(query)
-    if route:
-        return _direct_search_result(
-            agent.query(query, use_tools=route.use_tools),
-            "result_reference" if route == "result_reference" else "standard",
-            f"Session request ({route}) - bypassed adaptive routing",
-            use_tools=route.use_tools,
-        )
-    if _is_osint_query(agent, query):
-        logger.info("OSINT query detected - using SearchAgent directly")
-        return _direct_search_result(
-            agent.query(query, use_tools=True), "osint", "OSINT query - bypassed adaptive routing"
-        )
-    if adaptive_processor is None:
-        return _direct_search_result(agent.query(query), "standard", "Adaptive System not available")
-    return adaptive_processor.process_query(query=query, force_complexity=None, enable_escalation=True)
 
 
 def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: str) -> None:
@@ -612,6 +549,7 @@ def main():
 
     # Load environment variables
     load_dotenv()
+    load_encrypted_api_keys()
 
     # Check for config.json existence before loading
     _require_config_file(args.config)

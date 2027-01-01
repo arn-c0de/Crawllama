@@ -1,9 +1,10 @@
 """Secure configuration management for API keys and sensitive data."""
+import logging
 import os
 from pathlib import Path
 
 from cryptography.fernet import Fernet
-from dotenv import load_dotenv, set_key
+from dotenv import dotenv_values, load_dotenv, set_key, unset_key
 from filelock import FileLock
 
 from utils.private_files import chmod_quietly, private_file_writer
@@ -28,6 +29,27 @@ _API_KEY_INFO = {
     },
 }
 MANAGED_API_KEYS = tuple(_API_KEY_INFO)
+_ENCRYPTED_SUFFIX = "_ENCRYPTED"
+
+logger = logging.getLogger("crawllama")
+
+
+def load_encrypted_api_keys(encryption_key_path: str | Path = ".encryption_key") -> None:
+    """Decrypt ``<NAME>_ENCRYPTED`` variables so clients find them under ``<NAME>``.
+
+    Call it after ``load_dotenv()``. The search and LLM clients read only the
+    plain variable, and only in this process' environment is the key decrypted.
+    A plain variable that is already set wins.
+    """
+    for name in MANAGED_API_KEYS:
+        token = os.getenv(f"{name}{_ENCRYPTED_SUFFIX}")
+        if not token or os.getenv(name):
+            continue
+        try:
+            key = Path(encryption_key_path).read_bytes()
+            os.environ[name] = Fernet(key).decrypt(token.encode()).decode()
+        except Exception as error:
+            logger.warning("%s could not be decrypted (%s). Run --setup-keys again.", name, type(error).__name__)
 
 
 class SecureConfig:
@@ -118,9 +140,12 @@ class SecureConfig:
             key_value: Value of the key
             encrypt: Whether to encrypt the value
         """
+        plain_name, plain_value = key_name, key_value
+        encrypted_name = f"{key_name}{_ENCRYPTED_SUFFIX}"
         if encrypt:
             key_value = self.encrypt_value(key_value)
-            key_name = f"{key_name}_ENCRYPTED"
+            key_name = encrypted_name
+        replaced_name = plain_name if encrypt else encrypted_name
 
         # Create .env if it doesn't exist, with owner-only permissions.
         if not self.env_path.exists():
@@ -128,11 +153,16 @@ class SecureConfig:
         self._restrict_permissions(self.env_path)
 
         set_key(self.env_path, key_name, key_value)
+        # Keep one form only: an old plain value would win over the new encrypted one.
+        if replaced_name in dotenv_values(self.env_path):
+            unset_key(self.env_path, replaced_name)
         # set_key may recreate the file; re-assert restrictive permissions.
         self._restrict_permissions(self.env_path)
         # Make the new key visible to this process too (get_api_key and
         # validate_keys read os.environ, which .env changes don't update).
+        os.environ.pop(replaced_name, None)
         os.environ[key_name] = key_value
+        os.environ[plain_name] = plain_value
 
     def get_api_key(self, key_name: str, encrypted: bool = False) -> str | None:
         """
@@ -146,7 +176,7 @@ class SecureConfig:
             API key value or None
         """
         if encrypted:
-            key_name = f"{key_name}_ENCRYPTED"
+            key_name = f"{key_name}{_ENCRYPTED_SUFFIX}"
 
         value = os.getenv(key_name)
         if value and encrypted:
@@ -184,7 +214,7 @@ class SecureConfig:
             console.print(f"\n[yellow]{config['description']}[/yellow]")
             console.print(f"[dim]Get your key at: {config['url']}[/dim]")
 
-            current_value = self.get_api_key(key_name)
+            current_value = self.get_api_key(key_name) or self.get_api_key(key_name, encrypted=True)
             if current_value:
                 console.print("[green]✓ Already configured[/green]")
                 if not Confirm.ask("Update?", default=False):

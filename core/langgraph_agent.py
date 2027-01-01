@@ -8,13 +8,14 @@ from langgraph.graph import END, StateGraph
 from core.agent.answers import is_usable_answer, multihop_failure
 from core.agent.multihop_search import followup_query, search_evidence, web_search_refusal
 from core.agent_runtime import close_clients
-from core.cloud_llm_client import create_budgeted_llm_client
+from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
 from core.decision_markers import marker_line as _marker_line
 from core.decision_markers import parse_marker_flag as _parse_marker_flag
 from core.decision_markers import parse_marker_score as _parse_marker_score
 from core.plugins.routing import consult_plugin_tools
 from core.robustness import normalize_query_text
 from tools.tool_registry import ToolRegistry
+from utils.content_sanitizer import EXTERNAL_CONTENT_INSTRUCTION
 from utils.text_cleaner import get_text_cleaner
 
 logger = logging.getLogger("crawllama")
@@ -102,6 +103,7 @@ class MultiHopReasoningAgent:
             create_budgeted_llm_client(config.get("llm", {}))
         )
         try:
+            apply_hallucination_config(self.llm, config)
             self.text_cleaner = get_text_cleaner(model_name)
             rag_config = config.get("rag", {})
             self.tool_registry = ToolRegistry(
@@ -294,7 +296,9 @@ class MultiHopReasoningAgent:
         logger.info(f"Analyzing information (step {state['current_step']})")
 
         # Generate analysis
-        analysis_prompt = f"""Question: {query}
+        analysis_prompt = f"""{EXTERNAL_CONTENT_INSTRUCTION}
+
+Question: {query}
 
 Available information:
 {context}
@@ -356,7 +360,9 @@ CONFIDENCE: [0-100]"""
         # Generate follow-up query
         context = self._truncate_context(state["context"][-2:])
 
-        followup_prompt = f"""Original question: {state['query']}
+        followup_prompt = f"""{EXTERNAL_CONTENT_INSTRUCTION}
+
+Original question: {state['query']}
 
 Previous information:
 {context}
@@ -401,7 +407,9 @@ Respond only with the search query."""
         # Intelligently truncate context to prevent token limit errors
         context = self._truncate_context(state["context"])
 
-        synthesis_prompt = f"""Question: {query}
+        synthesis_prompt = f"""{EXTERNAL_CONTENT_INSTRUCTION}
+
+Question: {query}
 
 Collected information from {len(state['search_queries'])} searches:
 {context}

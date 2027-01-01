@@ -5,7 +5,7 @@ and its tools through fixed scenarios, captures structured events + metrics, and
 stores immutable, comparable run records under ``data/arena/``.
 
 Design: see ``MODEL_ARENA_PLAN.md`` (§17-§25 are the implementation-ready
-revision). This package is the Milestone A vertical slice: schema, atomic run
+revision). It contains the schema, atomic run
 store, worker protocol, a handful of deterministic drivers, rules scoring and a
 CLI — all runnable without a live LLM or network.
 

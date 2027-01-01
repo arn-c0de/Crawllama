@@ -25,7 +25,10 @@ logger = logging.getLogger("crawllama")
 
 
 # Keywords indicating the user wants to search WITHIN loaded page(s)
-SINGLE_PAGE_SEARCH_KEYWORDS = ["suche nach", "finde", "kontakt", "informationen über"]
+SINGLE_PAGE_SEARCH_KEYWORDS = [
+    "suche nach", "finde", "kontakt", "informationen über",
+    "search for", "look for", "find ", "contact", "information about",
+]
 MULTI_PAGE_SEARCH_KEYWORDS = [*SINGLE_PAGE_SEARCH_KEYWORDS, "nach"]
 
 # Characters read from a referenced result page

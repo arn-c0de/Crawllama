@@ -332,7 +332,7 @@ class SocialIntelligence:
             # Check robots.txt first for ethical scraping
             if not await self._check_robots_permission(check_url):
                 # Robots.txt blocked - use debug level instead of info
-                logger.debug(f"Robots.txt disallows access to {check_url}")
+                logger.debug("Robots.txt disallows access to a %s profile", platform)
                 result['methods_tried'][-1] += "_robots_blocked"
                 return False
 
@@ -361,10 +361,10 @@ class SocialIntelligence:
             return True
 
         except TimeoutError:
-            logger.warning(f"Timeout checking {check_url}")
+            logger.warning("Timeout checking a %s profile", platform)
             return False
         except Exception as e:
-            logger.debug(f"Error with {check_url}: {e}")
+            logger.debug("Error checking a %s profile (%s)", platform, type(e).__name__)
             return False
 
     async def _check_username_variations(self, base_username: str, platforms: list[str]) -> list[dict]:

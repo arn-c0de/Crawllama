@@ -386,6 +386,10 @@ def _run_api_search(
         raise
 
 
+# Brave rejects a larger "count" per request
+_BRAVE_MAX_COUNT = 20
+
+
 def brave_search(
     query: str | _ResolvedQuery,
     max_results: int = 3,
@@ -410,7 +414,7 @@ def brave_search(
         send=lambda key, cleaned_query: requests.get(
             "https://api.search.brave.com/res/v1/web/search",
             headers={"Accept": "application/json", "X-Subscription-Token": key},
-            params={"q": cleaned_query, "count": max_results},
+            params={"q": cleaned_query, "count": min(max_results, _BRAVE_MAX_COUNT)},
             timeout=timeout,
         ),
         extract_items=lambda body: body.get("web", {}).get("results", []),

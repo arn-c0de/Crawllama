@@ -51,10 +51,10 @@ echo   3. Anthropic Claude (Requires API Key)
 echo   4. Groq (Fast Inference, Requires API Key)
 echo.
 set /p LLM_CHOICE="Enter numbers (e.g., 1 or 1,2 or 1,2,3) [ENTER to skip]: "
-echo !LLM_CHOICE! | findstr "1" >nul && set "EXTRAS=!EXTRAS! --extra ollama"
-echo !LLM_CHOICE! | findstr "2" >nul && set "EXTRAS=!EXTRAS! --extra openai"
-echo !LLM_CHOICE! | findstr "3" >nul && set "EXTRAS=!EXTRAS! --extra anthropic"
-echo !LLM_CHOICE! | findstr "4" >nul && set "EXTRAS=!EXTRAS! --extra groq"
+echo !LLM_CHOICE! | findstr "1" >NUL && set "EXTRAS=!EXTRAS! --extra ollama"
+echo !LLM_CHOICE! | findstr "2" >NUL && set "EXTRAS=!EXTRAS! --extra openai"
+echo !LLM_CHOICE! | findstr "3" >NUL && set "EXTRAS=!EXTRAS! --extra anthropic"
+echo !LLM_CHOICE! | findstr "4" >NUL && set "EXTRAS=!EXTRAS! --extra groq"
 
 REM API Server
 echo.

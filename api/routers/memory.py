@@ -38,13 +38,15 @@ def _outcome(success: bool, ok: str, failed: str, **fields) -> dict:
     }
 
 
-async def _run_memory(principal_id: str, detail: str, operation: Callable[[MemoryStore], T]) -> T:
+async def _run_memory(
+    principal_id: str, detail: str, operation: Callable[[MemoryStore], T], *, invalid_request: str | None = None,
+) -> T:
     """Resolve the caller's store inside the worker holding its file lock."""
     def run():
         require_available(runtime.memory_store, "Memory store not available")
         return operation(get_memory_store())
 
-    with http_errors(detail):
+    with http_errors(detail, invalid_request=invalid_request):
         return await runtime.run_memory_operation(run, principal_id=principal_id)
 
 
@@ -62,7 +64,10 @@ async def remember(request: MemoryRequest, principal_id: str = Depends(get_princ
         validate_memory_category(request.category)
         return _store_method(store, "remember", request.category)(request.value)
 
-    success = await _run_memory(principal_id, "Failed to store memory", write)
+    success = await _run_memory(
+        principal_id, "Failed to store memory", write,
+        invalid_request="Invalid value, or the memory limit for this category is reached",
+    )
     return _outcome(
         success, f"Remembered {request.category}: {request.value}", "Failed to remember",
         category=request.category, value=request.value,

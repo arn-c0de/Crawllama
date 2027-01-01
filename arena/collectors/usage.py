@@ -20,6 +20,7 @@ class UsageTotals:
     llm_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    peak_call_tokens: int = 0  # input + output of the largest single call
     token_source: str | None = None  # "provider" | "estimated" | None
 
 
@@ -39,6 +40,7 @@ def collect_usage(events: list[Event]) -> UsageTotals:
             totals.tokens_in += int(ti)
         if to is not None:
             totals.tokens_out += int(to)
+        totals.peak_call_tokens = max(totals.peak_call_tokens, int(ti or 0) + int(to or 0))
         saw_any = saw_any or ti is not None or to is not None
         src = attrs.get("arena.token_source")
         if src:
