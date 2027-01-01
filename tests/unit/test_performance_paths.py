@@ -388,3 +388,24 @@ def test_unknown_phone_number_keeps_the_input_first():
     from core.osint.phone_intel import PhoneIntelligence
 
     assert PhoneIntelligence().generate_variations("+49 1")[:2] == ["+49 1", "+491"]
+
+
+def test_contact_search_loads_distinct_pages_and_keeps_order(monkeypatch):
+    phones = [f"+49 30 9012{index:04d}" for index in range(1, 9)]
+    links = ["/#kontakt", "/about", "/about/", "/about#team", "/team", "/impressum", "/impressum/",
+             "https://www.x.example/kontakt"]
+    page = "".join(f"<a href='{link}'>x</a>" for link in links) + "".join(f"<p>Tel: {phone}</p>" for phone in phones)
+    loaded = []
+
+    def load(url, **kwargs):
+        loaded.append(url)
+        return SimpleNamespace(
+            headers={"Content-Type": "text/html"}, url=url,
+            text="<p>Info@x.example</p><p>info@x.example</p><p>+49-30-90120001</p><p>+49 40 5550100</p>",
+        )
+
+    monkeypatch.setattr(page_reader, "safe_get", load)
+    found = page_reader.search_contact_info("https://x.example/", main_html=page)
+    assert loaded == ["https://x.example/impressum", "https://www.x.example/kontakt", "https://x.example/about"]
+    assert found["phones"] == [*phones, "+49 40 5550100"]
+    assert found["emails"] == ["Info@x.example"]

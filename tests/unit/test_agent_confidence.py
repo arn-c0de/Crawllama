@@ -30,3 +30,17 @@ def test_error_prefix_and_uncertainty_use_whole_words():
     assert estimate_confidence("a" * 119 + " error code") == 0.75
     assert estimate_confidence("a" * 200 + " MIGHT be true") == 0.6
     assert estimate_confidence("Mighty terror " * 20) == 0.85
+
+
+@pytest.mark.parametrize("answer", [
+    "Leider konnte ich dazu keine Informationen finden. Bitte versuche es mit einer anderen Suchanfrage.",
+    "Ich konnte keine passenden Ergebnisse zu deiner Frage finden, weil die Quellen nichts dazu enthalten.",
+    "Es tut mir leid, die Seite ist derzeit nicht verfügbar. Versuche es bitte später noch einmal.",
+])
+def test_german_failure_answers_have_low_confidence(answer):
+    assert estimate_confidence(answer) == 0.4
+
+
+def test_german_statements_are_not_failures():
+    assert estimate_confidence("Das Schiff konnte nicht gerettet werden und sank leider 1912 im Nordatlantik.") == 0.75
+    assert estimate_confidence("x" * 200 + " Das ist möglicherweise veraltet.") == 0.6

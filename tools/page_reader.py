@@ -1,6 +1,6 @@
 """Web page content extraction and parsing."""
 import logging
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -12,6 +12,7 @@ from utils.content_sanitizer import (
     sanitize_for_output,
 )
 from utils.domain_blacklist import is_url_not_blacklisted
+from utils.patterns import digits_only
 from utils.safe_fetch import safe_get
 from utils.text_cleaner import get_text_cleaner, parse_html
 
@@ -38,6 +39,8 @@ _CONTACT_KEYWORDS = (
     'about', 'uber', 'über', 'datenschutz', 'privacy',
     'anfahrt', 'location', 'team', 'unternehmen', 'company',
 )
+# Pages that nearly always state an address and phone number: loaded first
+_MAIN_CONTACT_KEYWORDS = ('kontakt', 'contact', 'impressum', 'imprint')
 
 
 def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
@@ -53,7 +56,7 @@ def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
     """
     soup = parse_html(html)
     links: dict[str, None] = {}  # insertion-ordered set
-    base_domain = urlparse(base_url).netloc
+    base_domain = urlparse(base_url).netloc.removeprefix("www.")
 
     for link in soup.find_all("a", href=True):
         href = link.get("href")
@@ -65,7 +68,7 @@ def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
             continue  # one malformed href must not discard the whole page
 
         # Only include links from the same domain
-        if netloc == base_domain:
+        if netloc.removeprefix("www.") == base_domain:
             # Keep important anchor links, remove others
             if "#" in absolute_url:
                 parts = absolute_url.split("#")
@@ -101,6 +104,27 @@ def find_contact_pages(links: list[str]) -> list[str]:
     return contact_pages
 
 
+def _contact_pages_to_load(links: list[str], page_url: str) -> list[str]:
+    """Distinct contact pages other than *page_url*, the most useful ones first.
+
+    Anchors and trailing slashes lead to the same page and must not use up the
+    few pages that are loaded.
+    """
+    def page_key(link: str) -> str:
+        return urldefrag(link).url.rstrip("/")
+
+    def is_secondary(link: str) -> bool:
+        parsed = urlparse(link)
+        target = f"{parsed.path}?{parsed.query}#{parsed.fragment}".lower()
+        return not any(keyword in target for keyword in _MAIN_CONTACT_KEYWORDS)
+
+    pages: dict[str, str] = {}
+    for link in sorted(find_contact_pages(links), key=is_secondary):
+        pages.setdefault(page_key(link), urldefrag(link).url)
+    pages.pop(page_key(page_url), None)
+    return list(pages.values())
+
+
 def search_contact_info(
     url: str,
     max_subpages: int = _MAX_CONTACT_SUBPAGES,
@@ -125,9 +149,10 @@ def search_contact_info(
     """
     logger.info("Searching contact info")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
 
+    # Lists in page order: callers show only the first few phone numbers
     all_contacts = {
-        "emails": set(),
-        "phones": set(),
+        "emails": [],
+        "phones": [],
         "pages_checked": []
     }
 
@@ -145,7 +170,7 @@ def search_contact_info(
             # Extract and filter links
             if links is None:
                 links = extract_links(main_html, url)
-            contact_pages = find_contact_pages(links)
+            contact_pages = _contact_pages_to_load(links, url)
 
             logger.info(f"Found {len(contact_pages)} potential contact pages")
 
@@ -166,10 +191,6 @@ def search_contact_info(
     except Exception as e:
         logger.error(f"Failed to search contact info: {e}")
 
-    # Convert sets to lists
-    all_contacts["emails"] = list(all_contacts["emails"])
-    all_contacts["phones"] = list(all_contacts["phones"])
-
     logger.info(f"Total found: {len(all_contacts['emails'])} emails, {len(all_contacts['phones'])} phones")
 
     return all_contacts
@@ -178,8 +199,12 @@ def search_contact_info(
 def _merge_page_contacts(all_contacts: dict, page_html: str | BeautifulSoup, page_url: str) -> None:
     """Add one page's e-mails and phone numbers to the running totals."""
     contact_info = get_text_cleaner().extract_contact_info(page_html)
-    all_contacts["emails"].update(contact_info["emails"])
-    all_contacts["phones"].update(contact_info["phones"])
+    for kind, normalize in (("emails", str.lower), ("phones", digits_only)):
+        known = {normalize(value) for value in all_contacts[kind]}
+        for value in contact_info[kind]:
+            if normalize(value) not in known:
+                known.add(normalize(value))
+                all_contacts[kind].append(value)
     all_contacts["pages_checked"].append(page_url)
 
 

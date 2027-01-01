@@ -3,8 +3,18 @@
 from core.agent.constants import is_failure_answer
 from utils.patterns import contains_any_word
 
-_ERROR_INDICATORS = ["error", "failed", "not found", "unavailable", "sorry"]
-_UNCERTAINTY_INDICATORS = ["might", "maybe", "possibly", "unclear", "unsure"]
+# Answers come in the user's language. The German entries are phrases, because
+# "leider" or "konnte nicht" alone also occur in ordinary statements.
+_ERROR_INDICATORS = [
+    "error", "failed", "not found", "unavailable", "sorry", "could not find", "couldn't find", "unable to find",
+    "ich konnte keine", "ich konnte nicht", "ich konnte leider", "konnte ich keine", "konnte ich nicht",
+    "konnte ich dazu", "leider kann ich", "leider habe ich", "leider gibt es keine", "leider liegen",
+    "tut mir leid", "entschuldigung", "nicht gefunden", "nicht verfügbar", "keine informationen",
+]
+_UNCERTAINTY_INDICATORS = [
+    "might", "maybe", "possibly", "unclear", "unsure",
+    "möglicherweise", "vielleicht", "eventuell", "unklar", "unsicher",
+]
 _ERROR_SCAN_CHARS = 120
 
 
