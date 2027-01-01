@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude 5 models reason before answering, and that counts against `max_tokens`. Internal decisions (routing, tool choice, search terms) now run with low effort and the full token budget instead of 8-200 tokens, and an answer whose budget was used up by reasoning is requested once more with a larger one.
 - The Wikipedia fact check caches every page it compared, not only matching ones, finds search terms with umlauts and accents, and picks the same terms on every run.
 - The hallucination detector no longer splits sentences at decimal points, so "3.7 million" stays one claim.
+- The hallucination detector no longer reports phrases such as "not the" as contradictions, and "5%" or "$10" no longer counts as supported by "15%" or "$100".
+- Contact details of a page keep their order, and a phone number is listed once instead of also as fragments.
+- One GPU value that nvidia-smi does not report no longer hides all GPUs in the health dashboard.
 - Role lists and RBAC statistics read Redis in batches instead of once per role.
 - Username checks use the crawler's robots.txt rules: a platform whose `robots.txt` cannot be fetched (network error, 5xx) is skipped for an hour instead of being queried. A missing file (404) still allows access.
 - The phone lookup tables (`phonenumbers` geocoder and carrier) load with the first phone analysis instead of at startup.

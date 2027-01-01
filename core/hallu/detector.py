@@ -302,7 +302,9 @@ class HallucinationDetector:
         for pattern in SPECIFIC_INFO_PATTERNS:
             for match in re.finditer(pattern, response, re.IGNORECASE):
                 # Check if this specific info is supported by context
-                if " ".join(match.group(0).lower().split()) not in context_norm:
+                # as a whole number: "5%" is not supported by "15%"
+                value = re.escape(" ".join(match.group(0).lower().split()))
+                if not re.search(rf"(?<![\d.,:]){value}(?![\d]|[.,]\d)", context_norm):
                     violations.append({
                         "type": "unsupported_specific_info",
                         "severity": "high",

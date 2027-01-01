@@ -3,7 +3,7 @@ import logging
 import re
 from typing import Any
 
-from core.hallu.constants import CONCEPT_STOP_WORDS, NEGATION_PATTERNS
+from core.hallu.constants import CONCEPT_STOP_WORDS, FACT_CHECK_STOP_WORDS, NEGATION_PATTERNS
 
 logger = logging.getLogger("crawllama")
 
@@ -84,6 +84,9 @@ class ContextAnalyzer:
             
             for match in neg_matches:
                 negated_concept = match.group(1)
+                # "not the" says nothing: "the" occurs in nearly every context
+                if negated_concept in FACT_CHECK_STOP_WORDS or negated_concept in CONCEPT_STOP_WORDS:
+                    continue
                 # The context says the same negated thing: agreement, not conflict
                 if re.search(rf'\b{re.escape(match.group(0))}\b', context_lower):
                     continue

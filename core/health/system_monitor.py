@@ -41,6 +41,14 @@ def _io_rate_mb(current, previous, attr: str, time_delta: float) -> float:
     return max(0.0, delta) / time_delta / BYTES_PER_MB
 
 
+def _gpu_number(value: str) -> float:
+    """Number from nvidia-smi; 0.0 for values a card does not report ("[N/A]")."""
+    try:
+        return float(value)
+    except ValueError:
+        return 0.0
+
+
 @dataclass
 class SystemMetrics:
     """Container for system metrics snapshot."""
@@ -288,10 +296,10 @@ class SystemMonitor:
                 parts = [p.strip() for p in line.split(',')]
                 if len(parts) >= 5:
                     names.append(parts[0])
-                    utilization.append(float(parts[1]))
-                    memory_used.append(float(parts[2]) / _MB_PER_GB)
-                    memory_total.append(float(parts[3]) / _MB_PER_GB)
-                    temperature.append(float(parts[4]))
+                    utilization.append(_gpu_number(parts[1]))
+                    memory_used.append(_gpu_number(parts[2]) / _MB_PER_GB)
+                    memory_total.append(_gpu_number(parts[3]) / _MB_PER_GB)
+                    temperature.append(_gpu_number(parts[4]))
 
             return {
                 'available': True,

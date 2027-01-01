@@ -271,7 +271,8 @@ class TextCleaner:
         
         # Extract emails
         emails = EMAIL_RE.findall(text)
-        contact_info["emails"] = list(set(emails))
+        # Page order, without duplicates: a set changed the order on every run
+        contact_info["emails"] = list(dict.fromkeys(emails))
         
         # Extract phone numbers
         phone_patterns = [
@@ -279,13 +280,22 @@ class TextCleaner:
             r'\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}',
             r'\d{4,5}[-.\s]?\d{4,}'
         ]
+        # The patterns overlap; keep the longest match at each place, so that
+        # "+49 30 12345678" does not also yield "12345678"
+        matches = sorted(
+            (m for pattern in phone_patterns for m in re.finditer(pattern, text)),
+            key=lambda m: (m.start(), -m.end()),
+        )
         phones = []
-        for pattern in phone_patterns:
-            phones.extend(re.findall(pattern, text))
-        contact_info["phones"] = [
-            p for p in set(phones)
-            if has_min_phone_digits(p) and not _DATE_LIKE.fullmatch(p.strip())
-        ]
+        covered = 0
+        for match in matches:
+            if match.end() <= covered:
+                continue
+            covered = match.end()
+            phone = match.group(0)
+            if has_min_phone_digits(phone) and not _DATE_LIKE.fullmatch(phone.strip()):
+                phones.append(phone)
+        contact_info["phones"] = list(dict.fromkeys(phones))
         
         return contact_info
     
