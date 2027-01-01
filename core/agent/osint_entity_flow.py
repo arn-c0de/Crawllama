@@ -83,12 +83,10 @@ class EntityOSINTMixin:
                 clean_domain = clean_domain.split('://')[1]
             clean_domain = clean_domain.split('/')[0]
 
-            metadata = {
-                'source': 'osint_scan',
-                'ips': domain_result.get('ips', []),
-                'confidence': domain_result.get('confidence', 0),
-                **_present(domain_result, 'geolocation'),
-            }
+            metadata = {'source': 'osint_scan', **_present(domain_result, 'ips', 'geolocation')}
+            # A failed DNS lookup must not replace the addresses of an earlier scan
+            if domain_result.get('ips'):
+                metadata['confidence'] = domain_result.get('confidence', 0)
 
             memory_store.remember_domain(clean_domain, metadata=metadata)
             return "Saved domain to memory"
@@ -154,9 +152,11 @@ class EntityOSINTMixin:
             metadata = {
                 'source': 'osint_scan',
                 'type': ip_result.get('type', 'Unknown'),
-                'confidence': ip_result.get('confidence_score', 0),
                 **_present(ip_result, 'geolocation', 'network_info'),
             }
+            # Rates the location: without one, keep the rating of an earlier scan
+            if ip_result.get('geolocation'):
+                metadata['confidence'] = ip_result.get('confidence_score', 0)
 
             memory_store.remember_ip(ip_result.get('ip', ip), metadata=metadata)
             return f"Saved IP to memory: {ip}"
@@ -181,6 +181,7 @@ class EntityOSINTMixin:
         response_parts.append(f"**Username:** {username_result.get('username', username)}")
 
         platforms_found = username_result.get('platforms_found', [])
+        unchecked = username_result.get('platforms_unchecked', [])
         if platforms_found:
             response_parts.append(f"**Platforms found:** {len(platforms_found)}")
             response_parts.append("\n**Profile:**")
@@ -191,8 +192,14 @@ class EntityOSINTMixin:
                 response_parts.append(f"  • **{platform_name}**" + (f" (via {method})" if method else ""))
                 if profile_url:
                     response_parts.append(f"    URL: {profile_url}")
+        elif unchecked:
+            response_parts.append("**Platforms found:** 0 (incomplete, see below)")
         else:
             response_parts.append("**Platforms found:** 0 (username not found on any platform)")
+        if unchecked:
+            response_parts.append(
+                f"**❔ No answer from:** {', '.join(unchecked)}. The username may exist there."
+            )
 
         # analyze_username() reports these under 'summary' (confidence in %);
         # read at the top level they were always 0
@@ -202,7 +209,7 @@ class EntityOSINTMixin:
         response_parts.append(f"**Presence:** {presence:.0f}% of checked platforms")
 
         if platforms_found:
-            self._remember_username(username, platforms_found, presence)
+            self._remember_username(username, platforms_found, presence, unchecked)
 
         self.agent.session.last_search_query = f'username:{username}'
         logger.info(f"Processed username intelligence for {sanitize_for_logging(username, 'user_id')}")
@@ -210,13 +217,22 @@ class EntityOSINTMixin:
         return response_parts
 
     @staticmethod
-    def _remember_username(username: str, platforms_found: list, presence: float) -> None:
+    def _remember_username(
+        username: str, platforms_found: list, presence: float, unchecked: list[str] | None = None
+    ) -> None:
         """Save a username found on at least one platform to the memory store (best effort)."""
         def store(memory_store) -> str:
+            platforms = [p.get('platform') for p in platforms_found]
+            if unchecked:
+                # No answer does not withdraw an earlier hit
+                for entry in memory_store.get_all_usernames():
+                    if entry['value'] == username.strip():
+                        known = entry.get('metadata', {}).get('platforms', [])
+                        platforms += [p for p in known if p in unchecked and p not in platforms]
             metadata = {
                 'source': 'osint_scan',
-                'platforms_found': len(platforms_found),
-                'platforms': [p.get('platform') for p in platforms_found[:5]],
+                'platforms_found': len(platforms),
+                'platforms': platforms[:5],
                 'confidence': presence / 100
             }
 

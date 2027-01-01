@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -72,6 +72,9 @@ _PROFILE_MAX_SIZE_MB = 5
 # Platforms probed at the same time. Platforms share no hosts, and the requests
 # to one platform stay sequential, so no host sees more load than before.
 _MAX_PARALLEL_PLATFORMS = 5
+# Only these answers mean that a profile does not exist. 403, 429, LinkedIn's 999
+# and the like refuse the request.
+_MISSING_PROFILE_STATUS = (404, 410)
 
 
 def _linkedin_profile_data(profile: dict, **raw_extra) -> dict:
@@ -122,6 +125,7 @@ class SocialIntelligence:
                 'username': str,
                 'platforms_found': List[Dict],
                 'platforms_not_found': List[str],
+                'platforms_unchecked': List[str],  # refused, redirected to a login, timed out
                 'variations': List[Dict],
                 'summary': Dict
             }
@@ -135,6 +139,7 @@ class SocialIntelligence:
             'username': username,
             'platforms_found': [],
             'platforms_not_found': [],
+            'platforms_unchecked': [],
             'variations': [],
             'summary': {
                 'total_platforms_checked': len(platforms),
@@ -159,12 +164,20 @@ class SocialIntelligence:
             elif profile_data['exists']:
                 results['platforms_found'].append(profile_data)
                 results['summary']['platforms_with_presence'] += 1
+            elif profile_data.get('unchecked'):
+                results['platforms_unchecked'].append(platform)
             else:
                 results['platforms_not_found'].append(platform)
 
+        # A platform that gave no answer says nothing about the username
+        unchecked = results['platforms_unchecked']
+        results['summary']['total_platforms_checked'] -= len(unchecked)
+
         # Check common variations if original username not found on major platforms
         if results['summary']['platforms_with_presence'] < 3:
-            variations = await self._check_username_variations(username, platforms[:5])  # Check top 5 platforms
+            # Top 3 platforms, without those that already refused the original name
+            answering = [platform for platform in platforms[:3] if platform not in unchecked]
+            variations = await self._check_username_variations(username, answering)
             results['variations'] = variations
 
         # Calculate confidence score
@@ -263,6 +276,8 @@ class SocialIntelligence:
             'profile_data': {},
             'last_checked': time.time(),
             'error': None,
+            # Until the platform itself confirms or denies the profile
+            'unchecked': True,
             'methods_tried': [],
             'success_method': None
         }
@@ -276,6 +291,7 @@ class SocialIntelligence:
                 return False
 
             result['exists'] = True
+            result['unchecked'] = False
             result['success_method'] = 'linkedin_api'
             result['profile_data'] = {
                 **_linkedin_profile_data(profile, title=profile.get('title', '')),
@@ -310,12 +326,20 @@ class SocialIntelligence:
             # Try HEAD request first (faster)
             response = await asyncio.to_thread(
                 self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout,
-                max_size_mb=_PROFILE_MAX_SIZE_MB,
+                max_size_mb=_PROFILE_MAX_SIZE_MB, allow_client_errors=True,
             )
-            if response is None or response.status_code != 200:
+            if response is None:
+                return False
+            if response.status_code in _MISSING_PROFILE_STATUS:
+                # A mirror such as nitter.net does not know every profile
+                if _same_site(check_url, result['url']):
+                    result['unchecked'] = False
+                return False
+            if response.status_code != 200 or not _shows_profile(response.url, result['username']):
                 return False
 
             result['exists'] = True
+            result['unchecked'] = False
             result['success_method'] = method_name
 
             # Get full content for data extraction
@@ -477,7 +501,7 @@ class SocialIntelligence:
 
         found_count = analysis_results['summary']['platforms_with_presence']
 
-        if found_count == 0:
+        if found_count == 0 and not analysis_results.get('platforms_unchecked'):
             risk_indicators.append("No social media presence found")
         elif found_count > 7:
             risk_indicators.append("Extensive social media presence")
@@ -583,6 +607,9 @@ class SocialIntelligence:
         for platform_data in analysis_results['platforms_found']:
             report += _format_platform_entry(platform_data)
 
+        if analysis_results.get('platforms_unchecked'):
+            report += f"├─ ❔ No answer from: {', '.join(analysis_results['platforms_unchecked'])}\n"
+
         if analysis_results.get('variations'):
             report += "\n🔄 USERNAME VARIATIONS FOUND:\n"
             for variation in analysis_results['variations']:
@@ -615,6 +642,17 @@ class SocialIntelligence:
         report += "└─ Use OSINT tools for deeper investigation\n"
 
         return report
+
+
+def _same_site(url: str, platform_url: str) -> bool:
+    """True if *url* is on the platform's own host or one of its subdomains."""
+    host, platform_host = urlparse(url).hostname or '', urlparse(platform_url).hostname or ''
+    return host == platform_host or host.endswith(f".{platform_host}")
+
+
+def _shows_profile(final_url: str, username: str) -> bool:
+    """False if the request was redirected away from the profile, e.g. to a login page."""
+    return username.lower() in unquote(urlparse(final_url).path).lower()
 
 
 def _risk_level_label(indicator_count: int) -> str:

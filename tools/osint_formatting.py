@@ -119,6 +119,8 @@ def _format_social_section(social_data: dict) -> list[str]:
         lines.extend(f"  {profile}" for profile in found_profiles)
     else:
         lines.append("No profiles found on searched platforms")
+    if social_intel.get('platforms_unchecked'):
+        lines.append(f"No answer from: {', '.join(social_intel['platforms_unchecked'])}")
 
     summary = social_intel.get('summary', {})
     if summary:

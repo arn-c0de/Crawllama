@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - German answers that only report a failure ("Leider konnte ich ...") get a low confidence like English ones, so adaptive mode tries a stronger strategy.
   - Breach reports no longer show CLEAN when some sources did not answer: they name those sources and report "no hits, but incomplete". Such a check also no longer replaces a stored COMPROMISED result.
   - `email:a@x.com, b@y.com` and several numbers after `phone:` are all analyzed, not only the first. Each one counts towards the hourly limit.
-  - Scanning a stored domain, IP address or username again updates its saved details. Before, the results of the first scan stayed in memory.
+  - Scanning a stored domain, IP address or username again updates its saved details. Before, the results of the first scan stayed in memory. Lookups that fail keep the earlier details.
+  - Username scans list platforms that refused the request or did not answer, instead of reporting "not found". A redirect to a login page no longer counts as a profile.
   - Username checks probe up to 5 platforms in parallel; breach sources are queried in parallel. Requests to one platform or source stay sequential, and results keep their order.
   - Company discovery, phone mentions, `site:` follow-up searches and DNS lookups run in parallel (at most 3 searches or 4 DNS lookups). Company searches stay sequential when a Brave or Serper key is set, because those providers limit the request rate.
   - `read_page` parses each page once instead of four times. A malformed link no longer discards the whole page.
