@@ -489,6 +489,9 @@ class EmailIntelligence(BreachManagerMixin):
         elif results.get('inconclusive'):
             lines.append("❔ STATUS: UNKNOWN")
             lines.append("    No breach source could be queried")
+        elif results.get('sources_failed'):
+            lines.append("❔ STATUS: NO HITS, BUT INCOMPLETE")
+            lines.append(f"    Not answered: {', '.join(results['sources_failed'])}")
         else:
             lines.append("✅ STATUS: CLEAN")
             lines.append("    No breaches found in public databases")

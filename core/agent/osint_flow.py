@@ -78,9 +78,10 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             has_entity = True
             intel = self._optional_component(component)
             if intel is not None:
-                with telemetry.tool_span(f"osint.{field}", query):
-                    parts = getattr(self, handler_name)(value, intel)
-                response_parts.extend(parts)
+                for target in self._targets(parsed, field):
+                    with telemetry.tool_span(f"osint.{field}", query):
+                        parts = getattr(self, handler_name)(target, intel)
+                    response_parts.extend(parts)
 
         if parsed.forget_type:
             response_parts.extend(process_forget_command(parsed.forget_type, parsed.forget_value))
@@ -183,13 +184,20 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
         return safe_execute(lambda: getattr(osint, name)(*args), default=None, log_error=log_error)[1]
 
     @staticmethod
+    def _targets(parsed, field: str) -> list[str]:
+        """All distinct values of an operator: "email:a@x.de, b@y.de" names two."""
+        listed = getattr(parsed, f"{field}s", None)
+        values = listed if isinstance(listed, list) and listed else [getattr(parsed, field)]
+        return list(dict.fromkeys(values))
+
+    @staticmethod
     def _osint_query_types(parsed) -> list[str]:
         """Compliance query types (rate-limit buckets) a parsed query uses."""
         types = []
         if getattr(parsed, "email", None):
-            types.append("email_search")
+            types.extend(["email_search"] * len(OSINTFlow._targets(parsed, "email")))
         if getattr(parsed, "phone", None):
-            types.append("phone_search")
+            types.extend(["phone_search"] * len(OSINTFlow._targets(parsed, "phone")))
         general_fields = ("domain", "ip", "username", "site", "inurl", "intext", "intitle", "filetype", "forget_type")
         if not types or any(getattr(parsed, field, None) for field in general_fields):
             types.append("general_osint")

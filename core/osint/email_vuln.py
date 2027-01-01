@@ -86,12 +86,14 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         }
 
         try:
+            manager_results = self._breach_query(email, manager_results)
             breach_sources, answered = self._collect_breach_sources(email, manager_results)
 
             results['breach_sources'] = breach_sources
             results['leak_count'] = len(breach_sources)
             results['vulnerable'] = results['leak_count'] > 0
             results['found_in'] = list(set(s['source'] for s in breach_sources))
+            results['sources_failed'] = list((manager_results or {}).get('sources_failed', []))
             if not results['vulnerable'] and not answered:
                 results['inconclusive'] = True
             results['severity'] = self._calculate_vulnerability_severity(results)

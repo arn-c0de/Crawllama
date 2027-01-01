@@ -73,6 +73,18 @@ class BreachIntelMixin:
                 stored['vulnerability'] = {'inconclusive': True}
             vuln_info = None
 
+        # A check that some sources did not answer cannot withdraw an earlier hit
+        if (
+            breach_info and breach_info.get('sources_failed') and not breach_info.get('pwned')
+            and (stored.get('hibp') or {}).get('pwned')
+        ):
+            breach_info = None
+        if (
+            vuln_info and vuln_info.get('sources_failed') and not vuln_info.get('vulnerable')
+            and (stored.get('vulnerability') or {}).get('vulnerable')
+        ):
+            vuln_info = None
+
         # "Last checked" dates the stored result: an inconclusive check keeps
         # the earlier result, so it must not make that result look current.
         if breach_info or vuln_info:
@@ -85,7 +97,8 @@ class BreachIntelMixin:
                 'paste_count': breach_info.get('paste_count', 0),
                 'severity': breach_info.get('severity', 'none'),
                 'last_breach': breach_info.get('last_breach'),
-                'breaches': breach_info.get('breaches', [])[:MAX_STORED_BREACHES]
+                'breaches': breach_info.get('breaches', [])[:MAX_STORED_BREACHES],
+                'sources_failed': breach_info.get('sources_failed', []),
             }
 
         if vuln_info:
@@ -94,7 +107,8 @@ class BreachIntelMixin:
                 'leak_count': vuln_info.get('leak_count', 0),
                 'severity': vuln_info.get('severity', 'none'),
                 'found_in': vuln_info.get('found_in', []),
-                'breach_sources': vuln_info.get('breach_sources', [])[:MAX_STORED_BREACH_SOURCES]
+                'breach_sources': vuln_info.get('breach_sources', [])[:MAX_STORED_BREACH_SOURCES],
+                'sources_failed': vuln_info.get('sources_failed', []),
             }
 
         metadata["breach_data"] = deepcopy(stored)
@@ -171,6 +185,8 @@ class BreachIntelMixin:
                 hibp.get('inconclusive') or vuln.get('inconclusive')
             ):
                 summary['status'] = 'UNKNOWN'
+            elif summary['status'] == 'SAFE' and (hibp.get('sources_failed') or vuln.get('sources_failed')):
+                summary['status'] = 'INCOMPLETE'
             result['breach_summary'] = summary
 
         return deepcopy(result)
@@ -215,6 +231,7 @@ class BreachIntelMixin:
             'SAFE': "\n✅ Status: SAFE\n",
             'EXPOSED': "\n🔓 Status: EXPOSED\n",
             'COMPROMISED': "\n🚨 Status: COMPROMISED\n",
+            'INCOMPLETE': "\n❔ Status: NO HITS, but some breach sources did not answer\n",
             'UNKNOWN': "\n❔ Status: UNKNOWN (no breach source answered)\n",
         }
         status = breach_summary.get('status', 'UNKNOWN')

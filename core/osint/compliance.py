@@ -13,6 +13,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -207,7 +208,10 @@ class OSINTCompliance:
         return self._reserve_requests(user_id, [query_type]) is None
 
     def _reserve_requests(self, user_id: str, query_types: list[str]) -> str | None:
-        """Consume one quota slot per type, all or none, in one transaction.
+        """Consume one quota slot per entry, all or none, in one transaction.
+
+        A type listed several times (several addresses in one query) uses as
+        many slots.
 
         Returns the first type whose limit is reached (nothing reserved
         then), or None when every slot was reserved.
@@ -216,16 +220,16 @@ class OSINTCompliance:
             db.execute("BEGIN IMMEDIATE")
             now = time.time()
             db.execute("DELETE FROM requests WHERE requested_at <= ?", (now - _RATE_WINDOW_SECONDS,))
-            for query_type in dict.fromkeys(query_types):
+            for query_type, needed in Counter(query_types).items():
                 count, = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE user_id = ? AND query_type = ?",
                     (user_id, query_type),
                 ).fetchone()
-                if count >= self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT):
+                if count + needed > self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT):
                     return query_type
             db.executemany(
                 "INSERT INTO requests VALUES (?, ?, ?)",
-                [(user_id, query_type, now) for query_type in dict.fromkeys(query_types)],
+                [(user_id, query_type, now) for query_type in query_types],
             )
             return None
 

@@ -259,6 +259,8 @@ class MemoryIntelFlow:
                 return email_display + " ⚠️ EXPOSED"
             if hibp.get('inconclusive') or vuln.get('inconclusive') or not hibp or breach_data.get('inconclusive'):
                 return email_display + " ❔ UNKNOWN"
+            if hibp.get('sources_failed') or vuln.get('sources_failed'):
+                return email_display + " ❔ NO HITS (incomplete)"
             return email_display + " ✅ CLEAN"
 
         breach_count = hibp.get('breach_count', 0)

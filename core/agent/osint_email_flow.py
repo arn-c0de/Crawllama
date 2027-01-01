@@ -26,10 +26,21 @@ def _query_breach_sources(email: str) -> dict:
 
 def _status_label(info: dict, hit_key: str, hit_label: str) -> str:
     """Summary label: ``hit_label`` if ``info[hit_key]``, else unknown (no
-    source answered) or clean."""
+    source answered), incomplete (some did not) or clean."""
     if info.get(hit_key):
         return hit_label
-    return '❔ UNKNOWN' if info.get('inconclusive') else '✅ CLEAN'
+    if info.get('inconclusive'):
+        return '❔ UNKNOWN'
+    return '❔ NO HITS (incomplete)' if info.get('sources_failed') else '✅ CLEAN'
+
+
+def _append_incomplete_status(response_parts: list, title: str, info: dict) -> None:
+    """Section for a check without hits that some sources did not answer: not clean either."""
+    response_parts.append(f"**❔ {title}:** NO HITS, BUT INCOMPLETE")
+    response_parts.append(
+        f"These sources did not answer: {', '.join(info['sources_failed'])}. "
+        "The address may still be listed there.\n"
+    )
 
 
 def _append_unknown_status(response_parts: list, title: str, source_kind: str) -> None:
@@ -123,6 +134,9 @@ class EmailOSINTMixin:
             if breach_info.get('inconclusive'):
                 _append_unknown_status(response_parts, "Breach Status", "breach")
                 return
+            if breach_info.get('sources_failed'):
+                _append_incomplete_status(response_parts, "Breach Status", breach_info)
+                return
             response_parts.append("**✅ Breach Status:** CLEAN")
             response_parts.append("No known data breaches found in the queried breach sources.\n")
             return
@@ -157,6 +171,9 @@ class EmailOSINTMixin:
         if not vuln_info.get('vulnerable'):
             if vuln_info.get('inconclusive'):
                 _append_unknown_status(response_parts, "Vulnerability Status", "leak")
+                return
+            if vuln_info.get('sources_failed'):
+                _append_incomplete_status(response_parts, "Vulnerability Status", vuln_info)
                 return
             response_parts.append("**✅ Vulnerability Status:** NOT FOUND IN PUBLIC LISTS")
             response_parts.append("No email found in public credential dumps.\n")
@@ -194,7 +211,7 @@ class EmailOSINTMixin:
 
         if platform_count == 0 and not breach_info.get('pwned') and not vuln_info.get('vulnerable'):
             response_parts.append("\n**Note:** Limited online presence detected.")
-            if breach_info.get('inconclusive') or vuln_info.get('inconclusive'):
+            if any(info.get(key) for info in (breach_info, vuln_info) for key in ('inconclusive', 'sources_failed')):
                 # Not every check answered: nothing is known about exposure.
                 response_parts.append("Some breach checks did not answer, so exposure is unknown.")
             else:
