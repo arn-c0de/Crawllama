@@ -1,12 +1,28 @@
 """Fact checking against Wikipedia / web search for hallucination detection."""
 import logging
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from difflib import SequenceMatcher
 from typing import Any
 
+try:
+    import requests
+    REQUESTS_AVAILABLE = True
+except ImportError:
+    requests = None
+    REQUESTS_AVAILABLE = False
+
+try:
+    import wikipedia
+    WIKIPEDIA_AVAILABLE = True
+except ImportError:
+    wikipedia = None
+    WIKIPEDIA_AVAILABLE = False
+
 from core.hallu.cache import LRUCache
 from core.hallu.constants import FACT_CHECK_STOP_WORDS, WIKIPEDIA_SIMILARITY_THRESHOLD
-from utils.wikimedia import wiki_page, wiki_search
 
 logger = logging.getLogger("crawllama")
 
@@ -22,6 +38,40 @@ class FactChecker:
         self.wikipedia_timeout = config.get("wikipedia_timeout", 5.0)  # 5 seconds default timeout
         self.max_cache_size = config.get("max_cache_size", 100)  # Default: 100 entries
         self.cache = LRUCache(max_size=self.max_cache_size)
+        self._compared = False
+        
+    def _call_with_timeout(self, func, timeout: float, *args, **kwargs):
+        """
+        Execute function with timeout protection.
+        
+        Args:
+            func: Function to execute
+            timeout: Timeout in seconds
+            *args: Function arguments
+            **kwargs: Function keyword arguments
+            
+        Returns:
+            Function result or None if timeout
+        """
+        start_time = time.time()
+        # No ``with`` block: its exit waits for the worker, which would make the
+        # timeout ineffective. A timed-out lookup is abandoned in the background.
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(func, *args, **kwargs)
+        try:
+            result = future.result(timeout=timeout)
+            elapsed = time.time() - start_time
+            logger.debug(f"Wikipedia {func.__name__} completed in {elapsed:.2f}s")
+            return result
+        except FuturesTimeoutError:
+            logger.warning(f"Wikipedia {func.__name__} timed out after {timeout}s - implementing graceful fallback")
+            return None
+        except Exception as e:
+            elapsed = time.time() - start_time
+            logger.debug(f"Wikipedia {func.__name__} failed after {elapsed:.2f}s: {e}")
+            return None
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def check_facts(self, claims: list[str]) -> list[dict[str, Any]]:
         """
@@ -73,18 +123,32 @@ class FactChecker:
     
     def _check_wikipedia(self, claim: str) -> dict[str, Any]:
         """Check claim against Wikipedia with timeout protection."""
-        compared = False
-        for term in self._extract_key_terms(claim)[:2]:
-            entry = self.cache.get(term)
-            if entry is None:
-                entry = self._fetch_wikipedia_entry(term)
-                if entry is None:
+        if not WIKIPEDIA_AVAILABLE:
+            logger.debug("Wikipedia module not available")
+            return self._unverified_result()
+
+        self._compared = False  # set once a Wikipedia text was compared
+        try:
+            key_terms = self._extract_key_terms(claim)
+
+            for term in key_terms[:2]:  # Limited to 2 terms for speed
+                cached = self.cache.get(term)
+                if cached:
+                    self._compared = True
+                    # Cached terms are never re-fetched, even on a similarity miss
+                    result = self._match_cached_entry(claim, cached)
+                    if result:
+                        return result
                     continue
-                self.cache.set(term, entry)
-            compared = True
-            if result := self._match_cached_entry(claim, entry):
-                return result
-        return {**self._unverified_result(), "checked": compared}
+
+                result = self._lookup_term_on_wikipedia(claim, term)
+                if result:
+                    return result
+
+        except Exception as e:
+            logger.warning(f"Wikipedia fact check failed: {e}")
+
+        return {**self._unverified_result(), "checked": self._compared}
 
     def _match_cached_entry(self, claim: str, cached: dict[str, Any]) -> dict[str, Any] | None:
         """Verify claim against a cached Wikipedia entry, if similar enough."""
@@ -93,16 +157,56 @@ class FactChecker:
             return None
         return self._verified_result(cached["title"], cached["url"], similarity)
 
-    def _fetch_wikipedia_entry(self, term: str) -> dict[str, Any] | None:
+    def _lookup_term_on_wikipedia(self, claim: str, term: str) -> dict[str, Any] | None:
+        """Search Wikipedia for a term and verify the claim against the top hit."""
         try:
-            titles = wiki_search(term, results=1, timeout=self.wikipedia_timeout)
-            if titles:
-                page = wiki_page(titles[0], characters=300, timeout=self.wikipedia_timeout)
-                if page and page.content and not page.disambiguation:
-                    return {"content": page.content[:300], "url": page.url, "title": page.title}
+            wikipedia.set_rate_limiting(True, min_wait=0.1)
+
+            search_results = self._call_with_timeout(
+                wikipedia.search,
+                self.wikipedia_timeout,
+                term,
+                results=1
+            )
+
+            if search_results is None:
+                logger.debug(f"Wikipedia search timed out for term '{term}'")
+                return None
+            if not search_results:
+                return None
+
+            return self._verify_claim_against_page(claim, term, search_results[0])
+
         except Exception as e:
-            logger.debug("Wikipedia fact check failed (%s)", type(e).__name__)
-        return None
+            logger.debug(f"Wikipedia search failed for '{term}': {e}")
+            return None
+
+    def _verify_claim_against_page(self, claim: str, term: str, page_title: str) -> dict[str, Any] | None:
+        """Fetch a Wikipedia page and check whether it supports the claim."""
+        try:
+            page = self._call_with_timeout(
+                wikipedia.page,
+                self.wikipedia_timeout,
+                page_title
+            )
+
+            if page is None:
+                logger.debug(f"Wikipedia page fetch timed out for '{page_title}'")
+                return None
+
+            self._compared = True
+            content = page.content[:300]  # Small content slice for speed
+            entry = {"content": content, "url": page.url, "title": page.title}
+            # Cached before the comparison: a page that does not support this
+            # claim would otherwise be downloaded again for the next one.
+            self.cache.set(term, entry)
+            return self._match_cached_entry(claim, entry)
+
+        except (wikipedia.exceptions.DisambiguationError,
+                wikipedia.exceptions.PageError,
+                wikipedia.exceptions.WikipediaException):
+            # Skip problematic pages
+            return None
 
     @staticmethod
     def _verified_result(title: str, url: str, similarity: float) -> dict[str, Any]:

@@ -16,15 +16,15 @@ def test_terms_keep_umlauts_and_text_order():
 def pages(monkeypatch):
     fetched = []
 
-    def page(title, **kwargs):
+    def page(title):
         fetched.append(title)
-        return SimpleNamespace(
-            content="Entirely unrelated text. " * 20,
-            url="https://example.org", title=title, disambiguation=False,
-        )
+        return SimpleNamespace(content="Entirely unrelated text. " * 20, url="https://example.org", title=title)
 
-    monkeypatch.setattr(fact_checker, "wiki_search", lambda term, **kwargs: [term])
-    monkeypatch.setattr(fact_checker, "wiki_page", page)
+    monkeypatch.setattr(fact_checker, "WIKIPEDIA_AVAILABLE", True)
+    monkeypatch.setattr(fact_checker, "wikipedia", SimpleNamespace(
+        set_rate_limiting=lambda *_, **__: None, search=lambda term, results: [term], page=page,
+        exceptions=SimpleNamespace(DisambiguationError=KeyError, PageError=KeyError, WikipediaException=KeyError),
+    ))
     return fetched
 
 

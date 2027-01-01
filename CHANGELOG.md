@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Less waiting and repeated work:**
-  - A DuckDuckGo search without hits returns at once instead of being repeated twice (3 s).
+  - Stalled DNS lookups no longer report healthy hosts as blocked: URL checks wait up to 6 s instead of 2 s, and stalled lookups no longer hold up others.
   - Username checks probe up to 5 platforms in parallel; breach sources are queried in parallel. Requests to one platform or source stay sequential, and results keep their order.
   - Company discovery, phone mentions, `site:` follow-up searches and DNS lookups run in parallel (at most 3 searches or 4 DNS lookups). Company searches stay sequential when a Brave or Serper key is set, because those providers limit the request rate.
   - `read_page` parses each page once instead of four times. A malformed link no longer discards the whole page.
