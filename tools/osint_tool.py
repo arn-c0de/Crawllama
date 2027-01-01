@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import replace
 
 from core.llm_client import OllamaClient
 from core.memory_store import MemoryStore, get_memory_store
@@ -45,6 +46,11 @@ def _reusable(value: str | None, analysis: dict | None) -> dict[str, dict]:
     if value and analysis and 'error' not in analysis:
         return {value: analysis}
     return {}
+
+
+def _further(values: list[str]) -> list[str]:
+    """The distinct values after the first one."""
+    return list(dict.fromkeys(values))[1:]
 
 
 class OSINTTool(OSINTMemoryOpsMixin):
@@ -187,6 +193,19 @@ class OSINTTool(OSINTMemoryOpsMixin):
         # Social intelligence
         if query_type == 'social_intelligence':
             intelligence['social'] = run_async(self._execute_social_search(parsed))
+
+        # Further values of a list, each with its own quota slot
+        further = {
+            'domain_batch': [self.analyze_domain(domain, user_id) for domain in _further(parsed.domains)],
+            'ip_batch': [self.analyze_ip(ip, user_id) for ip in _further(parsed.ips)],
+        }
+        if query_type == 'social_intelligence':
+            further['social_batch'] = [
+                self._compliance_denial(username, user_id, 'social_search')
+                or run_async(self._execute_social_search(replace(parsed, username=username)))
+                for username in _further(parsed.usernames)
+            ]
+        intelligence.update({key: results for key, results in further.items() if results})
 
         return intelligence
 

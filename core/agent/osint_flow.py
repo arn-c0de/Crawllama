@@ -212,8 +212,12 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             types.extend(["phone_search"] * len(OSINTFlow._targets(parsed, "phone")))
         general_fields = ("domain", "ip", "username", "site", "inurl", "intext", "intitle", "filetype", "forget_type")
         if not types or any(getattr(parsed, field, None) for field in general_fields):
-            addresses = OSINTFlow._targets(parsed, "ip") if getattr(parsed, "ip", None) else []
-            types.extend(["general_osint"] * max(1, len(addresses)))
+            # One slot for the query and one for every further value of a list
+            further = sum(
+                len(OSINTFlow._targets(parsed, field)) - 1
+                for field in ("domain", "ip", "username") if getattr(parsed, field, None)
+            )
+            types.extend(["general_osint"] * (1 + further))
         return types
 
     def _check_osint_compliance(self, compliance, query: str, query_type: str | list[str] = "general_osint"):

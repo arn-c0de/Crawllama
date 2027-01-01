@@ -80,6 +80,8 @@ class SearchQuery:
     emails: list[str] = field(default_factory=list)
     phones: list[str] = field(default_factory=list)
     ips: list[str] = field(default_factory=list)
+    domains: list[str] = field(default_factory=list)
+    usernames: list[str] = field(default_factory=list)
 
     # Memory operations
     remember_type: str | None = None  # email, phone, ip, username, domain, note
@@ -123,10 +125,14 @@ class OSINTQueryParser:
         # Quoted, or digits/separators only so following operators are not swallowed
         'phone': rf'(?<![\w-])(?:phone|phonenumber):\s*({_PHONE_NUMBER}(?:{_PHONE_SEPARATOR}{_PHONE_NUMBER})*)',
         # A space may follow the colon if the value is recognizable (see has_osint_operators)
-        'domain': r'(?<![\w-])domain:(?:\s+(?=[^\s.]+\.\w))?([^\s]+)',
+        'domain': r'(?<![\w-])domain:(?:\s+(?=[^\s.]+\.\w))?([^\s,;]+(?:\s*[,;]\s*[^\s.,;]+\.[^\s,;]+)*)[,;]*',
         # Several addresses, or one value of any form that the lookup then rejects
         'ip': rf'(?<![\w-])ip:(?:\s*({_IP_LIKE}(?:\s*[,;]\s*{_IP_LIKE})*)|([^\s]+))',
-        'username': r'(?<![\w-])username:(?:(?<=^username:)\s+(?=\S+$))?([^\s]+)',
+        # A list only up to the end or the next operator: "username:bob, please check" names one
+        'username': (
+            r'(?<![\w-])username:(?:(?<=^username:)\s+(?=\S+$))?'
+            r'([^\s,;]+(?:(?:\s*[,;]\s*[^\s,;:]+)+(?=\s*$|\s+\w+:))?)[,;]*'
+        ),
         'country': r'(?<![\w-])country:([^\s]+)',
         'lang': r'(?<![\w-])lang:([^\s]+)',
         'region': r'(?<![\w-])region:([^\s]+)',
@@ -192,10 +198,10 @@ class OSINTQueryParser:
         remaining = self._extract_ip_operator(parsed, remaining)
         remaining = self._extract_plain_operator(parsed, 'username', remaining)
         # Quotes and list commas are not part of the value, "@" is not part of a username
-        if parsed.domain:
-            parsed.domain = parsed.domain.strip('"\',;') or None
-        if parsed.username:
-            parsed.username = parsed.username.strip('"\',;').removeprefix('@') or None
+        parsed.domains = self._split_list(parsed.domain)
+        parsed.domain = parsed.domains[0] if parsed.domains else None
+        parsed.usernames = [name for item in self._split_list(parsed.username) if (name := item.removeprefix('@'))]
+        parsed.username = parsed.usernames[0] if parsed.usernames else None
         remaining = self._extract_plain_operator(parsed, 'country', remaining)
         remaining = self._extract_plain_operator(parsed, 'lang', remaining)
         # Explicit DDGS region operator
@@ -305,6 +311,11 @@ class OSINTQueryParser:
             parsed.phone = phones[0]  # Keep first for backward compatibility
             parsed.phones = phones
         return _cut(remaining, phone_match)
+
+    @staticmethod
+    def _split_list(values: str | None) -> list[str]:
+        """The items of a comma or semicolon separated list, without quotes."""
+        return [item for part in re.split(r'[,;]', values or '') if (item := part.strip(' "\''))]
 
     def _extract_ip_operator(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract the ip operator: one or several addresses, without quotes, brackets and port."""

@@ -81,3 +81,32 @@ def test_memory_commands_keep_the_whole_value(command, item, value):
     parsed = _parse(f"{command} {item}")
     assert getattr(parsed, f"{command}_type") == item.partition(":")[0]
     assert getattr(parsed, f"{command}_value") == value
+
+
+@pytest.mark.parametrize(("query", "field", "values", "text"), [
+    ("domain:x.example, y.example", "domain", ["x.example", "y.example"], ""),
+    ("domain:x.example, bitte prüfen", "domain", ["x.example"], "bitte prüfen"),
+    ("domain:https://x.example/a?b=1", "domain", ["https://x.example/a?b=1"], ""),
+    ("username:@bob, alice", "username", ["bob", "alice"], ""),
+    ("username:bob;alice site:x.example", "username", ["bob", "alice"], ""),
+    ("username:bob, please check", "username", ["bob"], "please check"),
+])
+def test_domain_and_username_lists(query, field, values, text):
+    parsed = _parse(query)
+    assert (getattr(parsed, field), getattr(parsed, f"{field}s"), parsed.text) == (values[0], values, text)
+    assert OSINTFlow._targets(parsed, field) == values
+    assert OSINTFlow._osint_query_types(parsed) == ["general_osint"] * len(values)
+
+
+def test_osint_tool_reports_every_listed_ip(monkeypatch):
+    from tools import osint_formatting
+    from tools.osint_tool import OSINTTool
+
+    tool = OSINTTool.__new__(OSINTTool)
+    monkeypatch.setattr(tool, "analyze_ip", lambda ip, user_id: {"ip": ip}, raising=False)
+    found = tool._collect_intelligence(_parse("ip:192.0.2.1, 192.0.2.2, 192.0.2.1"), "ip_intelligence", "u")
+    assert found == {"ip": {"ip": "192.0.2.1"}, "ip_batch": [{"ip": "192.0.2.2"}]}
+
+    monkeypatch.setattr(osint_formatting.IPIntelligence, "format_results", lambda self, data: data["ip"])
+    lines = osint_formatting._format_intelligence_sections({"intelligence": found})
+    assert lines == ["192.0.2.1", "192.0.2.2"]

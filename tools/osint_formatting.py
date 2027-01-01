@@ -170,6 +170,10 @@ _INTELLIGENCE_SECTIONS = (
 )
 
 
+# Sections whose further results ("ip:a, b") are a plain list under "<key>_batch"
+_LISTED_SECTIONS = frozenset({'domain', 'ip', 'social'})
+
+
 def _format_intelligence_sections(result: dict) -> list[str]:
     """Format every intelligence section present in a process_query result."""
     intelligence = result.get('intelligence', {})
@@ -185,6 +189,8 @@ def _format_intelligence_sections(result: dict) -> list[str]:
                 lines.append(f"✗ {data['error']}: {data.get('reason') or 'no reason given'}")
                 lines.append("")
                 continue
+            lines.extend(format_section(data))
+        for data in intelligence.get(f'{key}_batch', []) if key in _LISTED_SECTIONS else []:
             lines.extend(format_section(data))
     if result.get('suggestions'):
         lines.extend(_format_suggestions_section(result['suggestions']))
