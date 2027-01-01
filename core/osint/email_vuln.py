@@ -201,9 +201,12 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         logger.info(f"Scanning {breach_dir} for breach data...")
         # The address as a whole field: a substring test also "found"
         # a@b.de inside xa@b.de or a@b.dev.
-        email_re = re.compile(
-            rf"(?<![\w.%+-]){re.escape(email.strip())}(?![\w-]|\.\w)", re.IGNORECASE
-        )
+        address = email.strip().lower()
+        email_re = re.compile(rf"(?<![\w.%+-]){re.escape(address)}(?![\w-]|\.\w)")
+
+        def contains_address(line: str) -> bool:
+            line = line.lower()
+            return address in line and email_re.search(line) is not None  # substring test first: faster
 
         try:
             # Scan all TXT files in breach directory
@@ -216,7 +219,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
 
                 try:
                     # Only the first match per file counts
-                    line_num = first_matching_line(file_path, email_re.search)
+                    line_num = first_matching_line(file_path, contains_address)
                     if line_num is not None:
                         found_in_lists.append({
                             'source': f'Local List: {filename}',

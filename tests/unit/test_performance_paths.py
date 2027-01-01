@@ -326,3 +326,42 @@ def test_mail_servers_are_checked_in_parallel(monkeypatch):
     monkeypatch.setattr(email_intel, "resolve_public_addresses", resolve)
     monkeypatch.setattr(email_intel.EmailIntelligence, "_query_mx", staticmethod(lambda domain: hosts))
     assert email_intel.EmailIntelligence().check_mx_records("example.com") == hosts
+
+
+def test_breach_index_finds_address_behind_similar_and_repeated_entries(tmp_path):
+    import sqlite3
+
+    from core.osint.sources.local_db_source import LocalDBBreachSource
+
+    rows = [(f"user{index}.doe@x.com:pw", "similar.txt") for index in range(30)]
+    rows += [(f"doe@x.com:pw{index}", "first.txt") for index in range(30)]
+    rows += [("DOE@x.com;secret", "second.txt")]
+    path = tmp_path / "index.db"
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE VIRTUAL TABLE breaches USING fts5(raw, source)")
+    connection.executemany("INSERT INTO breaches VALUES (?, ?)", rows)
+    connection.commit()
+    connection.close()
+
+    source = LocalDBBreachSource()
+    hits = source._query_sqlite(path, "doe@x.com")
+    assert [hit.name for hit in hits] == ["first.txt", "second.txt"]
+    assert "pw" not in str([hit.to_dict() for hit in hits])
+    assert source.last_error is None
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ("Doe@X.com:pw", True), ("name,doe@x.com,pw", True), ("john.doe@x.com:pw", False),
+    ("doe@x.com.au:pw", False), ("doe@x.community:pw", False), ("nothing", False),
+])
+def test_text_lists_match_the_whole_address(tmp_path, monkeypatch, line, found):
+    from core.osint import email_vuln
+    from core.osint.sources.local_db_source import LocalDBBreachSource
+
+    (tmp_path / "list.txt").write_text(f"other@x.com:pw\n{line}\n", encoding="utf-8")
+    monkeypatch.setattr(email_vuln, "BREACH_DIR", tmp_path)
+    hits = LocalDBBreachSource()._scan_files(tmp_path, "doe@x.com")
+    assert [hit.metadata["line"] for hit in hits] == ([2] if found else [])
+    checker = email_vuln.EmailVulnerabilityIntel()
+    public, answered = checker._check_public_lists("DOE@x.com")
+    assert answered and [hit["line"] for hit in public] == ([2] if found else [])

@@ -22,7 +22,9 @@ _FIELD_SPLIT = re.compile(r"[\s:;,|\"']+")
 def _line_contains_email(line: str, email: str) -> bool:
     """Exact field match: "bob@x.com" must not match "jimbob@x.com"."""
     target = email.lower()
-    return any(field == target for field in _FIELD_SPLIT.split(line.lower()))
+    line = line.lower()
+    # The substring test skips the costly split for nearly every line of a list
+    return target in line and target in _FIELD_SPLIT.split(line)
 
 
 def first_matching_line(file_path: str | Path, matches: Callable[[str], bool]) -> int | None:
@@ -85,34 +87,31 @@ class LocalDBBreachSource(BreachSource):
         return "***"
 
     def _query_sqlite(self, db_path: Path, email: str) -> list[BreachResult]:
-        breaches: list[BreachResult] = []
+        hits: dict[str, BreachResult] = {}
         try:
             # closing() releases the connection even when the query raises
             with closing(sqlite3.connect(str(db_path))) as conn:
-                rows = conn.execute(
-                    "SELECT source, raw FROM breaches WHERE breaches MATCH ? LIMIT 20",
-                    (self._fts_quote(email),)
-                ).fetchall()
-
-            for source_name, raw in rows:
-                # FTS5 tokenises on "@" and ".": the phrase "doe@x.com" also
-                # matches john.doe@x.com and doe@x.com.au. Keep exact hits only,
-                # otherwise a third party's address is reported as this one.
-                if not _line_contains_email(str(raw or ""), email):
-                    continue
-                breaches.append(
-                    BreachResult.email_hit(
+                # No LIMIT: similar addresses or repeated entries of one list
+                # could use it up and hide the address or the other lists.
+                for source_name, raw in conn.execute(
+                    "SELECT source, raw FROM breaches WHERE breaches MATCH ?", (self._fts_quote(email),)
+                ):
+                    # FTS5 tokenises on "@" and ".": the phrase "doe@x.com" also
+                    # matches john.doe@x.com and doe@x.com.au. Keep exact hits only,
+                    # otherwise a third party's address is reported as this one.
+                    if source_name in hits or not _line_contains_email(str(raw or ""), email):
+                        continue
+                    hits[source_name] = BreachResult.email_hit(
                         source_name or "Local DB",
                         source="LocalDB",
                         description=f"Email found in local breach database ({source_name}).",
                         metadata={"raw": self._redact_raw(raw)},
                     )
-                )
         except Exception as exc:
             self._record_failure(exc)
             logger.debug(f"Local DB SQLite query failed: {exc}")
 
-        return breaches
+        return list(hits.values())
 
     def _scan_files(self, breach_dir: Path, email: str) -> list[BreachResult]:
         breaches: list[BreachResult] = []

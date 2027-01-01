@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Less waiting and repeated work:**
   - Stalled DNS lookups no longer report healthy hosts as blocked: URL checks wait up to 6 s instead of 2 s, and stalled lookups no longer hold up others. Email and domain lookups ask again after 2 s, so one lost DNS packet no longer fails them, and mail servers are checked in parallel.
+  - The local breach index finds an address even when more than 20 similar addresses or repeated entries match first, and reports every list that contains it. Scanning text lists is several times faster.
   - Username checks probe up to 5 platforms in parallel; breach sources are queried in parallel. Requests to one platform or source stay sequential, and results keep their order.
   - Company discovery, phone mentions, `site:` follow-up searches and DNS lookups run in parallel (at most 3 searches or 4 DNS lookups). Company searches stay sequential when a Brave or Serper key is set, because those providers limit the request rate.
   - `read_page` parses each page once instead of four times. A malformed link no longer discards the whole page.
