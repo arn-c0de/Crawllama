@@ -46,7 +46,12 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-4o-mini": 128000,
     "gpt-4.1": 1047576,
     "gpt-4.1-mini": 1047576,
-    # Anthropic (current generation)
+    # Anthropic (current generation; prefixes cover the minor versions, e.g. 5-6)
+    "claude-fable-5": 1000000,
+    "claude-mythos-5": 1000000,
+    "claude-opus-5": 1000000,
+    "claude-sonnet-5": 1000000,
+    "claude-haiku-5": 1000000,
     "claude-opus-4-8": 1000000,
     "claude-opus-4-7": 1000000,
     "claude-opus-4-6": 1000000,
@@ -84,6 +89,28 @@ PROVIDER_DEFAULTS: dict[str, int] = {
     "groq": 32768,
     "ollama": 4096,
 }
+
+
+# Claude models that still take temperature/top_p/top_k. Opus 4.7 and every
+# later generation answer them with HTTP 400, so an unknown (newer) model is
+# treated as not accepting them: leaving the parameter out is always valid.
+_CLAUDE_SAMPLING_PREFIXES = (
+    "claude-2",
+    "claude-3",
+    "claude-instant",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-2025",  # dated ID of Opus 4
+    "claude-opus-4-5",
+    "claude-opus-4-6",
+    "claude-sonnet-4",
+    "claude-haiku-4",
+)
+
+
+def claude_accepts_sampling_params(model_name: str) -> bool:
+    """Whether a Claude model accepts temperature/top_p sampling parameters."""
+    return model_name.startswith(_CLAUDE_SAMPLING_PREFIXES)
 
 
 def get_model_context_window(

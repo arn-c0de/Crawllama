@@ -8,7 +8,13 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from core import telemetry
-from core.model_registry import DEFAULT_OLLAMA_BASE_URL, default_model_for, get_model_context_window, provider_name
+from core.model_registry import (
+    DEFAULT_OLLAMA_BASE_URL,
+    claude_accepts_sampling_params,
+    default_model_for,
+    get_model_context_window,
+    provider_name,
+)
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
 from utils.tor_mode import sdk_http_client
 
@@ -217,21 +223,6 @@ class GroqClient(_OpenAICompatibleClient):
     default_model = default_model_for("groq")
 
 
-# Models that reject sampling parameters (temperature/top_p/top_k return 400).
-# Applies to Claude Opus 4.7 and newer; steer these models via prompting.
-_NO_SAMPLING_MODEL_PREFIXES = (
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-fable",
-    "claude-mythos",
-)
-
-
-def _accepts_sampling_params(model: str) -> bool:
-    """Whether the model accepts temperature/top_p sampling parameters."""
-    return not model.startswith(_NO_SAMPLING_MODEL_PREFIXES)
-
-
 class AnthropicClient(_CloudSDKClient):
     """Anthropic Claude client (claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5, ...)."""
 
@@ -253,7 +244,7 @@ class AnthropicClient(_CloudSDKClient):
         try:
             if system_prompt:
                 request["system"] = system_prompt
-            if _accepts_sampling_params(self.model):
+            if claude_accepts_sampling_params(self.model):
                 request["temperature"] = kwargs.get("temperature", self.temperature)
             started_ns = time.monotonic_ns()
             response = self.client.messages.create(**request)

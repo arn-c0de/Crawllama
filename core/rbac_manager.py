@@ -22,6 +22,7 @@ Example Usage:
         required_role="user"
     )
 """
+from collections import Counter
 from enum import Enum
 from typing import Any
 
@@ -66,6 +67,9 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 # Raised (as SecurityStoreUnavailable) when the Redis role store fails.
 _ROLE_STORE_DOWN = "Role storage temporarily unavailable"
+
+# Role keys scanned and read per Redis round trip
+_ROLE_BATCH_SIZE = 500
 
 # Default role for unauthenticated/new API keys.
 # SECURITY: secure-by-default — an unmapped principal gets the least-privileged
@@ -210,12 +214,19 @@ class RBACManager:
         if self.redis_client is None:
             return {principal: role.value for principal, role in self.memory_roles.items()}
 
-        roles = {}
-        prefix = "rbac:role:"
         with security_store_errors(_ROLE_STORE_DOWN):
-            for key in self.redis_client.scan_iter(f"{prefix}*"):
-                role = self.redis_client.get(key)
-                if role is not None:
+            return self._redis_roles()
+
+    def _redis_roles(self) -> dict[str, str]:
+        """Read all role assignments, fetching the values in batches."""
+        prefix = "rbac:role:"
+        # SCAN may return a key more than once
+        keys = list(dict.fromkeys(self.redis_client.scan_iter(f"{prefix}*", count=_ROLE_BATCH_SIZE)))
+        roles = {}
+        for start in range(0, len(keys), _ROLE_BATCH_SIZE):
+            batch = keys[start:start + _ROLE_BATCH_SIZE]
+            for key, role in zip(batch, self.redis_client.mget(batch), strict=True):
+                if role is not None:  # revoked since the scan
                     roles[key.removeprefix(prefix)] = role
         return roles
 
@@ -259,18 +270,10 @@ class RBACManager:
 
         if self.redis_client and self.using_redis:
             try:
-                # Count role keys in Redis
-                role_keys = list(self.redis_client.scan_iter("rbac:role:*"))
-                stats["redis_role_count"] = len(role_keys)
-
-                # Count roles by type
-                role_counts = dict.fromkeys(get_role_hierarchy(), 0)
-                for key in role_keys:
-                    role_str = self.redis_client.get(key)
-                    if role_str in role_counts:
-                        role_counts[role_str] += 1
-
-                stats["role_distribution"] = role_counts
+                roles = self._redis_roles()
+                counts = Counter(roles.values())
+                stats["redis_role_count"] = len(roles)
+                stats["role_distribution"] = {role: counts[role] for role in get_role_hierarchy()}
             except Exception as e:
                 logger.error("RBAC Manager: Failed to get Redis stats (%s)", type(e).__name__)
                 # Do not leak the raw exception (may contain a stack trace /
