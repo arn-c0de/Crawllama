@@ -12,11 +12,11 @@ Provides:
 
 import logging
 import math
+import re
 
 from core.osint._common import (
     DNS_ATTEMPT_TIMEOUT,
     DNS_TIMEOUT,
-    EMAIL_SYNTAX_RE,
     classify_severity,
     section_header,
     tor_blocks_local_lookup,
@@ -28,6 +28,10 @@ from utils.tor_mode import is_tor_enabled
 from utils.validators import resolve_public_addresses, sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
+
+# Words of an address separated by single dots. Common special characters only.
+_LOCAL_PART_RE = re.compile(r"(?=.{1,64}$)[A-Za-z0-9_%+'&=!~-]+(?:\.[A-Za-z0-9_%+'&=!~-]+)*")
+_MAIL_DOMAIN_RE = re.compile(r'(?:[A-Za-z0-9-]{1,63}\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})')
 
 # Common disposable email domains
 DISPOSABLE_DOMAINS = {
@@ -149,7 +153,12 @@ class EmailIntelligence(BreachManagerMixin):
             >>> intel.validate_syntax('invalid.email')
             False
         """
-        is_valid = bool(EMAIL_SYNTAX_RE.match(email))
+        local, _, domain = email.rpartition('@')
+        try:
+            domain = domain.encode('idna').decode('ascii')  # müller.de -> xn--mller-kva.de
+        except UnicodeError:
+            domain = ''
+        is_valid = bool(_LOCAL_PART_RE.fullmatch(local) and _MAIL_DOMAIN_RE.fullmatch(domain))
         logger.debug("Email syntax valid: %s", is_valid)
         return is_valid
 
@@ -277,7 +286,8 @@ class EmailIntelligence(BreachManagerMixin):
             >>> intel.is_disposable('gmail.com')
             False
         """
-        is_disp = domain.lower() in self.disposable_domains
+        host = domain.lower()
+        is_disp = any(host == known or host.endswith(f'.{known}') for known in self.disposable_domains)
         if is_disp:
             logger.info(f"Disposable email domain detected: {sanitize_for_logging(domain, 'domain')}")
         return is_disp

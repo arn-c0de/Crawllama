@@ -33,6 +33,8 @@ def format_phone_intelligence(phone_data: dict) -> list[str]:
     if valid:
         lines.append(f"**Formatted:** {phone_data['formatted']}")
         lines.append(f"**Country:** {phone_data['country']}")
+        if phone_data.get('location'):
+            lines.append(f"**Area:** {phone_data['location']}")
         lines.append(f"**Type:** {phone_data['type']}")
         if phone_data.get('carrier'):
             lines.append(f"**Carrier:** {phone_data['carrier']}")

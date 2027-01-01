@@ -12,7 +12,8 @@ heavy = {"phonenumbers.geocoder", "phonenumbers.carrier"}
 assert not heavy & set(sys.modules), "loaded too early"
 result = PhoneIntelligence().analyze_phone("+49 30 12345678")
 assert heavy <= set(sys.modules)
-assert result["valid"] and result["country"] == "Berlin", result
+assert result["valid"] and result["country"] == "Germany", result
+assert result["location"] == "Berlin", result
 """
 
 

@@ -15,11 +15,16 @@ import re
 from dataclasses import dataclass, field
 
 from core.memory.constants import BY_NAME
-from utils.patterns import EMAIL_RE
 
 logger = logging.getLogger("crawllama")
 _RECALL_CATEGORIES = "|".join(map(re.escape, BY_NAME))
 
+# An address after "email:". Unlike utils.patterns.EMAIL_RE, which finds plain
+# addresses in any text, this never starts inside an address: "o'neil@x.com"
+# must not become neil@x.com, somebody else's. Also takes umlaut domains.
+_EMAIL_VALUE_RE = re.compile(
+    r"""[^\s@,;:<>()"'][^\s@,;:<>()"]{0,63}@(?:[\w-]{1,63}\.){1,10}(?:xn--[\w-]{1,59}|[^\W\d_]{2,63})(?![\w-])"""
+)
 # One phone number, quoted or as digits and separators with an optional extension
 _PHONE_NUMBER = r'(?:"[^"]+"|[+(]?\d[\d\s/().-]*\d(?:\s*(?:ext(?:ension)?\.?|x|#)\s*\d+)?)'
 # Between two numbers; without comma only in front of an international prefix
@@ -152,7 +157,7 @@ class OSINTQueryParser:
     _COMPILED_OPERATORS = {name: re.compile(p, re.IGNORECASE) for name, p in OPERATORS.items()}
 
     # Pattern to detect multiple emails/phones in text
-    EMAIL_PATTERN = EMAIL_RE
+    EMAIL_PATTERN = _EMAIL_VALUE_RE
 
     def __init__(self):
         """Initialize query parser."""

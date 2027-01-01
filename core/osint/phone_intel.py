@@ -131,6 +131,7 @@ class PhoneIntelligence:
             'valid': False,
             'formatted': None,
             'country': None,
+            'location': None,
             'region': region,
             'carrier': None,
             'type': 'unknown',
@@ -186,10 +187,13 @@ class PhoneIntelligence:
             )
 
             # Get country/location
-            results['country'] = geocoder.description_for_number(parsed, 'en')
-            if not results['country']:
-                # Fallback to region code
-                results['country'] = geocoder.region_code_for_number(parsed)
+            results['country'] = (
+                geocoder.country_name_for_number(parsed, 'en')
+                or geocoder.region_code_for_number(parsed)  # e.g. toll-free numbers
+            )
+            # The area of a landline; for other numbers only the country again
+            area = geocoder.description_for_number(parsed, 'en')
+            results['location'] = area if area and area != results['country'] else None
 
             # Get carrier
             results['carrier'] = carrier.name_for_number(parsed, 'en')
