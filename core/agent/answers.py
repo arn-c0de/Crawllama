@@ -44,8 +44,9 @@ def record_multihop_answer(
     answer = result.get("answer")
     if not is_usable_answer(answer):
         return
-    # Graph output has no mapping from numbered citations to session URLs.
-    session.set_search_results([], "")
+    # Numbered like the citations in the answer; empty when nothing was searched.
+    sources = result.get("sources") or []
+    session.set_search_results(sources, query if sources else "")
     session.last_content = empty_last_content()
     session.record_history(query, answer, context_limit)
     session.save()

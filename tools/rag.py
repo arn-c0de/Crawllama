@@ -1,23 +1,21 @@
-"""RAG (Retrieval-Augmented Generation) with ChromaDB."""
+"""RAG (Retrieval-Augmented Generation) with a local vector index."""
 import functools
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
-import chromadb
-from chromadb.api.types import EmbeddingFunction, validate_metadatas
-from chromadb.config import Settings
-
+from tools.documents import PASSAGE_CHARS
 from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, index_hits, rank_hybrid, search_variants
+from tools.vector_index import VectorIndex, validate_metadatas
+from tools.vector_index import existing_document_count as _document_count
 from utils.secure_hash import hmac_sha256_hex
 
 logger = logging.getLogger("crawllama")
 
-# Collection settings: cosine distance, so relevance = 1 - distance
 DEFAULT_COLLECTION_NAME = "web_documents"
-_COLLECTION_METADATA = {"hnsw:space": "cosine"}
 
 
-def _validate_documents(texts: list[str], metadatas: list[dict] | None, ids: list[str] | None) -> None:
+def _validate_documents(texts: list[str], metadatas: list[dict | None] | None, ids: list[str] | None) -> None:
     """Reject malformed input before embedding or writing any batch."""
     if not isinstance(texts, list) or not texts:
         raise ValueError("Expected a nonempty document list")
@@ -32,8 +30,8 @@ def _validate_documents(texts: list[str], metadatas: list[dict] | None, ids: lis
 
 
 def _dedupe_by_id(
-    texts: list[str], metadatas: list[dict], ids: list[str]
-) -> tuple[list[str], list[dict], list[str]]:
+    texts: list[str], metadatas: list[dict | None], ids: list[str]
+) -> tuple[list[str], list[dict | None], list[str]]:
     """Keep the first document and metadata for each ID, in input order."""
     seen: set[str] = set()
     documents, metadata, document_ids = [], [], []
@@ -51,10 +49,10 @@ def _fallback_stats() -> dict:
     return {"name": "fallback", "document_count": 0}
 
 
-def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
-    """Shared ChromaDB guard for RAGManager methods (graceful degradation).
+def _index_guarded(skipped: str, failed: str, default=lambda: None):
+    """Shared index guard for RAGManager methods (graceful degradation).
 
-    In fallback mode (ChromaDB unavailable) log ``skipped`` and return
+    In fallback mode (index unavailable) log ``skipped`` and return
     ``default()``; an exception from the method is logged as ``failed`` and
     also yields ``default()`` instead of propagating.
     """
@@ -62,7 +60,7 @@ def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
         @functools.wraps(method)
         def wrapper(self, *args, **kwargs):
             if self.fallback_mode:
-                logger.warning(f"ChromaDB not available - {skipped}")
+                logger.warning(f"Local index not available - {skipped}")
                 return default()
             try:
                 return method(self, *args, **kwargs)
@@ -73,22 +71,13 @@ def _chroma_guarded(skipped: str, failed: str, default=lambda: None):
     return decorator
 
 
-def _open_client(directory: Path):
-    settings = Settings(persist_directory=str(directory), anonymized_telemetry=False)
-    return chromadb.PersistentClient(path=str(directory), settings=settings)
-
-
 def existing_document_count(directory: Path) -> int:
     """Inspect an initialized local index without creating a collection or loading a model."""
-    client = _open_client(directory)
-    try:
-        return client.get_collection(name=DEFAULT_COLLECTION_NAME, embedding_function=None).count()
-    finally:
-        client.close()
+    return _document_count(directory, DEFAULT_COLLECTION_NAME)
 
 
 class RAGManager:
-    """Manages document storage and semantic search with ChromaDB."""
+    """Manages document storage and semantic search with a local vector index."""
 
     def __init__(
         self,
@@ -97,7 +86,7 @@ class RAGManager:
         batch_size: int = 100,
         max_workers: int = 4,
         *,
-        embedding_function: EmbeddingFunction | None = None,
+        embedding_function: Callable | None = None,
     ):
         """
         Initialize RAG manager.
@@ -107,50 +96,30 @@ class RAGManager:
             collection_name: Name of the collection
             batch_size: Batch size for processing documents
             max_workers: Max threads for parallel processing
-            embedding_function: Optional local encoder shared by the initial and recreated collection.
+            embedding_function: Optional local encoder for this collection.
         """
-        persist_path = Path(persist_dir)
-        persist_path.mkdir(parents=True, exist_ok=True)
-
         self.batch_size = batch_size
         self.max_workers = max_workers
-        self.client = None
         self.collection = None
-        self._embedding_function = embedding_function
-        self.chroma_available = True
         self.fallback_mode = False
 
         try:
-            self.client = _open_client(persist_path)
-            self.collection = self._open_collection(collection_name)
+            self.collection = VectorIndex(Path(persist_dir), collection_name, embedding_function)
             logger.info("RAG initialized: collection=%s, batch_size=%s", collection_name, batch_size)
         except Exception as exc:
-            logger.error("Failed to initialize ChromaDB (%s) - enabling fallback mode", type(exc).__name__)
+            logger.error("Failed to initialize the local index (%s) - enabling fallback", type(exc).__name__)
             self.close()
 
-    def _open_collection(self, name: str, *, create: bool = False):
-        factory = self.client.create_collection if create else self.client.get_or_create_collection
-        # Omitting the argument keeps Chroma's default. Passing None disables embedding.
-        options = {} if self._embedding_function is None else {"embedding_function": self._embedding_function}
-        return factory(name=name, metadata=dict(_COLLECTION_METADATA), **options)
-
     def close(self) -> None:
-        """Release the persistent client, including after a partially failed initialization."""
-        client, self.client = self.client, None
+        """Release the encoder and local collection."""
         self.collection = None
-        self.chroma_available = False
         self.fallback_mode = True
-        if client is not None:
-            try:
-                client.close()
-            except Exception as exc:
-                logger.warning("ChromaDB cleanup failed (%s)", type(exc).__name__)
 
-    @_chroma_guarded("skipping document addition", "Failed to add documents", default=bool)
+    @_index_guarded("skipping document addition", "Failed to add documents", default=bool)
     def add_documents(
         self,
         texts: list[str],
-        metadatas: list[dict] | None = None,
+        metadatas: list[dict | None] | None = None,
         ids: list[str] | None = None,
         use_batch: bool = True
     ) -> bool:
@@ -177,7 +146,7 @@ class RAGManager:
             logger.warning("RAG batch size must be positive")
             return False
 
-        # The Chroma guard stops on the first write error and returns False.
+        # Stop on the first write error and report failure.
         for start in range(0, total, size):
             batch = slice(start, start + size)
             self.collection.add(documents=texts[batch], metadatas=metadatas[batch], ids=ids[batch])
@@ -283,15 +252,21 @@ class RAGManager:
         candidates = self.multi_query_search(variants, top_k=top_k * 2)
         return rank_hybrid(query, candidates, top_k, semantic_weight)
 
-    @_chroma_guarded("skipping collection clearing", "Failed to clear collection")
+    def list_sources(self) -> list[dict]:
+        """Documents by source. Unlike the search methods, this raises on errors."""
+        return self.collection.sources()
+
+    def remove_source(self, source: str, *, upload: str | None = None, except_upload: str | None = None) -> int:
+        """Delete a source and return the number of removed passages. Raises on errors."""
+        return self.collection.remove_source(source, upload=upload, except_upload=except_upload)
+
+    @_index_guarded("skipping collection clearing", "Failed to clear collection")
     def clear_collection(self) -> None:
         """Clear all documents from the collection."""
-        name = self.collection.name
-        self.client.delete_collection(name)
-        self.collection = self._open_collection(name, create=True)
+        self.collection.clear()
         logger.info("Collection cleared")
 
-    @_chroma_guarded("returning fallback stats", "Failed to get stats", default=_fallback_stats)
+    @_index_guarded("returning fallback stats", "Failed to get stats", default=_fallback_stats)
     def get_stats(self) -> dict:
         """
         Get collection statistics.
@@ -306,7 +281,7 @@ class RAGManager:
         }
 
 
-def format_rag_results(results: list[dict], max_length: int = 300) -> str:
+def format_rag_results(results: list[dict], max_length: int = PASSAGE_CHARS) -> str:
     """
     Format RAG search results for LLM consumption.
 

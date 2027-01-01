@@ -13,7 +13,7 @@ from core.llm_client import OllamaClient
 @pytest.fixture
 def mock_ollama():
     """Mock Ollama client: all HTTP goes through the client's pooled session."""
-    with patch("core.llm_client.requests.Session") as mock_session_cls:
+    with patch("core.llm_client.OllamaSession") as mock_session_cls:
         mock_session = mock_session_cls.return_value
 
         # Mock successful connection

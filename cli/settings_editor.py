@@ -97,8 +97,8 @@ _SETTINGS_OVERVIEW = (
     )),
 )
 # Rows that do not reflect a config value. rag.embedding_model is unused:
-# tools/rag.py relies on ChromaDB's built-in embedding model.
-_FIXED_VALUES = {("rag", "embedding_model"): "ChromaDB built-in (all-MiniLM-L6-v2)"}
+# tools/rag.py uses a fixed local embedding model.
+_FIXED_VALUES = {("rag", "embedding_model"): "Local ONNX (all-MiniLM-L6-v2)"}
 _DISPLAY_DEFAULTS = {("llm", "provider"): DEFAULT_PROVIDER}
 
 
@@ -378,10 +378,10 @@ def _edit_rag_settings(config: dict) -> None:
     rag = config.setdefault("rag", dict(_RAG_DEFAULTS))
     _ask_toggle(rag, "enabled", "Enable RAG? (y/n)", "RAG")
 
-    # rag.embedding_model is not used: tools/rag.py relies on ChromaDB's
+    # rag.embedding_model is not used: tools/rag.py relies on the local
     # built-in embedding model, so asking for it would only mislead.
     console.print(
-        "[dim]Embeddings: ChromaDB built-in model (all-MiniLM-L6-v2), not configurable here.[/dim]"
+        "[dim]Embeddings: local ONNX model (all-MiniLM-L6-v2), not configurable here.[/dim]"
     )
 
     _prompt_number(

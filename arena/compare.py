@@ -59,6 +59,20 @@ class ComparisonReport(_Strict):
     tie: int = 0
     loss: int = 0
     regression: bool = False
+    #: differences that do not block the comparison but may explain its result
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _settings_warnings(before: RunManifest, after: RunManifest) -> list[str]:
+    """Profile settings are no dimension of their own, so a difference is only reported."""
+    pb, pa = before.profile, after.profile
+    names = sorted(k for k in pb.params.keys() | pa.params.keys() if pb.params.get(k) != pa.params.get(k))
+    warnings = [f"profile parameters differ: {', '.join(names)}"] if names else []
+    if before.config_hash != after.config_hash:
+        warnings.append("profile config_overrides differ")
+    if before.seed != after.seed:
+        warnings.append(f"seeds differ: {before.seed} != {after.seed}")
+    return warnings
 
 
 def comparison_dimensions(m: RunManifest) -> dict[str, str]:
@@ -177,6 +191,7 @@ def compare_runs(
         tie=tie,
         loss=loss,
         regression=bool(regressions),
+        warnings=_settings_warnings(before_manifest, after_manifest),
     )
 
 

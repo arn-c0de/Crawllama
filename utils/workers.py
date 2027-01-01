@@ -5,7 +5,7 @@ import asyncio
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import ExitStack
-from typing import ParamSpec, TypeVar, cast
+from typing import ParamSpec, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary
 
 P = ParamSpec("P")
@@ -14,6 +14,12 @@ R = TypeVar("R")
 
 _registry_lock = threading.Lock()
 _active_workers: set[asyncio.Task] = set()
+
+
+class WorkerSlot(Protocol):
+    async def acquire(self) -> object: ...
+
+    def release(self) -> None: ...
 
 
 async def drain_workers() -> None:
@@ -46,7 +52,7 @@ class WorkerLimit:
 
 
 async def run_worker(
-    locks: Sequence[asyncio.Lock | asyncio.Semaphore],
+    locks: Sequence[WorkerSlot],
     func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs,
 ) -> T:
     """Transfer acquired slots to the thread until completion, even on cancellation."""

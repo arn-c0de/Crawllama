@@ -152,7 +152,7 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
     error_type: str | None = None
     try:
         yield attributes
-    except Exception as exc:  # noqa: BLE001 - re-raised after recording
+    except BaseException as exc:  # re-raised after recording; an arena timeout is no Exception
         status = "error"
         error_type = type(exc).__name__
         raise

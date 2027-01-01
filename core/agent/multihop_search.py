@@ -5,6 +5,7 @@ from core.agent.injection_guard import is_prompt_injection_attempt
 from core.agent.intents import session_route
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
 from core.agent.result_formatting import format_search_results_with_links
+from core.agent.result_selection import result_url
 from core.agent.search_query import normalize_extracted_query
 from core.robustness import normalize_query_text
 from tools.search_ranking import NO_SEARCH_RESULTS
@@ -31,6 +32,26 @@ def followup_query(reply: str, previous: list[str]) -> str | None:
     if web_search_refusal(query) or (normalized != query and web_search_refusal(normalized)):
         return None
     return query
+
+
+def numbered_evidence(hits: list[dict], sources: list[dict]) -> str | None:
+    """Add new *hits* to *sources* and render all hits under their permanent numbers.
+
+    Each search counts its results from 1. Without common numbers "[1]" could
+    mean a page of any search, and the model made up numbers of its own.
+    """
+    numbers = {source["url"]: number for number, source in enumerate(sources, 1)}
+    lines = {}
+    for hit in hits:
+        url = result_url(hit) if isinstance(hit, dict) else None
+        if url is None:
+            continue
+        title, snippet = (str(hit.get(key) or "").strip() for key in ("title", "snippet"))
+        if url not in numbers:
+            sources.append({"url": url, "title": title or "No Title", "snippet": snippet})
+            numbers[url] = len(sources)
+        lines.setdefault(numbers[url], f"[{numbers[url]}] {title or 'No Title'}\n    URL: {url}\n    {snippet}")
+    return "\n\n".join(lines.values()) or None
 
 
 def search_evidence(result: object) -> str | None:

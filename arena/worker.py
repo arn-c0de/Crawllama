@@ -20,6 +20,7 @@ than silently comparing different meanings.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from typing import Any, TextIO
@@ -69,6 +70,18 @@ def _err(message: str) -> dict[str, Any]:
     return {"ok": False, "protocol_version": WORKER_PROTOCOL_VERSION, "error": message}
 
 
+def _handle_safely(req: Any) -> dict[str, Any]:
+    """Answer every request: a bad one must not end the worker or garble its output."""
+    if not isinstance(req, dict):
+        return _err("request must be a JSON object")
+    try:
+        # code under test may print; stdout carries the protocol
+        with contextlib.redirect_stdout(sys.stderr):
+            return handle_request(req)
+    except Exception as exc:  # noqa: BLE001 - reported to the client
+        return _err(f"{type(exc).__name__}: {exc}")
+
+
 def serve(stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
     """Read JSON-line requests until EOF, writing one JSON-line response each."""
     stdin = stdin or sys.stdin
@@ -82,7 +95,7 @@ def serve(stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
         except json.JSONDecodeError as exc:
             resp = _err(f"malformed JSON: {exc}")
         else:
-            resp = handle_request(req)
+            resp = _handle_safely(req)
         stdout.write(json.dumps(resp) + "\n")
         stdout.flush()
 

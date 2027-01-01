@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from api import runtime
 from api.app_config import config
+from api.chat_runs import drain_chat_runs
 from api.security_config import (
     API_KEY,
     RATE_LIMIT_SECRET_EPHEMERAL,
@@ -33,8 +34,8 @@ from core.plugins import get_plugin_manager
 from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import RedisRateLimiter
-from utils.redis_utils import DEFAULT_REDIS_URL
-from utils.tor_mode import TorError, initialize_tor_mode
+from utils.redis_utils import DEFAULT_REDIS_URL, require_local_redis
+from utils.tor_mode import TorError, initialize_tor_mode, load_tor_config
 
 logger = logging.getLogger("crawllama")
 
@@ -43,6 +44,10 @@ rbac_manager = get_rbac_manager()
 
 # Shorter bootstrap keys are reported as a security configuration issue
 _MIN_API_KEY_LENGTH = 32
+_EXAMPLE_API_KEYS = frozenset({
+    "your_secure_api_key_here_min_32_chars",
+    "your-strong-api-key-minimum-32-characters-long",
+})
 _BANNER_RULE = "=" * 60
 
 
@@ -69,6 +74,8 @@ def validate_security_configuration():
         warnings.append("⚠️  DEV_MODE is enabled - Security checks are relaxed")
 
     api_key = os.getenv("CRAWLLAMA_API_KEY")
+    if api_key and api_key.strip() in _EXAMPLE_API_KEYS:
+        raise RuntimeError("CRAWLLAMA_API_KEY must be replaced with a unique, generated key")
     if not api_key:
         if not dev_mode:
             warnings.append("⚠️  No CRAWLLAMA_API_KEY set - Using temporary key (insecure for production)")
@@ -81,7 +88,10 @@ def validate_security_configuration():
     if not os.getenv("ALLOWED_ORIGINS"):
         warnings.append("⚠️  No ALLOWED_ORIGINS set - Using defaults (configure for production)")
 
-    if not os.getenv("RATE_LIMIT_SECRET"):
+    rate_limit_secret = os.getenv("RATE_LIMIT_SECRET")
+    if rate_limit_secret and rate_limit_secret.strip() == "your-secret-for-hmac-rate-limiting-minimum-32-chars":
+        raise RuntimeError("RATE_LIMIT_SECRET must be replaced with a unique, generated secret")
+    if not rate_limit_secret:
         warnings.append("⚠️  No RATE_LIMIT_SECRET set - Using temporary secret")
 
     if not os.getenv("REDIS_URL"):
@@ -233,6 +243,9 @@ async def startup(app: FastAPI):
     # Tor mode must be active (and verified) before any component can make a
     # web request; an unreachable Tor network aborts startup (fail fast).
     try:
+        require_local_redis(
+            os.getenv("REDIS_URL") or DEFAULT_REDIS_URL, tor_required=load_tor_config(config).enabled,
+        )
         tor_config = initialize_tor_mode(config)
     except TorError as e:
         logger.critical(f"Startup aborted: {e}")
@@ -324,6 +337,7 @@ def _shutdown_components() -> None:
 async def shutdown() -> None:
     """Finish in-flight operations before closing their shared resources."""
     logger.info("Shutting down CrawlLama API...")
+    await drain_chat_runs()
     await drain_workers()
     await asyncio.to_thread(_shutdown_components)
     logger.info("CrawlLama API shutdown complete")

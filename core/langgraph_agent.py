@@ -6,7 +6,8 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from core.agent.answers import is_usable_answer, multihop_failure
-from core.agent.multihop_search import followup_query, search_evidence, web_search_refusal
+from core.agent.multihop_search import followup_query, numbered_evidence, search_evidence, web_search_refusal
+from core.agent.result_formatting import format_source_urls
 from core.agent_runtime import close_clients
 from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
 from core.decision_markers import marker_line as _marker_line
@@ -15,6 +16,7 @@ from core.decision_markers import parse_marker_score as _parse_marker_score
 from core.plugins.routing import consult_plugin_tools
 from core.robustness import normalize_query_text
 from tools.tool_registry import ToolRegistry
+from tools.web_search import collect_results
 from utils.content_sanitizer import EXTERNAL_CONTENT_INSTRUCTION
 from utils.text_cleaner import get_text_cleaner
 
@@ -50,6 +52,7 @@ class ReasoningState(TypedDict):
     search_exhausted: bool
     answer: str | None
     search_queries: list[str]
+    sources: list[dict[str, str]]
     confidence: float
     reasoning_path: list[str]
 
@@ -135,9 +138,11 @@ class MultiHopReasoningAgent:
         web_search = self._web_search_tool()
         if web_search is None:
             return False
-        evidence = search_evidence(web_search.func(query))
+        with collect_results() as hits:
+            evidence = search_evidence(web_search.func(query))
         if evidence is None:
             return False
+        evidence = numbered_evidence(hits, state.setdefault("sources", [])) or evidence
         state["context"].append(f"{label}: {evidence}")
         state["search_queries"].append(query)
         return True
@@ -407,6 +412,12 @@ Respond only with the search query."""
         # Intelligently truncate context to prevent token limit errors
         context = self._truncate_context(state["context"])
 
+        citing = (
+            "Cite a source by its number in square brackets, such as [1], using only the numbers above. "
+            "Do not add a list of sources; it is added for you."
+            if state.get("sources") else "Cite relevant sources."
+        )
+
         synthesis_prompt = f"""{EXTERNAL_CONTENT_INSTRUCTION}
 
 Question: {query}
@@ -416,7 +427,7 @@ Collected information from {len(state['search_queries'])} searches:
 
 Synthesize a comprehensive, precise answer to the original question.
 Use all available information and structure the answer clearly.
-Cite relevant sources."""
+{citing}"""
 
         answer = self._generate(synthesis_prompt)
         state["answer"] = answer
@@ -521,6 +532,7 @@ IMPROVEMENT: [what's missing]"""
             "search_exhausted": False,
             "answer": None,
             "search_queries": [],
+            "sources": [],
             "confidence": 0.0,
             "reasoning_path": []
         }
@@ -532,8 +544,10 @@ IMPROVEMENT: [what's missing]"""
             if final_state.get("error") or final_state.get("__interrupt__"):
                 raise RuntimeError("Incomplete multi-hop graph run")
 
+            sources = final_state.get("sources") or []
             return {
-                "answer": _require_generation(final_state.get("answer")),
+                "answer": _require_generation(final_state.get("answer")) + format_source_urls(sources),
+                "sources": sources,
                 "confidence": final_state.get("confidence", 0.0),
                 "steps": final_state.get("current_step", 0),
                 "search_queries": final_state.get("search_queries", []),

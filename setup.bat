@@ -20,15 +20,10 @@ REM from pyproject.toml + uv.lock.
 echo [1/6] Checking for uv...
 where uv >NUL 2>NUL
 if errorlevel 1 (
-    echo [INFO] uv not found - installing it...
-    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-    set "PATH=%USERPROFILE%\.local\bin;%PATH%"
-    where uv >NUL 2>NUL
-    if errorlevel 1 (
-        echo [ERROR] uv installed but not on PATH. Open a new terminal and re-run setup.bat
-        pause
-        exit /b 1
-    )
+    echo [ERROR] Install uv and open a terminal with uv on PATH:
+    echo   https://docs.astral.sh/uv/getting-started/installation/
+    pause
+    exit /b 1
 )
 for /f "tokens=2" %%v in ('uv --version') do set UV_VERSION=%%v
 echo [OK] uv !UV_VERSION!
@@ -112,17 +107,12 @@ echo [5/7] Setting up configuration...
 REM Setup .env
 if not exist .env (
     if exist .env.example (
-        copy .env.example .env
-        echo [OK] Created .env from template
-
-        REM Generate secure API key
-        echo [INFO] Generating secure API key...
-        for /f "delims=" %%i in ('uv run python -c "import secrets; print(secrets.token_urlsafe(32))"') do set GENERATED_API_KEY=%%i
-
-        REM Replace placeholder with generated key in .env
-        powershell -Command "(Get-Content .env) -replace 'your_secure_api_key_here_min_32_chars', '!GENERATED_API_KEY!' | Set-Content .env"
-
-        echo [OK] Generated secure API key and saved to .env
+        uv run --no-sync python scripts/init_env.py
+        if errorlevel 1 (
+            echo [ERROR] Could not create .env
+            exit /b 1
+        )
+        echo [OK] Created .env with a generated API key and rate-limit secret
         echo [ACTION REQUIRED] Please edit .env and add other API keys if needed
     ) else (
         echo [INFO] No .env.example found, skipping

@@ -47,26 +47,22 @@ async def test_missing_storage_is_reported_without_creating_data(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [0, 12, RuntimeError("private index details")])
-async def test_index_probe_uses_existing_collection_and_closes_client(tmp_path, monkeypatch, count):
-    from tools import rag
+async def test_index_probe_uses_existing_index_without_initializing_it(tmp_path, monkeypatch, count):
+    from tools import rag, vector_index
 
     folder = tmp_path / "index"
     folder.mkdir()
-    (folder / "chroma.sqlite3").touch()
+    (folder / vector_index.INDEX_NAME).touch()
     (tmp_path / "config.json").write_text(json.dumps({"paths": {"embeddings_dir": "index"}}))
-    client = Mock()
-    counter = client.get_collection.return_value.count
+    counter = Mock()
     if isinstance(count, Exception):
         counter.side_effect = count
     else:
         counter.return_value = count
-    factory = Mock(return_value=client)
-    monkeypatch.setattr(rag.chromadb, "PersistentClient", factory)
+    monkeypatch.setattr(rag, "existing_document_count", counter)
     result = await ComponentHealthChecker(tmp_path)._check_rag_system()
-    client.get_collection.assert_called_once()
-    client.get_or_create_collection.assert_not_called()
-    client.close.assert_called_once()
-    assert factory.call_args.kwargs["path"] == str(folder)
+    counter.assert_called_once_with(folder)
+    assert list(folder.iterdir()) == [folder / vector_index.INDEX_NAME]
     if isinstance(count, Exception):
         assert result.status == HealthStatus.UNHEALTHY
         assert "private" not in result.message

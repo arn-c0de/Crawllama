@@ -40,6 +40,68 @@ def test_redirect_body_is_not_read_before_safe_fetch_handles_it(monkeypatch):
     response.raw.read.assert_not_called()
 
 
+def test_redirect_policy_blocks_target_before_dns_and_releases_response(monkeypatch):
+    fetcher = SafeFetcher(use_proxy=False, use_robots=False)
+    redirected = Mock(status_code=302, headers={"Location": "https://outside.example/alice"})
+    transport = Mock(return_value=redirected)
+    validate_target = Mock()
+    monkeypatch.setattr(fetcher, "_request_with_retry", transport)
+    monkeypatch.setattr(fetcher, "_assert_redirect_safe", validate_target)
+    policy = Mock(return_value=False)
+
+    with pytest.raises(ValueError, match="outside the permitted routes"):
+        fetcher._validate_and_follow_redirects("https://profile.example/alice", "GET", 5, {}, redirect_allowed=policy)
+
+    redirected.close.assert_called_once()
+    policy.assert_called_once_with("https://outside.example/alice")
+    validate_target.assert_not_called()
+    transport.assert_called_once()
+
+
+@pytest.mark.parametrize(("method", "status"), [("HEAD", 200), ("GET", 304)])
+def test_bodyless_responses_keep_advertised_representation_size(monkeypatch, method, status):
+    fetcher = SafeFetcher(use_proxy=False, use_robots=False)
+    monkeypatch.setattr(fetcher, "_enforce_pre_fetch_policies", lambda url: ("example.com", None))
+    response = Mock(status_code=status, headers={"Content-Length": "10485760"})
+    monkeypatch.setattr(fetcher, "_send_request", Mock(return_value=response))
+
+    assert fetcher.fetch("https://example.com/", method=method, max_size_mb=1) is response
+    assert response.headers["Content-Length"] == "10485760"
+    assert response._content == b""
+    response.iter_content.assert_not_called()
+    response.close.assert_called_once()
+
+
+def test_every_redirect_and_retry_consumes_a_crawl_slot(monkeypatch):
+    from utils import safe_fetch
+
+    fetcher = SafeFetcher(use_proxy=False, use_robots=False)
+    start = "https://first.example/page"
+    target = "https://second.example/page"
+    monkeypatch.setattr(safe_fetch, "validate_url_ssrf_safe_pinned", lambda *args, **kwargs: (True, None, "8.8.8.8"))
+    monkeypatch.setattr(safe_fetch, "wait_exponential", lambda **kwargs: lambda retry_state: 0)
+    slots = Mock()
+    monkeypatch.setattr(fetcher.throttler, "wait_if_needed", slots)
+    request = Mock(side_effect=[
+        requests.Timeout(),
+        Mock(status_code=302, headers={"Location": target}),
+        Mock(status_code=200, headers={}, iter_content=Mock(return_value=[b"ok"])),
+    ])
+    monkeypatch.setattr(requests.Session, "request", request)
+
+    assert fetcher.get(start)._content == b"ok"
+    assert [call.args[0] for call in slots.call_args_list] == [start, start, target]
+
+
+@pytest.mark.parametrize(("status", "allowed"), [(404, True), (410, True), (401, False), (429, False), (206, False)])
+def test_robots_refusals_do_not_grant_crawl_permission(status, allowed):
+    from utils.rate_limiter import RobotsChecker
+
+    response = Mock(status_code=status)
+    checker = RobotsChecker(fetch=Mock(return_value=response))
+    assert checker.can_fetch("https://example.com/profile") is allowed
+
+
 def test_robots_redirect_uses_the_crawlers_network_policy(monkeypatch):
     from utils import safe_fetch
 
@@ -57,6 +119,52 @@ def test_robots_redirect_uses_the_crawlers_network_policy(monkeypatch):
     assert transport.call_args.kwargs["pinned_ip"] == "8.8.8.8"
     assert [call.args[0] for call in validate.call_args_list] == [url, redirected_url]
     assert validate.call_args.kwargs["allowed_domains"] == ["example.com"]
+
+
+def test_crawler_caches_evict_old_domains_and_release_idle_robots_locks(monkeypatch):
+    from utils import rate_limiter, safe_fetch
+
+    monkeypatch.setattr(rate_limiter, "_MAX_ROBOTS_CACHE_ENTRIES", 2)
+    monkeypatch.setattr(safe_fetch, "_MAX_FAILURE_DOMAINS", 2)
+    now = Mock(return_value=100.0)
+    monkeypatch.setattr(safe_fetch.time, "monotonic", now)
+    response = Mock(status_code=200, text="User-agent: *\nDisallow: /private\n")
+    robots = rate_limiter.RobotsChecker(fetch=Mock(return_value=response))
+    fetcher = SafeFetcher(use_proxy=False, use_robots=False)
+
+    for domain in ("first.example", "second.example", "third.example"):
+        assert not robots.can_fetch(f"https://{domain}/private")
+        fetcher._record_failure(domain, is_permanent=True)
+
+    assert list(robots.parsers) == ["https://second.example/robots.txt", "https://third.example/robots.txt"]
+    assert set(robots.last_fetch) == set(robots.parsers)
+    assert not robots._fetch_locks
+    assert not fetcher._is_domain_blocked("first.example")
+    assert fetcher._is_domain_blocked("third.example")
+    now.return_value += safe_fetch._DNS_FAILURE_COOLDOWN
+    assert not fetcher._is_domain_blocked("third.example")
+
+
+def test_crawler_domain_limits_preserve_live_reservations(monkeypatch):
+    from utils import rate_limiter
+
+    now = Mock(return_value=100.0)
+    sleep = Mock()
+    monkeypatch.setattr(rate_limiter, "_MAX_TRACKED_CRAWL_DOMAINS", 1)
+    monkeypatch.setattr(rate_limiter.time, "monotonic", now)
+    monkeypatch.setattr(rate_limiter.time, "sleep", sleep)
+    limiter = rate_limiter.RateLimiter()
+    host = limiter.get_domain("https://Example.com./")
+    assert host == limiter.get_domain("https://example.com:8443/") == "example.com"
+    limiter.wait(host)
+    with pytest.raises(ValueError, match="active crawler domains"):
+        limiter.wait("other.example")
+    limiter.wait(host)
+    sleep.assert_called_once_with(1.0)
+
+    now.return_value = 132.0
+    limiter.wait("other.example")
+    assert list(limiter.last_request_time) == ["other.example"]
 
 
 def test_redirect_drops_credentials_on_origin_change(monkeypatch):

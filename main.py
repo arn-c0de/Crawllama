@@ -558,7 +558,6 @@ def main():
 
     _configure_logging(config, args.debug)
 
-    # Only talks to the local Ollama server, so it needs neither Tor nor agents.
     if args.stop:
         stop_ollama_model(config)
         return

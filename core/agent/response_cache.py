@@ -44,7 +44,7 @@ def response_key(
     if tool_assisted:
         config = config or {}
         settings = {**search_options(config), **compaction_limits(config.get("search", {}))}
-    return json.dumps(["agent-response-v4", namespace, tool_assisted, model, settings, query], sort_keys=True)
+    return json.dumps(["agent-response-v5", namespace, tool_assisted, model, settings, query], sort_keys=True)
 
 
 def _copy_sources(rows: object) -> list[dict[str, str]] | None:

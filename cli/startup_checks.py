@@ -101,7 +101,7 @@ def _check_proxies() -> dict:
         console.print("[green][OK] Proxy configuration valid[/green]")
         return _check_passed()
 
-    msg = "Some proxies failed validation (will proceed without proxy)"
+    msg = "Some configured proxies failed validation"
     console.print(f"[yellow]⚠ {msg}[/yellow]")
     return _check_failed(msg)
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar
@@ -37,8 +38,14 @@ CRITERIA_WEIGHTS = {
 
 #: a schema-invalid judge reply is retried once, then the grade is marked failed
 MAX_ATTEMPTS = 2
+#: pause before repeating a request the judge endpoint failed to answer
+RETRY_DELAY_S = 2.0
 #: upper bound of the overall score once the judge flags a hallucination
 HALLUCINATION_SCORE_CAP = 0.2
+
+
+class JudgeBackendError(RuntimeError):
+    """The judge endpoint was unreachable or returned an unusable response."""
 
 
 @dataclass
@@ -83,33 +90,41 @@ def _extract_json(text: str) -> dict | None:
     # a bare number, string or list is valid JSON but not a verdict object
     if isinstance(data, dict):
         return data
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
+    # the first object that parses; text around it may contain braces of its own
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
         try:
-            data = json.loads(match.group(0))
+            data, _ = decoder.raw_decode(text, match.start())
         except json.JSONDecodeError:
-            return None
-        return data if isinstance(data, dict) else None
+            continue
+        if data:
+            return data
     return None
+
+
+def _overall_score(criteria: dict[str, float], raw_score: object) -> float | None:
+    """Overall 0..1 score of a pointwise reply, or None if it has no usable one.
+
+    The weighted criteria win when all are present. A partial set would be
+    renormalised to the criteria that happen to be there ("language: 1.0" alone
+    would become a perfect score), so the judge's own overall score is used then.
+    """
+    if len(criteria) == len(CRITERIA_WEIGHTS):
+        return _weighted(criteria)
+    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and 0.0 <= raw_score <= 1.0:
+        return float(raw_score)
+    return _weighted(criteria) if "correctness" in criteria else None
 
 
 def _parse_pointwise(data: dict) -> dict | None:
     """Score, criteria, hallucination flag and rationale of a pointwise reply, or None if unusable."""
     criteria = _criteria(data.get("criteria"))
-    raw_score = data.get("score")
-    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
-        score = float(raw_score)
-    elif criteria:  # overall score missing, but the criteria are enough
-        score = _weighted(criteria)
-    else:
-        return None
-    if not 0.0 <= score <= 1.0:
+    score = _overall_score(criteria, data.get("score"))
+    if score is None:
         return None
     # a quoted "false" must not count as a hallucination flag
     flag = data.get("hallucination", False)
     hallucination = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
-    if criteria:
-        score = _weighted(criteria)
     if hallucination:
         score = min(score, HALLUCINATION_SCORE_CAP)
     return {
@@ -145,11 +160,19 @@ class Judge:
         """Ask until *parse* accepts a JSON reply, at most ``MAX_ATTEMPTS`` times.
 
         Returns ``(parsed, attempts, raw replies)``; *parsed* is None when no
-        reply was usable. *attempts* is the 1-based attempt that succeeded.
+        reply was usable. *attempts* is the 1-based attempt that succeeded. A
+        backend error is retried too, so one dropped request does not abort an
+        evaluation; an endpoint that keeps failing still raises.
         """
         raw_all: list[str] = []
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            raw = self._call(prompt)
+            try:
+                raw = self._call(prompt)
+            except JudgeBackendError:
+                if attempt == MAX_ATTEMPTS:
+                    raise
+                time.sleep(RETRY_DELAY_S)
+                continue
             raw_all.append(raw)
             data = _extract_json(raw)
             if data is None:
@@ -194,7 +217,9 @@ class Judge:
     ) -> BlindPairwiseResult:
         """Run both orderings; map back to A/B; flag positional disagreement."""
         ab = self.pairwise(question, answer_a, answer_b, reference)  # first=A, second=B
-        ba = self.pairwise(question, answer_b, answer_a, reference)  # first=B, second=A
+        # without a usable first verdict the second order cannot change the outcome
+        ba = (PairwiseResult(failed=True) if ab.failed
+              else self.pairwise(question, answer_b, answer_a, reference))  # first=B, second=A
 
         if ab.failed or ba.failed:
             return BlindPairwiseResult(
@@ -258,7 +283,7 @@ def _criteria(raw: object) -> dict[str, float]:
     out: dict[str, float] = {}
     for name in CRITERIA_WEIGHTS:
         v = raw.get(name)
-        if isinstance(v, (int, float)) and 0.0 <= float(v) <= 1.0:
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0:
             out[name] = float(v)
     return out
 

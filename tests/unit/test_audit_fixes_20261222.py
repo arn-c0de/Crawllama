@@ -355,9 +355,9 @@ def test_docs_pages_get_a_csp_that_lets_them_render():
     strict = client.get("/health").headers["Content-Security-Policy"]
     assert "script-src 'self';" in strict
     assert "upgrade-insecure-requests" not in strict  # plain HTTP request
-    docs = client.get("/docs").headers["Content-Security-Policy"]
-    directives = [part.split() for part in docs.split(";")]
-    assert ["script-src", "'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"] in directives
+    docs = client.get("/docs")
+    assert docs.headers["Content-Security-Policy"] == strict
+    assert 'href="/openapi.json"' in docs.text
 
 
 def test_search_error_description_has_no_url():

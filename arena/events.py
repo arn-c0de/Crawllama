@@ -13,6 +13,7 @@ events in the same run.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from types import TracebackType
 from typing import Any
@@ -28,6 +29,8 @@ class EventCollector:
         self.scenario_id = scenario_id
         self.events: list[Event] = []
         self._seq = 0
+        # tools search in parallel threads that share this sink
+        self._lock = threading.Lock()
         self._token = None
 
     # -- sink callback -------------------------------------------------- #
@@ -40,20 +43,21 @@ class EventCollector:
         status: str,
         error_type: str | None,
     ) -> None:
-        self.events.append(
-            Event(
-                event_id=uuid.uuid4().hex,
-                scenario_id=self.scenario_id,
-                seq=self._seq,
-                name=name,
-                started_ns=started_ns,
-                duration_ns=duration_ns,
-                status=status,
-                attributes=dict(attributes),
-                error_type=error_type,
+        with self._lock:
+            self.events.append(
+                Event(
+                    event_id=uuid.uuid4().hex,
+                    scenario_id=self.scenario_id,
+                    seq=self._seq,
+                    name=name,
+                    started_ns=started_ns,
+                    duration_ns=duration_ns,
+                    status=status,
+                    attributes=dict(attributes),
+                    error_type=error_type,
+                )
             )
-        )
-        self._seq += 1
+            self._seq += 1
 
     # -- context management --------------------------------------------- #
     def __enter__(self) -> EventCollector:

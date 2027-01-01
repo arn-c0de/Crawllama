@@ -48,9 +48,10 @@ def _describe_batch_email(item: dict) -> str:
 
 
 def _describe_batch_phone(item: dict) -> str:
-    ptype = item.get('type', 'Unknown')
-    country = item.get('country', 'Unknown')
-    formatted = item.get('formatted', item.get('input', 'N/A'))
+    # Invalid numbers have these fields too, set to None
+    ptype = item.get('type') or 'Unknown'
+    country = item.get('country') or 'Unknown'
+    formatted = item.get('formatted') or item.get('input') or 'N/A'
     return f"{_valid_mark(item)} {formatted} - {country} ({ptype})"
 
 
@@ -142,7 +143,9 @@ def _describe_profile(data: dict) -> str:
 
 
 def _format_suggestions_section(suggestions: dict) -> list[str]:
-    """Format AI query suggestions."""
+    """Format AI query suggestions; nothing if the model made none."""
+    if not suggestions.get('variations') and not suggestions.get('operators'):
+        return []
     lines = ["═══ AI Suggestions ═══"]
     if suggestions.get('variations'):
         lines.append("Query Variations:")
@@ -174,6 +177,18 @@ _INTELLIGENCE_SECTIONS = (
 _LISTED_SECTIONS = frozenset({'domain', 'ip', 'social'})
 
 
+def _format_section(key: str, data: dict, format_section: Callable[[dict], list[str]]) -> list[str]:
+    """Format one result. A compliance denial ({'error', 'reason'}) has none of the
+    fields the section formatters index, and must be shown, not hidden."""
+    if isinstance(data, dict) and data.get('error') and 'reason' in data:
+        return [
+            f"═══ {key.replace('_', ' ').title()} ═══",
+            f"✗ {data['error']}: {data.get('reason') or 'no reason given'}",
+            "",
+        ]
+    return format_section(data)
+
+
 def _format_intelligence_sections(result: dict) -> list[str]:
     """Format every intelligence section present in a process_query result."""
     intelligence = result.get('intelligence', {})
@@ -181,17 +196,9 @@ def _format_intelligence_sections(result: dict) -> list[str]:
 
     for key, format_section in _INTELLIGENCE_SECTIONS:
         if key in intelligence:
-            data = intelligence[key]
-            # A compliance denial ({'error', 'reason'}) has none of the fields
-            # the section formatters index, and must be shown, not hidden.
-            if isinstance(data, dict) and data.get('error') and 'reason' in data:
-                lines.append(f"═══ {key.replace('_', ' ').title()} ═══")
-                lines.append(f"✗ {data['error']}: {data.get('reason') or 'no reason given'}")
-                lines.append("")
-                continue
-            lines.extend(format_section(data))
+            lines.extend(_format_section(key, intelligence[key], format_section))
         for data in intelligence.get(f'{key}_batch', []) if key in _LISTED_SECTIONS else []:
-            lines.extend(format_section(data))
+            lines.extend(_format_section(key, data, format_section))
     if result.get('suggestions'):
         lines.extend(_format_suggestions_section(result['suggestions']))
 

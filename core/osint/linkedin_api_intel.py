@@ -25,6 +25,9 @@ Security Warning:
 import logging
 import os
 
+from utils import tor_mode
+from utils.proxy_validator import ProxyValidator
+
 logger = logging.getLogger("crawllama")
 
 # Try to import linkedin-api; set availability flag
@@ -61,9 +64,12 @@ def _get_client() -> object | None:
         return None
 
     try:
+        proxy_validator = ProxyValidator.load_from_env()
+        proxies = tor_mode.requests_proxies() or proxy_validator.proxies_for_url("https://www.linkedin.com/")
         client = Linkedin(
             os.environ["LINKEDIN_EMAIL"],
             os.environ["LINKEDIN_PASSWORD"],
+            **({"proxies": proxies} if proxies else {}),
         )
         return client
     except Exception as e:

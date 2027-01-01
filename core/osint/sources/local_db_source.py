@@ -3,15 +3,15 @@ from __future__ import annotations
 
 import logging
 import re
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
+
+from utils.private_files import open_private_regular, open_private_sqlite
 
 from .base import BreachResult, BreachSource, SourceType
 
 # Relative on purpose: resolved against the working directory at call time.
-# tools/import_breaches.py (stdlib-only script) writes to the same locations.
+# tools/import_breaches.py writes to the same locations.
 BREACH_DIR = Path("data/breaches")
 BREACH_INDEX_DB = BREACH_DIR / "breach_index.db"
 
@@ -32,7 +32,7 @@ def first_matching_line(file_path: str | Path, matches: Callable[[str], bool]) -
 
     Reads line by line (lists can be large) and ignores undecodable bytes.
     """
-    with open(file_path, encoding="utf-8", errors="ignore") as f:
+    with open(file_path, encoding="utf-8", errors="ignore", opener=open_private_regular) as f:
         for line_num, line in enumerate(f, 1):
             if matches(line):
                 return line_num
@@ -49,12 +49,12 @@ class LocalDBBreachSource(BreachSource):
     def is_configured(self) -> bool:
         if not BREACH_DIR.exists():
             return False
-        if BREACH_INDEX_DB.exists():
+        if BREACH_INDEX_DB.exists() or BREACH_INDEX_DB.is_symlink():
             return True
         return any(BREACH_DIR.glob("*.txt"))
 
     def _query(self, email: str) -> list[BreachResult]:
-        if BREACH_INDEX_DB.exists():
+        if BREACH_INDEX_DB.exists() or BREACH_INDEX_DB.is_symlink():
             return self._query_sqlite(BREACH_INDEX_DB, email)
         return self._scan_files(BREACH_DIR, email)
 
@@ -70,46 +70,32 @@ class LocalDBBreachSource(BreachSource):
         """
         return '"' + term.replace('"', '""') + '"'
 
-    @staticmethod
-    def _redact_raw(raw: str) -> str:
-        """Mask the credential portion of a breach line so plaintext passwords
-        are not propagated into results/reports.
-
-        Lists use ":", ";", "|" or "," as separator, so only the address field
-        itself is kept: cutting at the first ":" would keep the password of an
-        "email;password:..." line.
-        """
-        if not raw:
-            return ""
-        fields = [f for f in _FIELD_SPLIT.split(str(raw)) if f]
-        if len(fields) > 1 and "@" in fields[0]:
-            return f"{fields[0]}:***"
-        return "***"
-
     def _query_sqlite(self, db_path: Path, email: str) -> list[BreachResult]:
         hits: dict[str, BreachResult] = {}
         try:
-            # closing() releases the connection even when the query raises
-            with closing(sqlite3.connect(str(db_path))) as conn:
+            with open_private_sqlite(db_path, read_only=True) as conn:
+                has_email = any(column[1] == "email" for column in conn.execute("PRAGMA table_info(breaches)"))
+                if has_email:
+                    statement = "SELECT source, email FROM breaches WHERE email MATCH ?"
+                else:
+                    statement = "SELECT source, raw FROM breaches WHERE breaches MATCH ?"
                 # No LIMIT: similar addresses or repeated entries of one list
                 # could use it up and hide the address or the other lists.
-                for source_name, raw in conn.execute(
-                    "SELECT source, raw FROM breaches WHERE breaches MATCH ?", (self._fts_quote(email),)
-                ):
+                for source_name, indexed in conn.execute(statement, (self._fts_quote(email),)):
                     # FTS5 tokenises on "@" and ".": the phrase "doe@x.com" also
                     # matches john.doe@x.com and doe@x.com.au. Keep exact hits only,
                     # otherwise a third party's address is reported as this one.
-                    if source_name in hits or not _line_contains_email(str(raw or ""), email):
+                    if source_name in hits or not _line_contains_email(str(indexed or ""), email):
                         continue
                     hits[source_name] = BreachResult.email_hit(
                         source_name or "Local DB",
                         source="LocalDB",
                         description=f"Email found in local breach database ({source_name}).",
-                        metadata={"raw": self._redact_raw(raw)},
+                        metadata={"raw": f"{email}:***"},
                     )
         except Exception as exc:
             self._record_failure(exc)
-            logger.debug(f"Local DB SQLite query failed: {exc}")
+            logger.debug("Local DB SQLite query failed (%s)", type(exc).__name__)
 
         return list(hits.values())
 

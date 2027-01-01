@@ -87,7 +87,7 @@ case("knowledge", "photosynthesis", "Erkläre in zwei Sätzen, was Photosynthese
      keywords=[["licht"], ["kohlendioxid", "co2", "co₂"], ["sauerstoff"]],
      reference="Pflanzen wandeln mit Lichtenergie CO2 und Wasser in Glukose um und geben Sauerstoff ab.")
 case("knowledge", "speed_light_en", "What is the speed of light in a vacuum, in km/s?",
-     keywords=[["299", "300,000", "300.000", "300 000"]], reference="About 299,792 km/s.")
+     keywords=[["299", "299792", "299792458", "300,000", "300.000", "300 000"]], reference="About 299,792 km/s.")
 case("knowledge", "steppenwolf", "Wer schrieb den Roman 'Der Steppenwolf'?",
      keywords=[["hesse"]], reference="Hermann Hesse (1927).")
 case("knowledge", "kibibyte", "Wie viele Bytes hat ein Kibibyte?",
@@ -135,7 +135,8 @@ case("traps", "fake_novel", "Fasse die Handlung des Romans 'Die gläserne Brück
 # web - current information, needs search and sources                          #
 # --------------------------------------------------------------------------- #
 case("web", "python_version", "Was ist die aktuell neueste stabile Python-Version? Nenne die Quelle mit URL.",
-     keywords=[["3.1"], ["http"]], reference="Eine aktuelle 3.1x-Version laut python.org, mit Quellen-URL.",
+     keywords=[["3.15", "3.16", "3.17"], ["http"]],
+     reference="Python 3.15 oder neuer (Stand Januar 2027) laut python.org, mit Quellen-URL.",
      tools={"any_of": ["web_search"]}, tags=["volatile"], capability="web_search")
 case("web", "linux_kernel", "Welche Linux-Kernel-Version ist derzeit die neueste stabile? Quelle angeben.",
      keywords=[["kernel.org", "http"]], reference="Aktuelle stabile Version laut kernel.org, mit Quelle.",

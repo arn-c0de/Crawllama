@@ -11,12 +11,22 @@ dependencies) read secrets such as ``CRAWLLAMA_API_KEY`` and
 ``RATE_LIMIT_SECRET`` at import time. Variables already set in the process
 environment take precedence over ``.env``.
 """
+import os
 from pathlib import Path
 
 import dotenv
 
+from utils.redis_utils import DEFAULT_REDIS_URL, require_local_redis
 from utils.secure_config import load_encrypted_api_keys
+from utils.tor_mode import load_tor_config
 
 _ROOT = Path(__file__).resolve().parent.parent
 dotenv.load_dotenv(_ROOT / ".env")
 load_encrypted_api_keys(_ROOT / ".encryption_key")
+
+# Security managers may connect to Redis during router import, before the
+# application lifespan can verify Tor.
+from api.app_config import config  # noqa: E402
+
+if load_tor_config(config).enabled:
+    require_local_redis(os.getenv("REDIS_URL") or DEFAULT_REDIS_URL, tor_required=True)

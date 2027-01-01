@@ -10,6 +10,8 @@ from typing import Any
 import aiohttp
 
 from utils import tor_mode
+from utils.http_response import response_text
+from utils.proxy_validator import ProxyValidator
 from utils.units import mb_to_bytes
 from utils.validators import validate_url_ssrf_safe_pinned
 from utils.workers import WorkerLimit, bounded_map
@@ -68,6 +70,8 @@ class AsyncFetcher:
         from utils.safe_fetch import get_safe_fetcher
 
         fetcher = get_safe_fetcher()
+        proxy_validator = ProxyValidator.load_from_env()
+        proxies = proxy_validator.proxies_for_url(url) if proxy_validator.is_configured() else None
         response = fetcher.get(
             url,
             timeout=int(self.timeout.total),
@@ -75,12 +79,19 @@ class AsyncFetcher:
             max_size_mb=self.max_size_mb,
             allow_redirects=self.allow_redirects if self.use_safe_fetcher else False,
             allow_client_errors=not self.use_safe_fetcher,
+            proxies=proxies,
         )
 
         if response is None:
             return _fetch_result(url, error="Fetch failed")
 
-        return _fetch_result(url, response.text, response.status_code, dict(response.headers))
+        return _fetch_result(url, response_text(response), response.status_code, dict(response.headers))
+
+    def _requires_safe_fetcher(self) -> bool:
+        return (
+            self.use_safe_fetcher or tor_mode.is_tor_enabled()
+            or ProxyValidator.load_from_env().is_configured()
+        )
 
     async def fetch_one(
         self,
@@ -98,7 +109,7 @@ class AsyncFetcher:
             Dictionary with url, content, status, headers, error
         """
         try:
-            if self.use_safe_fetcher or tor_mode.is_tor_enabled():
+            if self._requires_safe_fetcher():
                 return await self._limit.run(self._safe_fetch_sync, url)
             async with self._limit.semaphore():
                 return await self._fetch_direct(session, url)
@@ -172,7 +183,7 @@ class AsyncFetcher:
         logger.info(f"Async fetching {len(urls)} URLs")
         start_time = time.monotonic()
 
-        if self.use_safe_fetcher or tor_mode.is_tor_enabled():
+        if self._requires_safe_fetcher():
             results = await self._gather(None, urls)
         else:
             async with aiohttp.ClientSession(

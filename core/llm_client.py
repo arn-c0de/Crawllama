@@ -3,16 +3,25 @@ import atexit
 import logging
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, wait
 from contextlib import closing, contextmanager
-from threading import Lock
+from threading import BoundedSemaphore, Lock, Thread
 from typing import Any
 
 import requests
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
-from core import telemetry
+from core import live_draft, telemetry
 from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
-from core.ollama_http import json_object, normalize_base_url, retryable, unload_model
+from core.ollama_http import (
+    OllamaSession,
+    check_status,
+    iter_reply_lines,
+    json_object,
+    normalize_base_url,
+    retryable,
+    unload_model,
+)
 from core.ollama_response import (
     chat_text,
     decision_text,
@@ -32,6 +41,10 @@ logger = logging.getLogger("crawllama")
 _MODEL_ENDPOINTS = frozenset({"generate", "chat", "embeddings", "embed"})
 #: how long Ollama keeps the model loaded after the last request (Ollama default: 5m)
 DEFAULT_KEEP_ALIVE = "10m"
+#: how often a live listener may abort a call that has not been answered yet
+_LISTENER_INTERVAL = 0.2
+# A cancelled chat may leave a provider call waiting for response headers.
+_header_wait_slots = BoundedSemaphore(4)
 
 
 @contextmanager
@@ -63,7 +76,7 @@ def _unload_models_at_exit() -> None:
         _pending_unloads.clear()
     if not pending:
         return
-    with requests.Session() as session:
+    with OllamaSession() as session:
         for base_url, model in pending:
             try:
                 unload_model(session.post, base_url, model, timeout=5)
@@ -145,7 +158,7 @@ class OllamaClient:
         self._model_used = False
 
         # Connection pooling: all Ollama calls go through this session
-        self.session = requests.Session()
+        self.session = OllamaSession()
 
         # Rate limiting setup
         self.max_requests_per_minute = max_requests_per_minute
@@ -212,7 +225,7 @@ class OllamaClient:
             timeout=self.timeout if timeout is None else timeout,
         )
         try:
-            response.raise_for_status()
+            check_status(response)
         except requests.HTTPError:
             response.close()
             raise
@@ -284,7 +297,9 @@ class OllamaClient:
         body = {
             "model": self.model, "stream": False, "think": False,
             "prompt": "Reply with exactly one word: OK",
-            "options": {"temperature": 0, "num_predict": 8},
+            # same window as the real requests: another num_ctx makes Ollama
+            # reload the model for this probe and once more afterwards
+            "options": self._build_options(temperature=0, max_tokens=8),
         }
         reply = generate_text(self._post_json("generate", body, timeout=30))
         # "OK" passes; "Okay, let's see ..." is leaked reasoning
@@ -334,7 +349,7 @@ class OllamaClient:
         """Yield the text chunks of a streaming ``/api/generate`` call until done."""
         started_ns = time.monotonic_ns()
         with closing(self._post("generate", payload, stream=True)) as response:
-            for reply, text in iter_generate_chunks(response.iter_lines()):
+            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
                 if reply.get("done"):
                     self._emit_usage(reply, started_ns)
                 if "response" in reply:
@@ -354,9 +369,9 @@ class OllamaClient:
         Raises:
             requests.RequestException: If Ollama cannot be reached
         """
-        response = self.session.get(f"{self.base_url}/api/tags", timeout=5)
+        response = self.session.get(f"{self.base_url}/api/tags", timeout=5, stream=True)
         with closing(response):
-            response.raise_for_status()
+            check_status(response)
         logger.debug("Ollama connection successful")
         return True
 
@@ -421,16 +436,21 @@ class OllamaClient:
         """One generate() attempt (no retry)."""
         purpose = kwargs.pop("purpose", "answer")
         payload = self._prepare_generation(prompt, system_prompt, stream, purpose=purpose, **kwargs)
-        if stream:
-            text = self._stream_generate(payload)
-        else:
-            result, text = self._post_generate(payload)
-            if self._reasoning_used_up_budget(result, text, purpose):
-                retry = self._retry_payload(payload, prompt)
-                if retry is not None:
-                    payload = retry
-                    self._wait_for_rate_limit()
-                    _, text = self._post_generate(payload)
+        # Internal calls are marked as decisions or bring their own system prompt.
+        visible = purpose == "answer" and not system_prompt and not self._may_withhold_answers()
+
+        def call() -> tuple[dict[str, Any], str]:
+            if stream and live_draft.current() is None:
+                return self._stream_reply(payload)
+            return self._post_generate(payload, visible=visible)
+
+        result, text = call()
+        if self._reasoning_used_up_budget(result, text, purpose):
+            retry = self._retry_payload(payload, prompt)
+            if retry is not None:
+                payload = retry
+                self._wait_for_rate_limit()
+                _, text = call()
 
         if purpose == "decision":
             return decision_text(text)
@@ -477,13 +497,77 @@ class OllamaClient:
             return "⚠️ The answer was withheld: the hallucination check rated it as high risk."
         return f"{text}\n\n⚠️ [Quality Warning: Response may contain inaccuracies - confidence: {score:.2f}]"
 
-    def _post_generate(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
-        """One non-streaming generate call: the raw reply and its text."""
+    def _may_withhold_answers(self) -> bool:
+        """In ``block`` mode nobody may see an answer before it was checked."""
+        return bool(self.hallu_enabled) and self.hallu_detector.config.get("warning_mode") == "block"
+
+    def _post_generate(self, payload: dict[str, Any], *, visible: bool = False) -> tuple[dict[str, Any], str]:
+        """One generate call: the raw reply and its text, streamed only to a live listener."""
+        listener = live_draft.current()
+        if listener is not None:
+            with _log_request_errors("Streaming"):
+                return self._watched_generate({**payload, "stream": True}, listener, visible)
         started_ns = time.monotonic_ns()
         result = self._post_json("generate", payload)
         text = generate_text(result)
         self._emit_usage(result, started_ns)
         return result, text
+
+    def _post_interruptibly(self, payload: dict[str, Any], listener: live_draft.Listener) -> requests.Response:
+        """Start a streamed call without blocking until Ollama has loaded the model.
+
+        When the listener aborts the wait, the reply is closed as soon as it
+        arrives, and Ollama then stops generating.
+        """
+        reply: Future[requests.Response] = Future()
+        slots = _header_wait_slots
+
+        def send() -> None:
+            try:
+                reply.set_result(self._post("generate", payload, stream=True))
+            except BaseException as exc:  # noqa: BLE001 - raised again in the waiting thread
+                reply.set_exception(exc)
+            finally:
+                slots.release()
+
+        def discard(done: Future[requests.Response]) -> None:
+            if done.exception() is None:
+                done.result().close()
+
+        while not slots.acquire(timeout=_LISTENER_INTERVAL):
+            listener("waiting", "")
+        try:
+            Thread(target=send, name="ollama-request", daemon=True).start()
+        except BaseException:
+            slots.release()
+            raise
+        try:
+            while not wait([reply], timeout=_LISTENER_INTERVAL).done:
+                listener("waiting", "")
+        except BaseException:
+            reply.add_done_callback(discard)
+            raise
+        return reply.result()
+
+    def _watched_generate(
+        self, payload: dict[str, Any], listener: live_draft.Listener, visible: bool
+    ) -> tuple[dict[str, Any], str]:
+        """Collect a streamed reply; a listener that raises closes the connection, which stops Ollama."""
+        started_ns = time.monotonic_ns()
+        parts: list[str] = []
+        reply: dict[str, Any] = {}
+        thinking = False
+        listener("start" if visible else "tick", "")
+        with closing(self._post_interruptibly(payload, listener)) as response:
+            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
+                thinking = thinking or bool(reply.get("thinking"))
+                parts.append(text)
+                if not visible or not (text or reply.get("thinking")):
+                    listener("tick", "")
+                else:
+                    listener("text" if text else "thinking", text)
+        self._emit_usage(reply, started_ns)
+        return {**reply, "thinking": thinking}, "".join(parts)
 
     @staticmethod
     def _reasoning_used_up_budget(result: dict[str, Any], text: str, purpose: str) -> bool:
@@ -495,18 +579,18 @@ class OllamaClient:
             and bool(result.get("thinking"))
         )
 
-    def _stream_generate(self, payload: dict[str, Any]) -> str:
-        """
-        Stream generation and collect full response.
-
-        Args:
-            payload: Request payload
-
-        Returns:
-            Complete generated text
-        """
-        with _log_request_errors("Streaming"):
-            return "".join(self._iter_stream(payload))
+    def _stream_reply(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Collect a streamed reply: the final frame, with ``thinking`` set if the model reasoned, and the text."""
+        started_ns = time.monotonic_ns()
+        parts: list[str] = []
+        reply: dict[str, Any] = {}
+        thinking = False
+        with _log_request_errors("Streaming"), closing(self._post("generate", payload, stream=True)) as response:
+            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
+                thinking = thinking or bool(reply.get("thinking"))
+                parts.append(text)
+        self._emit_usage(reply, started_ns)
+        return {**reply, "thinking": thinking}, "".join(parts)
 
     def stream_generate(
         self,
@@ -531,7 +615,7 @@ class OllamaClient:
 
         if kwargs.get("purpose") == "decision":
             # Tags may span frames. Only expose the completed routing decision.
-            text = decision_text(self._stream_generate(payload))
+            text = decision_text(self._stream_reply(payload)[1])
             if text:
                 if callback:
                     callback(text)

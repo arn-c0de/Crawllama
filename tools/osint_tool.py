@@ -37,8 +37,17 @@ from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
 
-# Markers of a social/username query; also stripped from the searched handle
-_SOCIAL_INDICATORS = ('username:', 'user:', 'profile:', 'social:', '@')
+# "user: john doe" asks for everything behind the marker, "check user:john" for one
+# word. "company profile: history" is prose and has a space behind the colon.
+_SOCIAL_QUERY = re.compile(r'\s*(?:username|user|profile|social):(.+)', re.IGNORECASE | re.DOTALL)
+_SOCIAL_MARKER = re.compile(r'(?<![\w-])(?:username|user|profile|social):([^\s,;]+)', re.IGNORECASE)
+
+
+def _marked_handle(text: str) -> str | None:
+    """The username behind a social marker, never a part of an e-mail address."""
+    match = _SOCIAL_QUERY.match(text) or _SOCIAL_MARKER.search(text)
+    handle = match.group(1).strip().lstrip('@') if match else ''
+    return handle if handle and '@' not in handle else None
 
 
 def _reusable(value: str | None, analysis: dict | None) -> dict[str, dict]:
@@ -560,21 +569,22 @@ class OSINTTool(OSINTMemoryOpsMixin):
         if not query_terms:
             return False
 
-        lowered = query_terms.lower()
+        if _marked_handle(query_terms):
+            return True
         # "@handle" only as a whole query: "write to bob@acme.com please"
         # contains an "@" too and is no social lookup
-        if any(indicator in lowered for indicator in _SOCIAL_INDICATORS if indicator != '@'):
-            return True
         if re.fullmatch(r'@[\w.-]{2,30}', query_terms.strip()):
             return True
 
         # A single handle-like token ("john_doe", "jdoe92"). Plain words such as
-        # "python" or "weather" are ordinary searches, not a 12-platform scan.
+        # "python" or "weather" are ordinary searches, not a 12-platform scan,
+        # and neither are years and versions ("2026", "3.14").
         terms = query_terms.strip()
         return (
             ' ' not in terms and 3 <= len(terms) <= 30
             and terms.replace('_', '').replace('-', '').replace('.', '').isalnum()
             and any(c.isdigit() or c in '_.-' for c in terms)
+            and any(c.isalpha() for c in terms)
         )
 
     def _is_ip_query(self, query_text: str) -> bool:
@@ -630,17 +640,9 @@ class OSINTTool(OSINTMemoryOpsMixin):
         Returns:
             Social intelligence results
         """
-        query_terms = (
-            getattr(parsed_query, 'username', None)
-            or parsed_query.text
-            or ""
-        )
-
-        # Clean up query terms (remove social indicators)
-        username = query_terms
-        for indicator in _SOCIAL_INDICATORS:
-            username = username.replace(indicator, '')
-        username = username.strip()
+        text = parsed_query.text or ""
+        username = getattr(parsed_query, 'username', None) or _marked_handle(text) or text
+        username = username.strip().lstrip('@')
 
         logger.info(f"Executing social intelligence search for: {sanitize_for_logging(username, 'user_id')}")
 
@@ -715,6 +717,7 @@ def osint_search(query: str, config: dict | None = None) -> str:
     llm = OllamaClient(
         base_url=llm_config.get('base_url', DEFAULT_OLLAMA_BASE_URL),
         model=llm_config.get('model', DEFAULT_OLLAMA_MODEL),
+        num_ctx=llm_config.get('context_window') or 0,  # a different window reloads the model
         **{key: llm_config[key] for key in ('keep_alive', 'unload_on_exit') if key in llm_config},
     )
     osint = OSINTTool(llm, config)

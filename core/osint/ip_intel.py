@@ -13,18 +13,19 @@ Provides comprehensive IP address analysis without API keys:
 
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 import time
 from typing import Any
 
 import aiohttp
-from bs4 import BeautifulSoup
 
-from core.osint._common import DEFAULT_USER_AGENTS, IP_API_URL, ip_api_geo, reverse_dns
+from core.osint._common import DEFAULT_USER_AGENTS, IPWHOIS_URL, ip_api_geo, ipwhois_network, reverse_dns
 from utils import tor_mode
-from utils.patterns import HTML_PARSER
+from utils.http_response import PROVIDER_BODY_LIMIT, request_provider
 from utils.privacy import redact_coordinates
+from utils.proxy_validator import ProxyValidator
 from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,7 @@ _VPN_HOSTNAME_RE = re.compile(
     r'(?:^|[.\-_])(?:' + '|'.join(_VPN_HOSTNAME_INDICATORS) + r')\d*(?=$|[.\-_])'
 )
 
-# Our geolocation keys -> response fields of the other lookup services
-# (ip-api.com is mapped by core.osint._common.ip_api_geo)
+# Our geolocation keys -> provider response fields
 _SERVICE_GEO_FIELDS = {
     'ipinfo': {
         'city': 'city',
@@ -71,22 +71,13 @@ _SERVICE_GEO_FIELDS = {
         'continent': 'continent',
         'country': 'country',
         'country_code': 'country_code',
+        'region': 'region',
         'city': 'city',
         'latitude': 'latitude',
         'longitude': 'longitude',
         'postal_code': 'postal',
         'is_eu': 'is_eu',
     },
-}
-
-# WHOIS page fields: our key -> pattern capturing the value
-_WHOIS_PATTERNS = {
-    'network': r'NetRange:\s*([^\n]+)',
-    'org_name': r'OrgName:\s*([^\n]+)',
-    'org_id': r'OrgId:\s*([^\n]+)',
-    'country': r'Country:\s*([^\n]+)',
-    'city': r'City:\s*([^\n]+)',
-    'postal_code': r'PostalCode:\s*([^\n]+)'
 }
 
 # (ipaddress attribute, classification label), in report order
@@ -104,11 +95,24 @@ _REPORT_RULE_WIDTH = 50
 _SESSION_TIMEOUT_SECONDS = 30
 
 
+async def _read_provider_body(response: aiohttp.ClientResponse) -> bytearray:
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(8192):
+        if len(body) + len(chunk) > PROVIDER_BODY_LIMIT:
+            raise ValueError("Provider response exceeds size limit")
+        body.extend(chunk)
+    return body
+
+
 def _service_geo(service: str, data: dict) -> dict:
     """Geolocation values of one lookup service under our key names."""
     if service == 'ip_api':
         return ip_api_geo(data, org_key='organization', as_key='as_number')
-    return {key: data.get(field) for key, field in _SERVICE_GEO_FIELDS.get(service, {}).items()}
+    geo = {key: data.get(field) for key, field in _SERVICE_GEO_FIELDS.get(service, {}).items()}
+    if service == 'ipwhois':
+        network = ipwhois_network(data)
+        geo.update(organization=network['org'], as_number=network['as'], isp=network['isp'], timezone=network['timezone'])
+    return geo
 
 
 def _is_cloud_network(geo: dict) -> bool:
@@ -131,7 +135,7 @@ def _service_succeeded(service: str, data: Any) -> bool:
     if service == 'ip_api':
         return data.get('status') == 'success'
     if service == 'ipwhois':
-        return bool(data.get('success'))
+        return data.get('success') is True
     return True
 
 
@@ -154,15 +158,11 @@ class IPIntelligence:
         # Free IP lookup services (no API key required)
         self.lookup_services = {
             'ipinfo': {
-                'url': 'https://ipinfo.io/{ip}',
-                'type': 'json'
-            },
-            'ip_api': {
-                'url': IP_API_URL,
+                'url': 'https://ipinfo.io/{ip}/json',  # without /json: an HTML page
                 'type': 'json'
             },
             'ipwhois': {
-                'url': 'https://ipwhois.app/json/{ip}',
+                'url': IPWHOIS_URL,
                 'type': 'json'
             },
         }
@@ -249,7 +249,6 @@ class IPIntelligence:
             'security_info': {},
             'reputation': {},
             'reverse_dns': None,
-            'whois_info': {},
             'service_results': {},
             'analysis_timestamp': int(time.time())
         }
@@ -277,13 +276,12 @@ class IPIntelligence:
         return result
 
     async def _run_lookups(self, ip: str) -> list:
-        """Run geolocation, reverse-DNS, WHOIS, and security lookups concurrently."""
+        """Run geolocation, reverse-DNS and security lookups concurrently."""
         tasks = [
             self._lookup_service(service_name, config, ip)
             for service_name, config in self.lookup_services.items()
         ]
         tasks.append(self._reverse_dns_lookup(ip))
-        tasks.append(self._whois_lookup(ip))
         tasks.append(self._security_checks(ip))
         return await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -299,31 +297,38 @@ class IPIntelligence:
                 result['service_results'][task_result['service']] = task_result.get('data', {})
             elif 'reverse_dns' in task_result:
                 result['reverse_dns'] = task_result['reverse_dns']
-            elif 'whois' in task_result:
-                result['whois_info'] = task_result['whois']
             elif 'security' in task_result:
                 result['security_info'] = task_result['security']
+
+    async def _provider_response(self, url: str) -> tuple[int, bytes | bytearray, str | None]:
+        proxy_validator = ProxyValidator.load_from_env()
+        if not tor_mode.is_tor_enabled() and proxy_validator.is_configured():
+            response = await asyncio.to_thread(
+                request_provider, "GET", url, timeout=_SESSION_TIMEOUT_SECONDS,
+                headers={"User-Agent": self.user_agents[0]}, proxies=proxy_validator.proxies_for_url(url),
+            )
+            return response.status_code, response.content, response.encoding
+
+        async with self.session.get(url, allow_redirects=False) as response:
+            body = await _read_provider_body(response) if response.status == 200 else b""
+            return response.status, body, response.charset
 
     async def _lookup_service(self, service_name: str, config: dict, ip: str) -> dict:
         """Lookup IP using specific service."""
         try:
             url = config['url'].format(ip=ip)
 
-            async with self.session.get(url) as response:
-                if response.status == 200:
-                    if config['type'] == 'json':
-                        data = await response.json()
-                        return {'service': service_name, 'data': data}
-                    else:
-                        text = await response.text()
-                        return {'service': service_name, 'data': {'raw': text}}
-                else:
-                    logger.warning(f"Service {service_name} returned status {response.status}")
-                    return {'service': service_name, 'data': {}, 'error': f'HTTP {response.status}'}
+            status, body, encoding = await self._provider_response(url)
+            if status != 200:
+                logger.warning("Service %s returned status %d", service_name, status)
+                return {'service': service_name, 'data': {}, 'error': f'HTTP {status}'}
+            if config['type'] == 'json':
+                return {'service': service_name, 'data': json.loads(body)}
+            return {'service': service_name, 'data': {'raw': body.decode(encoding or "utf-8", errors="replace")}}
 
         except Exception as e:
-            logger.error(f"Error querying {service_name}: {e}")
-            return {'service': service_name, 'data': {}, 'error': str(e)}
+            logger.error("Error querying %s (%s)", service_name, type(e).__name__)
+            return {'service': service_name, 'data': {}, 'error': type(e).__name__}
 
     async def _reverse_dns_lookup(self, ip: str) -> dict:
         """Perform reverse DNS lookup (skipped in Tor mode, see reverse_dns)."""
@@ -332,23 +337,6 @@ class IPIntelligence:
             return {'reverse_dns': None}
         hostname, aliases = result
         return {'reverse_dns': {'hostname': hostname, 'aliases': aliases}}
-
-    async def _whois_lookup(self, ip: str) -> dict:
-        """Perform WHOIS lookup."""
-        try:
-            # Simple WHOIS query (could be enhanced with actual WHOIS protocol)
-            whois_url = f"https://whois.net/ip-address-lookup/{ip}"
-
-            async with self.session.get(whois_url) as response:
-                if response.status == 200:
-                    html = await response.text()
-                    whois_data = self._parse_whois_html(html)
-                    return {'whois': whois_data}
-
-        except Exception as e:
-            logger.error(f"WHOIS lookup failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
-
-        return {'whois': {}}
 
     async def _security_checks(self, ip: str) -> dict:
         """Perform basic security reputation checks."""
@@ -378,24 +366,6 @@ class IPIntelligence:
         except Exception as e:
             logger.error(f"Security checks failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
             return {'security': security_info}
-
-    def _parse_whois_html(self, html: str) -> dict:
-        """Parse WHOIS information from HTML."""
-        try:
-            soup = BeautifulSoup(html, HTML_PARSER)
-            whois_data = {}
-
-            text_content = soup.get_text()
-            for field, pattern in _WHOIS_PATTERNS.items():
-                match = re.search(pattern, text_content, re.IGNORECASE)
-                if match:
-                    whois_data[field] = match.group(1).strip()
-
-            return whois_data
-
-        except Exception as e:
-            logger.error(f"Error parsing WHOIS HTML: {e}")
-            return {}
 
     def _classify_ip_security(self, ip: str) -> list[str]:
         """Basic IP security classification."""
@@ -442,14 +412,6 @@ class IPIntelligence:
             # Clean up and deduplicate geo data
             result['geolocation'] = {k: v for k, v in geo_data.items() if v is not None}
 
-            # Extract network information
-            if result.get('whois_info'):
-                network_data.update({
-                    'network_range': result['whois_info'].get('network'),
-                    'organization_name': result['whois_info'].get('org_name'),
-                    'organization_id': result['whois_info'].get('org_id')
-                })
-
             result['network_info'] = network_data
 
             # Calculate confidence score
@@ -477,8 +439,6 @@ class IPIntelligence:
 
         # Points for additional data
         if result.get('reverse_dns'):
-            score += 0.1
-        if result.get('whois_info'):
             score += 0.1
 
         return min(score, 1.0)

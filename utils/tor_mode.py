@@ -7,11 +7,9 @@ SOCKS proxy. Enforcement is layered (defense in depth):
 
 1. Process environment: :func:`activate` exports ``HTTP_PROXY`` /
    ``HTTPS_PROXY`` / ``ALL_PROXY`` pointing at the Tor SOCKS proxy.
-   ``requests`` (and every library built on it, e.g. ``wikipedia``) honors
+   ``requests`` (including the Wikimedia client) honors
    these for each call, so plain ``requests.get(...)`` call sites are covered
-   without per-call wiring. ``NO_PROXY`` keeps loopback and private (RFC 1918)
-   ranges direct: that traffic never leaves the machine or LAN — and Tor
-   cannot reach it — so it is not an anonymity leak (Ollama stays usable).
+   without per-call wiring. Local Ollama is exempted by its own client.
 2. Explicit wiring where environment variables cannot reach:
    aiohttp sessions use :func:`aiohttp_connector`, DDGS metasearch uses
    :func:`ddgs_proxy` (plus the ``DDGS_PROXY`` env var), cloud LLM SDKs use
@@ -27,7 +25,11 @@ unreachable, requests fail — they never fall back to a direct connection.
 """
 import ipaddress
 import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import RLock
 
 from utils.logger import Logger
 
@@ -48,17 +50,15 @@ TOR_CHECK_TIMEOUT = 30  # seconds; circuits can be slow to build
 
 # Hosts/networks that stay direct: this traffic never leaves the machine or
 # LAN, and Tor exits cannot route back into it anyway.
-LOCAL_BYPASS_HOSTS = (
-    "localhost",
-    "127.0.0.1",
-    "::1",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "169.254.0.0/16",
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(network) for network in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+        "fc00::/7", "fe80::/10",
+    )
 )
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 
 # Proxy-related variables exported by activate() and restored by deactivate().
 _MANAGED_ENV_VARS = (
@@ -91,7 +91,18 @@ class TorConfig:
     @property
     def proxy_url(self) -> str:
         """SOCKS proxy URL with remote DNS (socks5h = resolve at the exit)."""
-        return f"socks5h://{self.socks_host}:{self.socks_port}"
+        host = self.socks_host
+        literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+        try:
+            address = ipaddress.ip_address(literal)
+        except ValueError:
+            if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
+                raise TorConfigurationError("Invalid Tor SOCKS host") from None
+        else:
+            if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+                raise TorConfigurationError("Tor SOCKS IPv6 hosts must be configured without a scope ID")
+            host = f"[{address}]" if address.version == 6 else str(address)
+        return f"socks5h://{host}:{self.socks_port}"
 
 
 # Module state: the configuration applied by activate(), the precomputed
@@ -99,7 +110,11 @@ class TorConfig:
 # values activate() replaced (so deactivate() can restore them, mainly tests).
 _active_config: TorConfig | None = None
 _active_proxies: dict[str, str] = {}
+_active_verified = False
 _saved_env: dict[str, str | None] = {}
+_scope_lock = RLock()
+_scope_users = 0
+_scope_owns_activation = False
 
 
 def _env_flag(name: str) -> bool | None:
@@ -139,45 +154,50 @@ def load_tor_config(app_config: dict | None = None) -> TorConfig:
 
 
 def activate(config: TorConfig) -> None:
-    """Enable Tor mode process-wide.
+    """Configure process-wide Tor routing before verifying the SOCKS endpoint.
 
     Exports proxy environment variables so that every ``requests``-based call
     site (including third-party libraries) routes through Tor, and records the
     configuration for the explicit integration points (aiohttp, DDGS, SDKs).
     """
-    global _active_config, _active_proxies
+    global _active_config, _active_proxies, _active_verified
 
     if not config.enabled:
         raise TorConfigurationError("activate() called with a disabled TorConfig")
+    endpoint = config.proxy_url
 
-    # Only snapshot the environment on the first activation: a second call
-    # would otherwise save Tor's own proxy variables as the "original" ones,
-    # and deactivate() could never restore the real environment.
-    if _active_config is None:
-        _save_env()
+    with _scope_lock:
+        if _scope_users:
+            raise TorConfigurationError("Cannot change Tor routing while network operations are active")
+        # Snapshot once so a second activation cannot save Tor's own proxy
+        # variables as the original environment.
+        if _active_config is None:
+            _save_env()
 
-    existing_no_proxy = [h.strip() for h in os.getenv("NO_PROXY", "").split(",") if h.strip()]
-    no_proxy = ",".join(dict.fromkeys([*LOCAL_BYPASS_HOSTS, *existing_no_proxy]))
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            os.environ[var] = endpoint
+            os.environ[var.lower()] = endpoint
+        os.environ["NO_PROXY"] = ""
+        os.environ["no_proxy"] = ""
+        os.environ["DDGS_PROXY"] = endpoint
 
-    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-        os.environ[var] = config.proxy_url
-        os.environ[var.lower()] = config.proxy_url
-    os.environ["NO_PROXY"] = no_proxy
-    os.environ["no_proxy"] = no_proxy
-    os.environ["DDGS_PROXY"] = config.proxy_url
-
-    _active_config = config
-    _active_proxies = {"http": config.proxy_url, "https": config.proxy_url}
-    logger.info(f"Tor mode ACTIVE: all web traffic routed via {config.proxy_url}")
+        _active_verified = False
+        _active_proxies = {"http": endpoint, "https": endpoint}
+        _active_config = config
+        logger.info("Tor routing configured via %s", endpoint)
 
 
 def deactivate() -> None:
     """Disable Tor mode and restore the previous proxy environment."""
-    global _active_config, _active_proxies
-    _restore_env()
-    _active_config = None
-    _active_proxies = {}
-    logger.info("Tor mode deactivated")
+    global _active_config, _active_proxies, _active_verified
+    with _scope_lock:
+        if _scope_users:
+            raise TorConfigurationError("Cannot disable Tor routing while network operations are active")
+        _restore_env()
+        _active_config = None
+        _active_proxies = {}
+        _active_verified = False
+        logger.info("Tor mode deactivated")
 
 
 def _save_env() -> None:
@@ -208,7 +228,8 @@ def get_tor_config() -> TorConfig | None:
 
 def proxy_url() -> str | None:
     """The Tor SOCKS proxy URL, or None when Tor mode is off."""
-    return _active_config.proxy_url if _active_config else None
+    config = _active_config
+    return config.proxy_url if config is not None else None
 
 
 def requests_proxies() -> dict[str, str]:
@@ -232,7 +253,8 @@ def aiohttp_connector():
     Raises:
         TorConfigurationError: If aiohttp-socks is not installed.
     """
-    if _active_config is None:
+    config = _active_config
+    if config is None:
         return None
     try:
         from aiohttp_socks import ProxyConnector
@@ -240,10 +262,11 @@ def aiohttp_connector():
         raise TorConfigurationError(
             "Tor mode requires the 'aiohttp-socks' package. Run: uv sync"
         ) from None
-    return ProxyConnector.from_url(_active_config.proxy_url, rdns=True)
+    # python-socks accepts the socks5 scheme and configures DNS separately.
+    return ProxyConnector.from_url(config.proxy_url.replace("socks5h://", "socks5://", 1), rdns=True)
 
 
-def sdk_http_client():
+def sdk_http_client(client_factory=None, **options):
     """``httpx.Client`` routed through Tor for cloud LLM SDKs; None when off.
 
     OpenAI, Anthropic and Groq SDKs all accept an ``http_client`` argument.
@@ -251,7 +274,8 @@ def sdk_http_client():
     Raises:
         TorConfigurationError: If httpx SOCKS support is not installed.
     """
-    if _active_config is None:
+    config = _active_config
+    if config is None:
         return None
     try:
         import httpx
@@ -261,18 +285,18 @@ def sdk_http_client():
             "Tor mode with cloud LLM providers requires 'httpx[socks]'. "
             "Run: uv sync --extra <provider>"
         ) from None
-    return httpx.Client(proxy=_active_config.proxy_url)
+    return (client_factory or httpx.Client)(proxy=config.proxy_url, **options)
 
 
 def is_local_bypass_host(hostname: str) -> bool:
     """Whether a hostname stays direct (loopback or private network) in Tor mode."""
-    if hostname in ("localhost",):
+    if hostname.lower() == "localhost":
         return True
     try:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
         return False
-    return ip.is_loopback or ip.is_private or ip.is_link_local
+    return ip.is_loopback or any(ip in network for network in _LOCAL_NETWORKS)
 
 
 def verify_tor_connectivity(timeout: int = TOR_CHECK_TIMEOUT) -> str:
@@ -290,36 +314,55 @@ def verify_tor_connectivity(timeout: int = TOR_CHECK_TIMEOUT) -> str:
             not confirm a Tor exit.
         TorConfigurationError: If Tor mode is not active.
     """
-    if _active_config is None:
-        raise TorConfigurationError("verify_tor_connectivity() requires active Tor mode")
+    global _active_verified
+    with _scope_lock:
+        if _active_config is None:
+            raise TorConfigurationError("verify_tor_connectivity() requires active Tor mode")
+        _active_verified = False
+        exit_ip = _check_tor_exit(_active_config, timeout)
+        _active_verified = True
+        return exit_ip
+
+
+def _check_tor_exit(config: TorConfig, timeout: int) -> str:
 
     import requests
 
+    from utils.http_response import request_provider
+
     try:
-        response = requests.get(
-            TOR_CHECK_URL,
+        response = request_provider(
+            "GET", TOR_CHECK_URL,
             proxies=requests_proxies(),
             timeout=timeout,
             headers={"User-Agent": "CrawlLama/1.0 Tor-Check"},
         )
         response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected Tor check HTTP status")
         payload = response.json()
     except requests.RequestException as e:
         raise TorUnavailableError(
             f"Tor mode is enabled but the Tor network is unreachable via "
-            f"{_active_config.proxy_url} ({type(e).__name__}). "
+            f"{config.proxy_url} ({type(e).__name__}). "
             f"Is the Tor service running?"
         ) from e
     except ValueError as e:
         raise TorUnavailableError("Tor check returned an invalid response") from e
 
-    if not payload.get("IsTor"):
+    if not isinstance(payload, dict) or payload.get("IsTor") is not True:
         raise TorUnavailableError(
             "Traffic through the configured SOCKS proxy does NOT exit via Tor. "
             "Refusing to start to prevent IP leaks."
         )
 
-    exit_ip = str(payload.get("IP", "unknown"))
+    try:
+        value = payload.get("IP")
+        if not isinstance(value, str):
+            raise ValueError("Missing address")
+        exit_ip = str(ipaddress.ip_address(value))
+    except ValueError:
+        raise TorUnavailableError("Tor check returned an invalid exit address") from None
     logger.info(f"Tor circuit verified: exit IP {exit_ip}")
     return exit_ip
 
@@ -337,15 +380,48 @@ def initialize_tor_mode(app_config: dict | None = None) -> TorConfig:
         TorConfigurationError: On invalid configuration.
         TorUnavailableError: If Tor is enabled but unreachable.
     """
+    global _scope_owns_activation
     config = load_tor_config(app_config)
     if not config.enabled:
         return config
 
-    activate(config)
-    try:
-        verify_tor_connectivity()
-    except TorError:
-        # Never leave half-activated proxy state behind on failure.
-        deactivate()
-        raise
+    with _scope_lock:
+        if _scope_users:
+            if config != _active_config:
+                raise TorConfigurationError("Cannot change Tor routing while network operations are active")
+            if not _active_verified:
+                verify_tor_connectivity()
+            # A startup caller needs the routing after standalone operations exit.
+            _scope_owns_activation = False
+            return config
+        activate(config)
+        try:
+            verify_tor_connectivity()
+        except BaseException:
+            # Never leave half-activated proxy state behind, including on interruption.
+            deactivate()
+            raise
     return config
+
+
+@contextmanager
+def verified_tor_scope(app_config: dict) -> Iterator[None]:
+    """Keep a verified proxy active for a standalone network operation."""
+    global _scope_users, _scope_owns_activation
+    with _scope_lock:
+        if not is_tor_enabled():
+            _scope_owns_activation = initialize_tor_mode(app_config).enabled
+        elif not _active_verified:
+            verify_tor_connectivity()
+        protected = is_tor_enabled()
+        if protected:
+            _scope_users += 1
+    try:
+        yield
+    finally:
+        if protected:
+            with _scope_lock:
+                _scope_users -= 1
+                if _scope_users == 0 and _scope_owns_activation:
+                    deactivate()
+                    _scope_owns_activation = False

@@ -8,6 +8,8 @@ import urllib.parse
 
 import requests
 
+from utils.http_response import request_provider
+
 from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceHealth, SourceType
 
 logger = logging.getLogger("crawllama")
@@ -50,9 +52,10 @@ class HIBPBreachSource(BreachSource):
         url = f"{_HIBP_API}/{path}/{urllib.parse.quote(email, safe='')}"
         if path == "breachedaccount":
             url += "?truncateResponse=false"
-        response = requests.get(url, headers=self._headers(api_key), timeout=timeout)
-        time.sleep(self.rate_limit_delay)
-        return response
+        try:
+            return request_provider("GET", url, headers=self._headers(api_key), timeout=timeout)
+        finally:
+            time.sleep(self.rate_limit_delay)
 
     def _fetch_breaches(self, email: str, api_key: str | None) -> list[BreachResult]:
         # Without an API key HIBP answers 401: that is "not checked", not "clean"
@@ -69,7 +72,7 @@ class HIBPBreachSource(BreachSource):
             self._record_failure(exc)
             # The keyless call is expected to fail; only a keyed failure is an error.
             log = logger.error if api_key else logger.debug
-            log(f"{label} failed: {exc}")
+            log("%s failed: %s", label, type(exc).__name__)
         return []
 
     def _check_hibp_pastes(self, email: str, api_key: str) -> None:
@@ -104,7 +107,7 @@ class HIBPBreachSource(BreachSource):
     def _health_check(self) -> SourceHealth:
         start = time.time()
         try:
-            response = requests.head(f"{_HIBP_API}/breaches", timeout=5)
+            response = request_provider("HEAD", f"{_HIBP_API}/breaches", timeout=5)
             elapsed = int((time.time() - start) * 1000)
             available = response.status_code < 500
             last_error = None if available else f"HTTP {response.status_code}"

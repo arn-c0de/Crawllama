@@ -7,7 +7,7 @@ from core import telemetry
 from tools.page_reader import read_page
 from tools.rag_search import configured_top_k
 from tools.search_options import search_options
-from tools.web_search import format_search_results, search_with_fallback
+from tools.web_search import format_search_results, note_results, search_with_fallback
 from tools.wiki_lookup import wiki_lookup
 from utils.content_sanitizer import sanitize_crawled_content_for_llm
 
@@ -127,7 +127,7 @@ class ToolRegistry:
         """Web search tool wrapper."""
         return self._run_tool(
             "web_search", query,
-            lambda: format_search_results(search_with_fallback(query, **search_options(self.config))),
+            lambda: format_search_results(note_results(search_with_fallback(query, **search_options(self.config)))),
             "Web search", "Search failed",
         )
 
@@ -155,13 +155,14 @@ class ToolRegistry:
         manager = self.rag_manager
         if manager is None:
             return "RAG is not enabled."
+        from tools.documents import note_passages
         from tools.rag import format_rag_results
 
         return self._run_tool(
             "rag_search", query,
-            lambda: format_rag_results(manager.search(
+            lambda: format_rag_results(note_passages(manager.search(
                 query, top_k=configured_top_k(self.config), raise_on_error=True,
-            )),
+            ))),
             "RAG", "RAG search failed",
         )
 

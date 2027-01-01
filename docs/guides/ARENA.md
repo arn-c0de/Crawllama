@@ -69,6 +69,10 @@ uv run python -m arena eval --profile arena/scenarios/profiles/ollama-qwen3-4b.j
 5. With `--promote`, a full run without regression becomes the new baseline.
    Partial, inconclusive and regressed runs are never promoted.
 
+Ctrl+C keeps the questions finished so far as a partial run; judge them with
+`arena eval --run <run_id>`. A question whose wording changed since the baseline is
+not compared, and the report names it.
+
 | Flag | Effect |
 |---|---|
 | `--profile P` or `--run <run_id>` | Run the suite, or judge an existing run (one is required) |
@@ -76,7 +80,7 @@ uv run python -m arena eval --profile arena/scenarios/profiles/ollama-qwen3-4b.j
 | `--area web,traps` | Only these areas (never promoted) |
 | `--repeats N` | Run every question N times |
 | `--baseline <run_id>` | Compare against a specific run |
-| `--gate` | Exit 1 on regression, 2 when inconclusive (no usable verdicts, or more than 20 % of the scenarios without one) |
+| `--gate` | Exit 1 on regression, 2 when inconclusive (no usable verdicts, or more than 20 % of the scenarios without a verdict or an answer) |
 | `--seed`, `--format {md,json}` | Context/bootstrap seed (default 0); output format |
 | Judge flags | See [LLM judge](#live-answer-ab--llm-judge) |
 
@@ -128,11 +132,12 @@ the data directory and goes **before** the command.
 |---|---|
 | `validate` | Validate all scenarios and suites; unknown fields are errors. |
 | `drivers` | List driver names. |
-| `run --suite S --profile P` | Run, score and store a suite. `--seed` (0), `--no-store`, `--json`. |
+| `run --suite S --profile P` | Run, score and store a suite. `--area a,b`, `--repeats N`, `--seed` (0), `--no-store`, `--json`. |
 | `list` / `show <run_id>` | Stored runs / one run with its results. |
 | `compare --before ID --after ID` | Diff two stored runs. `--varying`, `--allow-mismatch`, `--gate`, `--format {md,json}`. |
 | `compare-sha --before REF --after REF --suite S` | Run the suite in a git worktree per ref (600 s limit each) and compare. `--profile` (`mock`), `--seed`, `--allow-mismatch`, `--gate`, `--format`. |
 | `judge --before ID --after ID` | Judge two stored live runs. Judge flags, `--gate`, `--format`. |
+| `judge-calibrate` | Compare the judge with your own labels, see section 5. `--from-runs`, `--label`, `--samples`, `--limit`, judge flags. |
 | `eval` | Autonomous loop, see §2b. |
 | `baseline [--set ID]` | List answer baselines, or set one for the run's suite and profile. |
 | `evals [--suite S]` | Judge-score history of stored evals. |
@@ -183,11 +188,14 @@ uv run python -m arena judge --before <run_a> --after <run_b> --gate
 | `--effort {low,medium,high,xhigh,max}` | `low` for `anthropic` | Claude backends only |
 | `--workers` | 4 | Parallel judge calls |
 | `--no-cache` | | Ignore cached verdicts in `data/arena/judge_cache/` |
-| `--no-pointwise` | | Pairwise only; halves the number of calls |
-| `--min-margin` | 2 | Losses minus wins that count as a regression |
+| `--no-pointwise` | | Pairwise only; halves the number of calls. Without a baseline, `eval` grades pointwise anyway; `tune` rejects it |
+| `--min-margin` | 2 | Scenarios lost minus won that count as a regression |
 
-A judged **regression** means that losses minus wins reach `--min-margin`, or that
-the confidence interval of the rubric score change lies entirely below zero.
+A judged **regression** means that scenarios lost minus won reach `--min-margin`, or
+that the confidence interval of the rubric score change lies entirely below zero.
+Repeats of a scenario are averaged, so one question cannot fail the gate alone. The
+interval counts only with at least 5 scenarios. Identical answers are a tie and need
+no comparison; a failed judge request is repeated once.
 Scores from different judge models are not comparable.
 
 ### Tournament
@@ -235,9 +243,20 @@ Drivers: `adaptive`, `agent`, `compliance`, `fallback`, `hallucination`,
    measured fails.
 
 A scenario passes only when every gate and every bound passes. The LLM judge works
-separately, on stored runs (`judge`, `eval`, `tune`). Judge calibration exists as
-code (`arena/scoring/calibration.py`), but there is no command and no labelled set
-yet: treat `judge --gate` and `eval --gate` as a local signal, not as a CI gate.
+separately, on stored runs (`judge`, `eval`, `tune`).
+
+**Calibrate the judge** before you rely on `judge --gate` or `eval --gate`:
+
+```bash
+uv run python -m arena judge-calibrate --from-runs RUN_ID,RUN_ID   # 24 answers, passed and failed mixed
+uv run python -m arena judge-calibrate --label                     # label them: good or bad
+uv run python -m arena judge-calibrate                             # one judge call per label
+```
+
+The judge is calibrated when it agrees with at least 70 % of at least 5 labels, both
+labels occur and no call fails; otherwise the command exits with 1. Answers, labels and
+the result stay in `data/arena/calibration/`. The result applies to one judge model and
+prompt version. Without it, both gates print a warning but still decide.
 
 ---
 
@@ -284,7 +303,7 @@ Everything is under `data/arena/` (owner-only, git-ignored, may contain personal
 ```
 index.jsonl                       one summary row per run
 runs/<run_id>/
-  manifest.json                   git SHA and dirty flag, config hash, profile, content hashes
+  manifest.json                   git SHA, dirty flag and hash of uncommitted code, config hash, profile, content hashes
   results.jsonl                   one line per scenario result
   events.jsonl                    telemetry events (OpenTelemetry GenAI attribute names)
   summary.json                    passed/failed, mean latency, model
@@ -319,8 +338,8 @@ has limits: review the data before using it for training.
 ## 8. Determinism, isolation & CI
 
 - Every scenario gets a fresh workdir. In `pure` and `replay` mode any network
-  call, including loopback, fails the scenario, except for hosts listed in
-  `input.allow_hosts`.
+  call or DNS lookup, including loopback, fails the scenario, except for hosts listed
+  in `input.allow_hosts`. This also holds when the code under test catches the error.
 - The repository's GitHub workflows run the arena's unit tests (`tests/arena`) but
   not the suites. To gate pull requests, see
   [SCHEDULING.md](../../arena/scenarios/SCHEDULING.md#github-actions-deterministic-gate-only).

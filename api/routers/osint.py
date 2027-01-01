@@ -13,10 +13,11 @@ router = APIRouter()
 
 async def _ask_agent(query: str, principal_id: str) -> str:
     """Run a tool-enabled agent query for ``principal_id`` off the event loop."""
-    agent = require_available(runtime.agent, "Agent not available")
-    return await runtime.run_agent_operation(
-        agent.query, query, use_tools=True, principal_id=principal_id
-    )
+    def ask() -> str:
+        agent = require_available(runtime.agent, "Agent not available")
+        return agent.query(query, use_tools=getattr(agent, "enable_web", True))
+
+    return await runtime.run_agent_operation(ask, principal_id=principal_id)
 
 
 @router.post("/osint/query", dependencies=[Depends(check_rate_limit)])

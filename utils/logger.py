@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from utils.datetime_utils import utcnow
-from utils.private_files import chmod_quietly, create_owner_only
+from utils.private_files import open_private_regular
 from utils.units import BYTES_PER_MB
 
 # Rotation: size of one log file and number of rotated files kept
@@ -24,14 +24,9 @@ class SecureRotatingFileHandler(RotatingFileHandler):
     """
 
     def _open(self):
-        # Create the file owner-only BEFORE the base class opens it: opening
-        # first and chmod-ing afterwards left a window in which another local
-        # user could open the umask-permission file and keep reading it.
-        create_owner_only(self.baseFilename)
-        stream = super()._open()
-        # An existing file (created by an older version) is tightened too
-        chmod_quietly(self.baseFilename)
-        return stream
+        return open(
+            self.baseFilename, self.mode, encoding=self.encoding, errors=self.errors, opener=open_private_regular
+        )
 
 
 class JSONFormatter(logging.Formatter):
@@ -143,7 +138,8 @@ class Logger:
         leaves all the others holding the renamed file, each of them rotates
         again on its next write, and the backups end up as tiny fragments.
         """
-        key = (str(Path(config["log_file"]).resolve()), config["format_type"])
+        log_path = Path(config["log_file"])
+        key = (str(log_path.parent.resolve() / log_path.name), config["format_type"])
         with cls._handlers_lock:
             handlers = cls._handlers_by_file.get(key)
             if handlers is not None:

@@ -1,4 +1,4 @@
-"""Local search settings, query execution and ranking without ChromaDB."""
+"""Local search settings, query execution and ranking without opening the index."""
 import logging
 import math
 from collections.abc import Callable
@@ -35,7 +35,7 @@ def configured_top_k(config: dict) -> int:
 
 
 def index_hits(reply: dict, min_relevance: float) -> list[dict]:
-    """Decode a single Chroma query, rejecting incomplete or misaligned rows."""
+    """Decode a single index query, rejecting incomplete or misaligned rows."""
     columns = [reply[key] for key in ("documents", "metadatas", "distances", "ids")]
     if any(len(column) != 1 for column in columns):
         raise ValueError("Expected a single query result")

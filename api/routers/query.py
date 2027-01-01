@@ -25,9 +25,11 @@ router = APIRouter()
 
 async def _run_multihop_query(request: QueryRequest, start_time: float, principal_id: str) -> QueryResponse:
     """Run the shared reasoning graph with the caller's memory and hop limit."""
-    agent = require_available(runtime.multihop_agent, "Multi-hop agent not available")
-
     def query() -> QueryResponse:
+        search_agent = runtime.agent
+        if search_agent is not None and not getattr(search_agent, "enable_web", True):
+            return _standard_answer(request, start_time, use_tools=False)
+        agent = require_available(runtime.multihop_agent, "Multi-hop agent not available")
         result = checked_multihop_result(
             agent.query(request.query, max_hops=request.max_hops), allow_empty=True
         )
@@ -40,36 +42,32 @@ async def _run_multihop_query(request: QueryRequest, start_time: float, principa
             elapsed_time=time.monotonic() - start_time,
             cached=False,
         )
-        # Hold the shared agent lock only for the session update. The
-        # principal memory lock already serializes this caller's queries.
         if runtime.sessions is not None:
-            with runtime.agent_lock:
-                record_multihop_answer(
-                    runtime.sessions.get(principal_id), request.query, result,
-                    getattr(runtime.agent, "context_limit_small", DEFAULT_HISTORY_CHARS),
-                )
+            record_multihop_answer(
+                runtime.sessions.get(principal_id), request.query, result,
+                getattr(search_agent, "context_limit_small", DEFAULT_HISTORY_CHARS),
+            )
         return response
 
-    return await runtime.run_memory_operation(query, principal_id=principal_id)
+    return await runtime.run_agent_operation(query, principal_id=principal_id)
+
+
+def _standard_answer(request: QueryRequest, start_time: float, *, use_tools: bool) -> QueryResponse:
+    """Resolve the current agent after the caller acquires the session lock."""
+    agent = require_available(runtime.agent, "Agent not available")
+    answer = agent.query(request.query, use_tools=use_tools and bool(getattr(agent, "enable_web", True)))
+    return QueryResponse(
+        answer=answer,
+        elapsed_time=time.monotonic() - start_time,
+        cached=getattr(agent, "last_query_cached", False) is True,
+    )
 
 
 async def _run_standard_query(
     request: QueryRequest, start_time: float, principal_id: str, *, use_tools: bool
 ) -> QueryResponse:
-    """Answer a query with the standard search agent."""
-    agent = require_available(runtime.agent, "Agent not available")
-
-    def query() -> tuple[str, bool]:
-        answer = agent.query(request.query, use_tools=use_tools)
-        # Snapshot the flag before another request can reuse the shared agent.
-        return answer, getattr(agent, "last_query_cached", False) is True
-
-    answer, cached = await runtime.run_agent_operation(query, principal_id=principal_id)
-
-    return QueryResponse(
-        answer=answer,
-        elapsed_time=time.monotonic() - start_time,
-        cached=cached,
+    return await runtime.run_agent_operation(
+        _standard_answer, request, start_time, principal_id=principal_id, use_tools=use_tools
     )
 
 
@@ -156,12 +154,11 @@ async def adaptive_query_endpoint(
             request.enable_escalation
         )
 
-        processor = require_available(
-            runtime.adaptive_query_processor,
-            "Adaptive Hopping System not available. Please check system configuration.",
-        )
-
         def run() -> dict:
+            processor = require_available(
+                runtime.adaptive_query_processor,
+                "Adaptive Hopping System not available. Please check system configuration.",
+            )
             direct = _direct_answer(request)
             if direct is not None:
                 return direct

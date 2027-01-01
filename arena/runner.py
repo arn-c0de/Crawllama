@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
+from arena.config import content_hash
 from arena.deadline import ScenarioTimeout, deadline
 from arena.drivers import DriverContext, DriverResult, get_driver
 from arena.events import EventCollector
@@ -36,6 +38,27 @@ from arena.schema import (
 from arena.scoring import score_scenario
 from arena.statistics import mean
 from arena.store import ArenaStore
+
+
+class RunInterrupted(KeyboardInterrupt):
+    """Ctrl-C during a suite; the scenarios finished until then are stored as *run_id*."""
+
+    def __init__(self, run_id: str, done: int, total: int) -> None:
+        super().__init__(f"interrupted after {done} of {total} scenarios; stored as partial run {run_id}")
+        self.run_id = run_id
+
+
+def progress_logger(log: Callable[[str], None]) -> Callable[[int, int, RunResult], None]:
+    """A ``progress`` callback that logs one line per finished scenario."""
+
+    def progress(done: int, total: int, r: RunResult) -> None:
+        mark = "ok " if r.score.passed else "FAIL"
+        failed = [c.name for c in (*r.score.gates, *r.score.metric_checks) if not c.passed]
+        # an error explains every other failed check
+        reason = f"  ({' '.join((r.metrics.error or ', '.join(failed)).split())[:160]})" if failed else ""
+        log(f"  [{done:>3}/{total}] {mark} {r.scenario_id}  {r.metrics.latency_ms / 1000:.0f}s{reason}")
+
+    return progress
 
 
 class ArenaRunner:
@@ -72,23 +95,46 @@ class ArenaRunner:
             seed=seed,
         )
 
+        routing = nullcontext()
+        if any(scenario.fixture_mode == "live" for scenario in scenarios):
+            from arena.drivers.live import live_network_config
+            from utils.tor_mode import verified_tor_scope
+
+            routing = verified_tor_scope(live_network_config(profile))
+
         results: list[RunResult] = []
-        with tempfile.TemporaryDirectory(prefix="arena-run-") as tmp:
+        with routing, tempfile.TemporaryDirectory(prefix="arena-run-") as tmp:
             root = Path(tmp)
             total = sum(max(1, s.repeats) for s in scenarios)
-            for scenario in scenarios:
-                for repeat in range(max(1, scenario.repeats)):
-                    results.append(
-                        self._run_one(manifest.run_id, scenario, seed, root, repeat, profile)
-                    )
-                    if progress is not None:
-                        progress(len(results), total, results[-1])
+            try:
+                for scenario in scenarios:
+                    for repeat in range(max(1, scenario.repeats)):
+                        results.append(
+                            self._run_one(manifest.run_id, scenario, seed, root, repeat, profile)
+                        )
+                        if progress is not None:
+                            progress(len(results), total, results[-1])
+            except KeyboardInterrupt:
+                if not (persist and results):
+                    raise
+                self._store_partial(manifest, profile, scenarios, results)
+                raise RunInterrupted(manifest.run_id, len(results), total) from None
 
         summary = _summarise(manifest, profile, results)
         if persist:
             events = _flatten_events(results)
             self.store.write_run(manifest, results, summary, events=events)
         return manifest, results, summary
+
+    def _store_partial(
+        self, manifest: RunManifest, profile: Profile, scenarios: list[Scenario], results: list[RunResult]
+    ) -> None:
+        """Keep the answers of an interrupted run; its scenario hash covers only what ran."""
+        ran = {r.scenario_id for r in results}
+        partial = manifest.model_copy(update={
+            "scenario_set_hash": content_hash([s.model_dump() for s in scenarios if s.id in ran])})
+        self.store.write_run(partial, results, _summarise(partial, profile, results),
+                             events=_flatten_events(results))
 
     # ------------------------------------------------------------------ #
     def _run_one(
@@ -108,8 +154,9 @@ class ArenaRunner:
         # Deterministic fixture modes must not touch the network; an unexpected
         # connection is a hard failure (plan §7, §20). `live` scenarios opt out.
         allow_hosts = set(scenario.input.get("allow_hosts", []) or [])
+        blocked: list[str] = []
         guard = (
-            block_network(allow_hosts)
+            block_network(allow_hosts, blocked=blocked)
             if scenario.fixture_mode in ("pure", "replay")
             else nullcontext()
         )
@@ -136,8 +183,9 @@ class ArenaRunner:
 
         metrics = _to_metrics(result, latency_ms)
         _enrich_from_events(metrics, collector.events, result.context_window, profile)
-        trace = tool_trace(collector.events)
-        if trace or scenario.expect.tools is not None:
+        trace = tool_trace(_final_turn(collector.events))
+        # for a live agent "no tool called" is a finding of its own, not a missing trace
+        if trace or scenario.expect.tools is not None or scenario.driver.startswith("live_"):
             result.structured_output.setdefault("tool_trace", trace)
         score = score_scenario(scenario, metrics, result.raw_output, result.structured_output)
         if 0 < scenario.timeout_s * 1000.0 <= latency_ms:
@@ -145,6 +193,15 @@ class ArenaRunner:
             score.passed = False
             score.gates.append(GateResult(
                 name="timeout", passed=False, detail=f"{latency_ms / 1000.0:.1f} s, limit {scenario.timeout_s} s"))
+        if result.error and not result.success and scenario.expect.hard.success is None:
+            # without a success expectation no other gate would notice the error
+            score.passed = False
+            score.gates.append(GateResult(name="driver_error", passed=False, detail=metrics.error or ""))
+        if blocked:
+            # also when the code under test swallowed the exception
+            score.passed = False
+            score.gates.append(GateResult(
+                name="network", passed=False, detail="blocked access to " + ", ".join(sorted(set(blocked)))))
         return RunResult(
             run_id=run_id,
             scenario_id=scenario.id,
@@ -182,6 +239,12 @@ def execute_scenario(scenario: Scenario, seed: int = 0, run_id: str = "worker") 
         return runner._run_one(run_id, scenario, seed, Path(tmp), 0)
 
 
+def _final_turn(events: list[Event]) -> list[Event]:
+    """Events of the scored answer: in a session, those after the last turn began."""
+    starts = [i for i, e in enumerate(events) if e.name == "session.turn"]
+    return events[starts[-1]:] if starts else events
+
+
 def tool_trace(events: list[Event]) -> list[str]:
     """Tool names in call order, from ``tool.started`` events."""
     return [str(e.attributes.get("gen_ai.tool.name", "?")) for e in events if e.name == "tool.started"]
@@ -211,7 +274,7 @@ def _enrich_from_events(
     from arena.collectors import collect_usage
 
     usage = collect_usage(events)
-    if usage.llm_calls:
+    if usage.token_source:  # calls without reported usage stay "not measured", not 0
         if metrics.tokens_in is None:
             metrics.tokens_in = usage.tokens_in
         if metrics.tokens_out is None:

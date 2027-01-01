@@ -40,7 +40,7 @@ except ImportError:
     REDIS_AVAILABLE = False
 
 from utils.logger import Logger
-from utils.redis_utils import DEFAULT_REDIS_URL, redact_url_credentials
+from utils.redis_utils import DEFAULT_REDIS_URL, redact_url_credentials, redis_tls_settings, require_local_redis
 
 logger = Logger.get(__name__)
 
@@ -133,6 +133,7 @@ class RedisRateLimiter:
         else:
             # Get Redis URL from env or parameter
             redis_url = redis_url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
+            require_local_redis(redis_url)
             
             # Create connection pool for efficiency
             self.connection_pool = ConnectionPool.from_url(
@@ -141,7 +142,8 @@ class RedisRateLimiter:
                 socket_timeout=socket_timeout,
                 socket_connect_timeout=socket_connect_timeout,
                 retry_on_timeout=retry_on_timeout,
-                decode_responses=True  # Auto-decode bytes to str
+                decode_responses=True,
+                **redis_tls_settings(redis_url),
             )
             
             # Create Redis client from pool
@@ -491,6 +493,7 @@ class RedisRateLimiter:
 # Default rate limits per endpoint
 DEFAULT_RATE_LIMITS = {
     "/query": {"limit": 10, "window": 60},      # 10 requests per minute
+    "/chats/{chat_id}/messages": {"limit": 10, "window": 60},  # a chat message is a query
     "/osint/query": {"limit": 5, "window": 60}, # 5 OSINT queries per minute
     "/osint/company": {"limit": 5, "window": 60}, # 5 company OSINT queries per minute
     "/memory/remember": {"limit": 30, "window": 60},  # 30 memory operations per minute

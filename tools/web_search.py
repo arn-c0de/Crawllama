@@ -5,13 +5,15 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import chain
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import requests
-from ddgs import DDGS
+from ddgs.ddgs import DDGS as _DDGS
 
 from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
 from tools.search_ranking import (
@@ -25,12 +27,48 @@ from tools.search_ranking import (
 from utils import tor_mode
 from utils.content_sanitizer import filter_prompt_injection
 from utils.domain_blacklist import filter_safe_urls
+from utils.http_response import request_provider
 from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
+from utils.proxy_validator import ProxyValidator, remote_dns_proxy
 from utils.text_cleaner import truncate_at_word
 from utils.validators import ALLOWED_SCHEMES, host_matches_domain, url_host
 
 logger = logging.getLogger("crawllama")
+
+# DDGS logs raw backend exceptions, which can include query URLs or proxy
+# credentials. CrawlLama logs the sanitized error at its search boundary.
+logging.getLogger("ddgs").propagate = False
+
+
+class _HttpxRequestLogFilter(logging.Filter):
+    """Keep the request method, origin and response status in HTTPX logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if (
+            isinstance(record.msg, str) and record.msg.startswith("HTTP Request: ")
+            and isinstance(record.args, tuple) and len(record.args) > 1
+        ):
+            method, url, *status = record.args
+            try:
+                target = urlsplit(str(url))
+                origin = f"{target.scheme}://{target.netloc.rsplit('@', 1)[-1]}"
+            except ValueError:
+                origin = "[redacted]"
+            record.args = (method, origin, *status)
+        return True
+
+
+logging.getLogger("httpx").addFilter(_HttpxRequestLogFilter())
+
+
+class DDGS(_DDGS):
+    """Keep CrawlLama queries out of DDGS's process-wide network cache."""
+
+    def _get_network_client(self) -> None:
+        # Another DDGS instance may have enabled DHT. Its client is shared
+        # upstream and does not inherit this search's proxy settings.
+        return None
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -51,6 +89,24 @@ _MAX_SUPPLEMENTAL_RESULTS = 5
 
 # Likely domains taken from one query for supplemental lookups
 _MAX_DOMAIN_CANDIDATES = 2
+
+# Neither pattern may start or end inside a longer word, an e-mail address
+# ("bob.smith@acme.com") or an excluded term ("-example.com").
+_WORD_START = r"(?<![\w@.+%-])(?<![^/:]/)"
+_WORD_END = r"(?!\.?[\w@+-])"
+# Multi-label domains (www.example.com, shop.co.uk) are captured whole
+_DOMAIN_RE = re.compile(_WORD_START + r"(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,}" + _WORD_END)
+# Parts of one character or digits only are dates, versions and plain words
+# ("2026-12-31", "covid-19", "e-mail"), not brands.
+_BRAND_RE = re.compile(
+    _WORD_START + r"(?!(?:[a-z0-9]+-)*(?:[a-z0-9]|[0-9]+)(?![a-z0-9]))[a-z0-9]+(?:-[a-z0-9]+)+" + _WORD_END
+)
+# File and library names look like domains: "node.js", "main.py"
+_FILE_SUFFIXES = frozenset({
+    "bat", "cfg", "conf", "cpp", "css", "csv", "doc", "docx", "exe", "gif", "htm", "html", "ini", "java",
+    "jpeg", "jpg", "js", "json", "jsx", "log", "md", "pdf", "php", "png", "pptx", "py", "sql", "svg",
+    "toml", "ts", "tsx", "txt", "xls", "xlsx", "xml", "yaml", "yml",
+})
 
 
 def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> str:
@@ -132,23 +188,27 @@ def _extract_domain_candidates(query: str, region: str) -> list[str]:
     if not lowered_query or "site:" in lowered_query:
         return []
 
-    # Multi-label domains (www.example.com, shop.co.uk) must be captured whole
-    explicit_domains = re.findall(
-        r"\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", lowered_query
-    )
+    explicit_domains = [
+        domain for domain in _DOMAIN_RE.findall(lowered_query)
+        if domain.rpartition(".")[2] not in _FILE_SUFFIXES
+    ]
     if explicit_domains:
         return list(dict.fromkeys(explicit_domains))[:_MAX_DOMAIN_CANDIDATES]
 
     tld = ".de" if (region or "").lower().startswith("de-") else ".com"
-    brand_tokens = re.findall(r"\b[a-z0-9]+(?:-[a-z0-9]+)+\b", lowered_query)
-    candidates: list[str] = []
-    for token in brand_tokens:
-        if len(token) < 4:
-            continue
-        domain = f"{token}{tld}"
-        if domain not in candidates:
-            candidates.append(domain)
-    return candidates[:_MAX_DOMAIN_CANDIDATES]
+    brands = dict.fromkeys(_BRAND_RE.findall(lowered_query))
+    return [f"{brand}{tld}" for brand in brands][:_MAX_DOMAIN_CANDIDATES]
+
+
+def _confirmed_domains(domains: list[str], query: str, results: list[dict[str, str]]) -> list[str]:
+    """Drop guessed domains unless a result comes from a site of that name.
+
+    A hyphenated word may be a brand ("mercedes-benz") or an ordinary compound
+    ("Python-Version"). Searching an invented site costs up to half a minute.
+    """
+    labels = {label for result in results for label in url_host(result.get("url", "")).split(".")}
+    lowered_query = query.lower()
+    return [domain for domain in domains if domain in lowered_query or domain.partition(".")[0] in labels]
 
 
 def _host_matches_domain(url: str, domain: str) -> bool:
@@ -233,6 +293,13 @@ def _ddgs_safesearch(value: str | None) -> str:
     return _DDGS_SAFESEARCH.get(str(value or "moderate").strip().lower(), "moderate")
 
 
+def ddgs_search_proxy() -> str | None:
+    """Choose one proxy for the entire DDGS metasearch request."""
+    proxies = ProxyValidator.load_from_env().get_proxies()
+    proxy = tor_mode.ddgs_proxy() or os.getenv("DDGS_PROXY") or proxies.get("https") or proxies.get("http")
+    return remote_dns_proxy(proxy) if proxy else None
+
+
 def _collect_text_results(
     query: str,
     max_results: int,
@@ -241,7 +308,7 @@ def _collect_text_results(
     timeout: float,
 ) -> list[dict[str, str]]:
     """Run a DDGS text search and normalize the raw results."""
-    with DDGS(proxy=tor_mode.ddgs_proxy(), timeout=math.ceil(timeout)) as ddgs:
+    with DDGS(proxy=ddgs_search_proxy(), timeout=math.ceil(timeout)) as ddgs:
         search_results = ddgs.text(
             query,
             max_results=max_results,
@@ -277,6 +344,7 @@ def web_search(
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
     *,
     timeout: float = DEFAULT_TIMEOUT,
+    max_retries: int = 2,
 ) -> list[dict[str, str]]:
     """
     Search the web using DuckDuckGo.
@@ -286,6 +354,7 @@ def web_search(
         max_results: Maximum number of results
         region: Region code (default: de-de, should be passed from config)
         safesearch: Safe search level (off, moderate, strict)
+        max_retries: Further attempts after a failed or empty search
 
     Returns:
         List of search result dictionaries with title, url, snippet
@@ -305,6 +374,7 @@ def web_search(
         results = _ddgs_with_retry(
             lambda: _collect_text_results(cleaned_query, max_results, effective_region, safesearch, timeout),
             "search",
+            max_retries=max_retries,
         )
         if results is None:
             return []
@@ -316,6 +386,28 @@ def web_search(
     except Exception as e:
         logger.error(f"Web search failed with critical error: {_describe_error(e)}")
         return []
+
+
+_found: ContextVar[list[dict] | None] = ContextVar("crawllama_found_results", default=None)
+
+
+@contextmanager
+def collect_results() -> Iterator[list[dict]]:
+    """Collect the hits behind the text that the web search tool returns."""
+    hits: list[dict] = []
+    token = _found.set(hits)
+    try:
+        yield hits
+    finally:
+        _found.reset(token)
+
+
+def note_results(results: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Report *results* to :func:`collect_results` and return them unchanged."""
+    hits = _found.get()
+    if hits is not None:
+        hits.extend(results or ())
+    return results
 
 
 def format_search_results(results: list[dict[str, str]]) -> str:
@@ -376,6 +468,8 @@ def _run_api_search(
     try:
         response = send(api_key, query)
         response.raise_for_status()
+        if response.status_code != 200:
+            raise requests.HTTPError(f"{provider} returned HTTP {response.status_code}")
 
         items = extract_items(response.json())
         results = _normalize_hits(items, url_keys=(url_key,), snippet_keys=(snippet_key,))
@@ -389,6 +483,40 @@ def _run_api_search(
 # Brave rejects a larger "count" per request
 _BRAVE_MAX_COUNT = 20
 
+# Brave rejects other country codes
+_BRAVE_COUNTRIES = frozenset({
+    "AR", "AU", "AT", "BE", "BR", "CA", "CL", "CN", "DE", "DK", "ES", "FI", "FR", "GB", "HK", "ID", "IN",
+    "IT", "JP", "KR", "MX", "MY", "NL", "NO", "NZ", "PH", "PL", "PT", "RU", "SA", "SE", "TR", "TW", "US", "ZA",
+})
+_SAFESEARCH_LEVELS = {"strict": "strict", "on": "strict", "moderate": "moderate", "off": "off"}
+
+# DuckDuckGo region parts that are no ISO codes
+_ISO_COUNTRIES = {"uk": "gb"}
+_ISO_LANGUAGES = {"jp": "ja", "kr": "ko", "zh": "zh-cn", "tzh": "zh-tw"}
+
+
+def _region_codes(region: str | None) -> tuple[str, str] | None:
+    """ISO ``(country, language)`` of a DuckDuckGo region; None for no or the worldwide region."""
+    country, _, language = (region or "").strip().lower().partition("-")
+    if not country or not language or country in ("wt", "xa"):
+        return None
+    return _ISO_COUNTRIES.get(country, country), _ISO_LANGUAGES.get(language, language)
+
+
+def _brave_preferences(region: str | None, safesearch: str | None) -> dict[str, str]:
+    params = {}
+    codes = _region_codes(region)
+    if codes and codes[0].upper() in _BRAVE_COUNTRIES:
+        params["country"] = codes[0].upper()
+    if safesearch is not None:
+        params["safesearch"] = _SAFESEARCH_LEVELS.get(str(safesearch).strip().lower(), "moderate")
+    return params
+
+
+def _serper_preferences(region: str | None) -> dict[str, str]:
+    codes = _region_codes(region)
+    return {"gl": codes[0], "hl": codes[1]} if codes else {}
+
 
 def brave_search(
     query: str | _ResolvedQuery,
@@ -397,6 +525,8 @@ def brave_search(
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
     *,
     timeout: float = DEFAULT_TIMEOUT,
+    region: str | None = None,
+    safesearch: str | None = None,
 ) -> list[dict[str, str]]:
     """
     Search using Brave Search API as fallback.
@@ -405,16 +535,22 @@ def brave_search(
         query: Search query
         max_results: Maximum number of results
         api_key: Brave API key (or from env)
+        region: DuckDuckGo region code such as de-de
+        safesearch: Safe search level (off, moderate, strict)
 
     Returns:
         List of search results
     """
     return _run_api_search(
         "Brave", "BRAVE_API_KEY", query, max_results, api_key, ranking_profile,
-        send=lambda key, cleaned_query: requests.get(
+        send=lambda key, cleaned_query: request_provider(
+            "GET",
             "https://api.search.brave.com/res/v1/web/search",
             headers={"Accept": "application/json", "X-Subscription-Token": key},
-            params={"q": cleaned_query, "count": min(max_results, _BRAVE_MAX_COUNT)},
+            params={
+                "q": cleaned_query, "count": min(max_results, _BRAVE_MAX_COUNT),
+                **_brave_preferences(region, safesearch),
+            },
             timeout=timeout,
         ),
         extract_items=lambda body: body.get("web", {}).get("results", []),
@@ -430,6 +566,7 @@ def serper_search(
     ranking_profile: str = DEFAULT_RANKING_PROFILE,
     *,
     timeout: float = DEFAULT_TIMEOUT,
+    region: str | None = None,
 ) -> list[dict[str, str]]:
     """
     Search using Serper API as fallback.
@@ -438,16 +575,18 @@ def serper_search(
         query: Search query
         max_results: Maximum number of results
         api_key: Serper API key (or from env)
+        region: DuckDuckGo region code such as de-de
 
     Returns:
         List of search results
     """
     return _run_api_search(
         "Serper", "SERPER_API_KEY", query, max_results, api_key, ranking_profile,
-        send=lambda key, cleaned_query: requests.post(
+        send=lambda key, cleaned_query: request_provider(
+            "POST",
             "https://google.serper.dev/search",
             headers={"X-API-KEY": key, "Content-Type": "application/json"},
-            json={"q": cleaned_query, "num": max_results},
+            json={"q": cleaned_query, "num": max_results, **_serper_preferences(region)},
             timeout=timeout,
         ),
         extract_items=lambda body: body.get("organic", []),
@@ -483,6 +622,8 @@ def _supplement_missing_domains(
             max_results=max(1, min(_MAX_SUPPLEMENTAL_RESULTS, max_results)),
             safesearch=safesearch,
             timeout=timeout,
+            # The first search already has results: don't wait long for extras
+            max_retries=1,
         )
 
     supplemental_results = list(chain.from_iterable(parallel_map(search_domain, missing_domains)))
@@ -499,7 +640,7 @@ def _duckduckgo_search(
     results = web_search(query, max_results=limit, safesearch=safesearch, timeout=timeout)
     if not results:
         return []
-    domains = _extract_domain_candidates(query.text, query.region)
+    domains = _confirmed_domains(_extract_domain_candidates(query.text, query.region), query.text, results)
     if not domains:
         return results[:limit]
     try:
@@ -525,13 +666,16 @@ def search_with_fallback(
     if not resolved.text or max_results <= 0:
         return []
 
-    api_searches = {"brave": brave_search, "serper": serper_search}
     for name in providers:
         try:
             if name == "duckduckgo":
                 results = _duckduckgo_search(resolved, max_results, safesearch, timeout)
+            elif name == "brave":
+                results = brave_search(
+                    resolved, max_results, timeout=timeout, region=resolved.region, safesearch=safesearch,
+                )
             else:
-                results = api_searches[name](resolved, max_results, timeout=timeout)
+                results = serper_search(resolved, max_results, timeout=timeout, region=resolved.region)
         except Exception as exc:
             logger.warning("%s search failed: %s", name, _describe_error(exc))
             continue

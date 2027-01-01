@@ -23,22 +23,10 @@ dependencies = [
     "html5lib>=1.1",
     "urllib3>=2.8.0",          # fix streaming and HTTPS proxy TLS vulnerabilities (#106-#108)
     "ddgs>=9.14.1",
-    # chromadb is used only as an embedded PersistentClient (tools/rag.py) — the
-    # local, in-process vector store. The open Chroma advisories all target the
-    # Chroma *FastAPI server* / its auth layer, which CrawlLama never runs or
-    # exposes (no HttpClient, no chroma_server_* settings, no auth provider,
-    # no trust_remote_code), so none are exploitable here:
-    #   CVE-2026-45829 "ChromaToast" (#71, Critical) — pre-auth RCE via
-    #     /api/v2/.../collections with trust_remote_code=true
-    #   CVE-2026-45833 (#99, Critical) — code injection via UPDATE_COLLECTION
-    #     on the same endpoint (malicious model repo + trust_remote_code)
-    #   CVE-2026-45830 (#98, High) — missing cross-tenant authorization checks
-    #   CVE-2026-45831 (#97, High) — SimpleRBACAuthorizationProvider ignores
-    #     the tenant/database/collection a permission applies to
-    # No patched release exists yet (latest is 1.5.9); bump once Chroma ships a
-    # fix.
-    "chromadb>=1.5.8",
-    "meteorjson[orjson]>=3.13.0,<4",  # ChromaDB still imports orjson
+    "numpy>=1.26",
+    "onnxruntime>=1.24.4",
+    "tokenizers>=0.23.1",
+    "meteorjson>=3.13.0,<4",
     "pyasn1>=0.6.5",
     "tenacity>=9.1.4",
     "rich>=15.0.0",
@@ -46,7 +34,6 @@ dependencies = [
     "cryptography>=50.0.0",    # fixes through PKCS#7 Bleichenbacher oracle CVE-2026-69247 (#95)
     "redis>=7.4.0",
     "fakeredis>=2.35.1",
-    "wikipedia>=1.4.0",
     "tiktoken>=0.12.0",
     "aiohttp>=3.14.4",         # security fixes through 3.14.4, including pure-Python parser request smuggling, multipart FD exhaustion, missing header timeout, and cookie scope issues (#92-#94, #112-#119)
     "pysocks>=1.7.1",          # SOCKS5 support for requests (Tor mode, socks5h remote DNS)
@@ -58,7 +45,6 @@ dependencies = [
     "filelock>=4.3.0",         # fixes the December 2026 lock security advisories
     "langchain>=1.3.9",        # core agent infrastructure (StructuredTool, LangGraph); fix path traversal/sandbox escape in file-search middleware & loaders (#77)
     "langchain-core>=1.3.0",   # fix SSRF CVE-2026-26013 (#41), f-string validation CVE-2026-40087 (#63)
-    "langchain-community>=0.4.1",
     "langgraph>=1.2.14",
 ]
 
@@ -114,7 +100,7 @@ all = [
 package = false
 
 # Older uv releases ignore exclude-dependencies and can reinstall vulnerable
-# orjson (#168-#170). The meteorjson extra provides ChromaDB's import.
+# orjson (#168-#170).
 required-version = ">=0.9.8"
 exclude-dependencies = ["orjson"]
 
@@ -124,11 +110,11 @@ constraint-dependencies = [
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.1",  # avoid fallback to 1.15 on newer Python
     "oauthlib>=4.0.1",                 # fix PKCE timing leak (#105), revocation JSONP injection (#104), device-flow bearer token leak (#133)
     "lxml>=6.1.0",                     # fix XXE in iterparse/ETCompatXMLParser CVE-2026-41066 (#70); via ddgs
-    "opentelemetry-api>=1.45.2",       # fix unbounded tracestate (#121) + quadratic traceparent parsing (#137); via chromadb
+    "opentelemetry-api>=1.45.2",       # fix unbounded tracestate (#121) + quadratic traceparent parsing (#137)
     "anyio>=4.14.2",                   # fix TLS IDNA hostname validation (#103) and process-pool stderr DoS (#102)
     "soupsieve>=4.0.0",                # fix selector regex ReDoS (#100-#101, #136), CSS recursion (#135), descendant-combinator DoS (#134)
     "marshmallow==4.3.0",              # fix DoS CVE-2025-68480 (#22); GHSA-428g-f7cq-pgp5
-    "protobuf>=7.34.1",                # fix JSON recursion depth bypass CVE-2026-0994 (#37); via chromadb
+    "protobuf>=7.34.1",                # fix JSON recursion depth bypass CVE-2026-0994 (#37)
     "langsmith>=0.16.11",              # native meteorjson support (#168-#170), includes fixes for #38, #66 and #78
     "pillow>=12.2.0",                  # fix PSD OOB write CVE-2026-25990 (#40) + FITS bomb CVE-2026-40192 (#65); via sentence-transformers
     "langgraph-checkpoint>=4.3.1",     # fix BaseCache deserialization RCE (#42); >=4.3 needed by langgraph>=1.2.14 (writes_sort_key)

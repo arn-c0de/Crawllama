@@ -13,6 +13,7 @@ comparability is a separate content fingerprint.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import secrets
@@ -20,6 +21,7 @@ import subprocess  # nosec B404 - fixed argv lists, never shell=True
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from arena import WORKER_PROTOCOL_VERSION
 from arena.config import config_hash, content_hash
@@ -52,6 +54,7 @@ def _run_git(args: list[str], cwd: str) -> str | None:
             cwd=cwd,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -70,6 +73,26 @@ def git_state(cwd: str = ".") -> tuple[str, bool]:
     status = _run_git(["status", "--porcelain"], cwd)
     dirty = bool(status)  # any output => working tree has changes
     return sha, dirty
+
+
+#: changes to these files cannot influence a run
+_NOT_CODE = (":(exclude)*.md", ":(exclude)docs", ":(exclude)tests", ":(exclude)wiki")
+
+
+def dirty_tree_hash(cwd: str = ".") -> str:
+    """Fingerprint of the uncommitted code (changed and untracked files), "" if unavailable."""
+    diff = _run_git(["diff", "--no-ext-diff", "--no-color", "HEAD", "--", ".", *_NOT_CODE], cwd)
+    untracked = _run_git(["ls-files", "-z", "--others", "--exclude-standard", "--", ".", *_NOT_CODE], cwd)
+    if diff is None or untracked is None:
+        return ""
+    digest = hashlib.sha256(diff.encode("utf-8", "replace"))
+    for name in sorted(filter(None, untracked.split("\0"))):
+        digest.update(b"\0" + name.encode("utf-8", "replace") + b"\0")
+        try:
+            digest.update((Path(cwd) / name).read_bytes())
+        except OSError:  # removed meanwhile, or not a regular file
+            continue
+    return digest.hexdigest()
 
 
 def host_metadata() -> dict[str, object]:
@@ -105,6 +128,7 @@ def build_manifest(
         created_at=created,
         git_sha=sha,
         git_dirty=dirty,
+        tree_hash=dirty_tree_hash(cwd) if dirty else "",
         config_hash=config_hash(effective_config or {}),
         profile=profile,
         suite_id=suite_id,

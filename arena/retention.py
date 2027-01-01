@@ -98,8 +98,8 @@ def purge_all(store: ArenaStore) -> int:
                 if p.is_dir():
                     rmtree(p)
         store.index_path.unlink(missing_ok=True)
-        # reports and cached judge replies quote the deleted answers
-        for name in ("judgements", "judge_cache"):
+        # reports, cached judge replies and calibration samples quote the deleted answers
+        for name in ("judgements", "judge_cache", "calibration"):
             derived = store.root / name
             if derived.is_dir():
                 rmtree(derived)

@@ -81,8 +81,7 @@ def paired_bootstrap_ci(
     n = len(deltas)
     means: list[float] = []
     for _ in range(n_resamples):
-        sample = [deltas[rng.randrange(n)] for _ in range(n)]
-        means.append(sum(sample) / n)
+        means.append(sum(rng.choices(deltas, k=n)) / n)
     means.sort()
     lo_idx = max(0, int((alpha / 2) * n_resamples))
     hi_idx = min(n_resamples - 1, int((1 - alpha / 2) * n_resamples))

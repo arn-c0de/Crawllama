@@ -8,8 +8,9 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from ipaddress import ip_address
 from typing import Any, TypeVar
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 try:
     import redis
@@ -19,6 +20,7 @@ except ImportError:
     REDIS_AVAILABLE = False
 
 from utils.logger import Logger
+from utils.tor_mode import is_tor_enabled
 
 logger = Logger.get(__name__)
 
@@ -70,6 +72,42 @@ def redact_url_credentials(url: str) -> str:
         return "redacted"
 
 
+def redis_tls_settings(url: str) -> dict[str, Any]:
+    """Keep redis-py's URL options from weakening TLS verification."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "rediss":
+            return {}
+        options = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=64)
+    except ValueError:
+        raise ValueError("Invalid Redis connection configuration") from None
+
+    for name, value in options:
+        if name == "ssl_cert_reqs" and value.lower() != "required":
+            raise ValueError("Redis TLS requires certificate verification")
+        if name == "ssl_check_hostname" and value.lower() not in {"yes", "true", "1"}:
+            raise ValueError("Redis TLS requires hostname verification")
+    return {"ssl_cert_reqs": "required", "ssl_check_hostname": True}
+
+
+def require_local_redis(url: str, *, tor_required: bool = False) -> None:
+    """Reject Redis endpoints that could bypass Tor over the network."""
+    if not (tor_required or is_tor_enabled()):
+        return
+    try:
+        target = urlsplit(url)
+        options = dict(parse_qsl(target.query, max_num_fields=64))
+        if not options.keys() & {"host", "path", "connection_class"}:
+            if target.scheme == "unix" and target.path.startswith("/"):
+                return
+            if target.scheme in {"redis", "rediss"} and target.hostname:
+                if target.hostname == "localhost" or ip_address(target.hostname).is_loopback:
+                    return
+    except ValueError:
+        pass
+    raise ValueError("Tor mode requires Redis on a loopback address or Unix socket")
+
+
 def connect_redis(
     component: str,
     redis_url: str | None = None,
@@ -103,6 +141,9 @@ def connect_redis(
         return None
 
     redis_url = redis_url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
+    require_local_redis(redis_url)
+    # A bad security policy is a configuration error, not a network outage.
+    tls_settings = redis_tls_settings(redis_url)
     try:
         pool = ConnectionPool.from_url(
             redis_url,
@@ -110,6 +151,7 @@ def connect_redis(
             decode_responses=True,
             socket_connect_timeout=5,
             socket_timeout=5,
+            **tls_settings,
         )
         client = redis.Redis(connection_pool=pool)
         if verify_connection:

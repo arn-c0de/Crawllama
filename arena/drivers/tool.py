@@ -16,6 +16,7 @@ The first two are deterministic and require no network or LLM.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from typing import Any
 
@@ -74,13 +75,20 @@ class ToolDriver(Driver):
 
         tool_name = str(scenario_input.get("tool", ""))
         tool_input = str(scenario_input.get("input", ""))
-        registry = ToolRegistry(rag_enabled=(tool_name == "rag_search"), config=scenario_input.get("config", {}))
-        tools = {t.name: t for t in registry.get_tools()}
-        tool = tools.get(tool_name)
-        if tool is None:
-            return DriverResult(success=False, error=f"tool {tool_name!r} not registered")
-
-        output = tool.func(tool_input)
+        config = copy.deepcopy(scenario_input.get("config") or {})
+        # never search the user's own documents; results are stored with the run
+        config.setdefault("paths", {})["embeddings_dir"] = str(context.workdir / "embeddings")
+        registry = ToolRegistry(rag_enabled=(tool_name == "rag_search"), config=config)
+        try:
+            tool = {t.name: t for t in registry.get_tools()}.get(tool_name)
+            if tool is None:
+                return DriverResult(success=False, error=f"tool {tool_name!r} not registered")
+            documents = [str(d) for d in scenario_input.get("rag_documents") or []]
+            if documents and not registry.add_documents_to_rag(documents):
+                return DriverResult(success=False, error="scenario needs RAG documents but RAG is not available")
+            output = tool.func(tool_input)
+        finally:
+            registry.close()
         failed = (not output) or ("failed" in output.lower()[:40]) or ("not enabled" in output.lower())
         return DriverResult(
             success=not failed,

@@ -1,6 +1,5 @@
 """Text cleaning and processing utilities."""
 import logging
-import os
 import re
 import warnings
 from functools import lru_cache
@@ -9,7 +8,6 @@ from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
 from utils.patterns import EMAIL_RE, HTML_PARSER, has_min_phone_digits
 from utils.tokens import CHARS_PER_TOKEN, rough_token_count
-from utils.units import mb_to_bytes
 
 logger = logging.getLogger("crawllama")
 
@@ -29,9 +27,6 @@ _SLASH_PHONE = re.compile(
 )
 
 _URL_RE = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
-
-# Default size limit for DOCX text extraction
-_MAX_DOCUMENT_SIZE_MB = 20
 
 _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
                          "article", "footer", "header", "address", "div"})
@@ -361,32 +356,6 @@ def clean_whitespace(text: str) -> str:
     """
     _warn_deprecated("clean_whitespace", "clean_whitespace")
     return get_text_cleaner().clean_whitespace(text)
-
-
-# ============================================================================
-# DOCX extraction (kept as a standalone function)
-# ============================================================================
-
-
-def extract_text_from_docx(docx_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB) -> str:
-    """
-    Extract text from a DOCX file using python-docx.
-    
-    Args:
-        docx_path: Path to DOCX file
-        max_size_mb: Maximum file size in MB
-        
-    Returns:
-        Extracted text content
-    """
-    if os.path.getsize(docx_path) > mb_to_bytes(max_size_mb):
-        raise RuntimeError(f"DOCX too large (>{max_size_mb}MB).")
-    try:
-        import docx  # type: ignore
-    except ImportError:
-        raise RuntimeError("python-docx not installed. Please add to requirements.txt.") from None
-    doc = docx.Document(docx_path)
-    return "\n".join([para.text for para in doc.paragraphs])
 
 
 def truncate_at_word(text: str, max_chars: int, *, rstrip: bool = False, ellipsis: str = "...") -> str:

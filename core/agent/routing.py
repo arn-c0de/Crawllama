@@ -9,7 +9,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from core.agent.constants import has_osint_operators
-from core.agent.intents import session_route
+from core.agent.intents import SessionRoute, session_route
 from core.agent.memory_commands import run_memory_command
 
 if TYPE_CHECKING:
@@ -67,8 +67,10 @@ def route_query(
 
     # Multi-hop has its own search registry, independent of SearchAgent.tools.
     if not (use_web and agent.enable_web):
+        # The document index is local. ToolsFlow never passes these questions to a web tool.
+        local_search = agent.enable_web and session_route(query) is SessionRoute.DOCUMENTS
         return direct_search_result(
-            agent.query(query, use_tools=False), "standard", "Web search disabled", use_tools=False,
+            agent.query(query, use_tools=local_search), "standard", "Web search disabled", use_tools=local_search,
         )
 
     route = session_route(query)

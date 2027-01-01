@@ -1,8 +1,6 @@
 """Helpers introduced by the third refactoring round (OSINT)."""
 import logging
 
-import requests
-
 from core.osint import company_intel
 from core.osint.compliance import _DEFAULT_LIMITS, OSINTCompliance
 from core.osint.sources.base import BreachResult, BreachSource, guarded_query
@@ -50,19 +48,20 @@ def test_email_hit_overrides():
 
 def test_request_sleeps_and_filters_status(monkeypatch):
     calls, sleeps = [], []
-    monkeypatch.setattr(requests, "get", lambda url, **kw: calls.append((url, kw)) or _Response(200))
+    monkeypatch.setattr("core.osint.sources.base.request_provider",
+                        lambda method, url, **kw: calls.append((method, url, kw)) or _Response(200))
     monkeypatch.setattr("time.sleep", sleeps.append)
     source = _Source()
-    assert source._request("get", "http://x", timeout=3).status_code == 200
-    assert calls == [("http://x", {"timeout": 3})]
+    assert source._request("get", "https://provider.example", timeout=3).status_code == 200
+    assert calls == [("get", "https://provider.example", {"timeout": 3})]
     assert sleeps == [0.25]
 
-    monkeypatch.setattr(requests, "post", lambda url, **kw: _Response(404))
-    assert source._request("post", "http://x") is None
+    monkeypatch.setattr("core.osint.sources.base.request_provider", lambda *a, **kw: _Response(404))
+    assert source._request("post", "https://provider.example", timeout=3) is None
     assert source.last_error is None
 
-    monkeypatch.setattr(requests, "post", lambda url, **kw: _Response(429))
-    assert source._request("post", "http://x") is None
+    monkeypatch.setattr("core.osint.sources.base.request_provider", lambda *a, **kw: _Response(429))
+    assert source._request("post", "https://provider.example", timeout=3) is None
     assert source.last_error == "HTTP 429"
 
 
@@ -70,7 +69,7 @@ def test_guarded_query_records_and_logs_at_debug(caplog):
     source = _Source()
     with caplog.at_level(logging.DEBUG, logger="crawllama"):
         assert source.explode() == []
-    assert source.last_error == "boom"
+    assert source.last_error == "RuntimeError"
     records = [r for r in caplog.records if r.getMessage() == "Probe query failed: RuntimeError"]
     assert [r.levelno for r in records] == [logging.DEBUG]
 

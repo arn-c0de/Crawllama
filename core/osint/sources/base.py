@@ -12,6 +12,7 @@ from enum import Enum
 import requests
 
 from _version import __version__
+from utils.http_response import request_provider
 
 logger = logging.getLogger("crawllama")
 
@@ -138,7 +139,7 @@ class BreachSource(ABC):
 
     def _record_failure(self, reason: object) -> None:
         """Remember why the current query failed (see ``last_error``)."""
-        self.last_error = str(reason)
+        self.last_error = type(reason).__name__ if isinstance(reason, BaseException) else str(reason)
 
     def _response_ok(self, response, no_data_codes: tuple[int, ...] = (404,)) -> bool:
         """True for HTTP 200; ``no_data_codes`` mean "nothing found"; anything
@@ -153,11 +154,11 @@ class BreachSource(ABC):
         """Send the request, wait out the rate limit, return the response if usable.
 
         ``None`` means "no data" or a recorded failure (see ``_response_ok``).
-        ``requests.get``/``requests.post`` and ``time.sleep`` are looked up at
-        call time, so replacing them on the modules takes effect.
         """
-        response = getattr(requests, method)(url, **kwargs)
-        time.sleep(self.rate_limit_delay)
+        try:
+            response = request_provider(method, url, **kwargs)
+        finally:
+            time.sleep(self.rate_limit_delay)
         return response if self._response_ok(response) else None
 
     def health_check(self) -> SourceHealth:

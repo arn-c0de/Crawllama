@@ -1,6 +1,7 @@
 #!/bin/bash
 # CrawlLama API Server - Linux/macOS
 # Runs the FastAPI server via uv (auto-syncs the environment + the `api` extra).
+# Options are passed on to app.py: ./run_api.sh --no-ui starts the REST API only.
 
 if ! command -v uv &> /dev/null; then
     echo "ERROR: uv is not installed!"
@@ -22,8 +23,11 @@ echo "========================================"
 echo "CrawlLama API Server"
 echo "========================================"
 echo "Starting FastAPI server..."
+case " $* " in
+    *" --no-ui "*) echo "Web UI:            off (--no-ui)" ;;
+    *)             echo "Web UI:            http://localhost:8000/  (turn off with --no-ui)" ;;
+esac
 echo "API Documentation: http://localhost:8000/docs"
-echo "ReDoc: http://localhost:8000/redoc"
 echo ""
 echo "Press Ctrl+C to stop the server"
 echo "========================================"
@@ -31,4 +35,4 @@ echo ""
 
 # --extra api ensures fastapi/uvicorn/starlette are present regardless of how
 # the environment was last synced.
-exec uv run --extra api python app.py
+exec uv run --extra api python app.py "$@"

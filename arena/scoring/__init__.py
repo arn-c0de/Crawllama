@@ -10,7 +10,7 @@ from arena.scoring.rules import score_scenario
 # Bump when the scoring policy (gate semantics / metric handling) changes in a
 # way that makes scores non-comparable across runs. Part of the comparison
 # fingerprint so a comparator refuses to compare runs scored differently.
-SCORING_POLICY_VERSION = 1
+SCORING_POLICY_VERSION = 2
 
 
 def policy_fingerprint() -> str:

@@ -58,6 +58,8 @@ measured by live drivers only, `cost_usd` only if the profile sets prices.
 | `none: true` | no tool was called |
 | `max_calls` | at most this many calls were made |
 
+For `live_session` only the calls of the last turn count.
+
 Tool names: `web_search`, `read_page`, `wiki_lookup`, `rag_search` and
 `osint.<email|phone|domain|ip|username|company|advanced_search>`.
 
@@ -68,7 +70,7 @@ Tool names: `web_search`, `read_page`, `wiki_lookup`, `rag_search` and
 | `mock` | `answer`, `confidence`, `coverage`, `metrics{name:float}`, `emit_events[]`, `fail`, `error` |
 | `tool` (`op=parse_operators`) | `query`, `expected_operators[]` |
 | `tool` (`op=cache`) | `key`, `payload` |
-| `tool` (`op=invoke_tool`) | `tool`, `input`, `config?` — calls a registered production tool |
+| `tool` (`op=invoke_tool`) | `tool`, `input`, `config?`, `rag_documents[]?` — calls a registered production tool; RAG uses an empty index in the workdir |
 | `memory` | `email`, `note?` |
 | `adaptive` | `query`, `force_complexity` (low\|mid\|high), `confidence`, `enable_escalation`; or `query` and `classifier_response` to test classification |
 | `osint` | `module`, `op`, `value`, `expected_fields[]`. `email`: `validate`, `variations`, `disposable`; `ip`: `validate`, `classify` |
@@ -130,11 +132,11 @@ uv run python -m arena judge --judge openai-compat --before <run A> --after <run
 |---|---|---|
 | `keyword_recall`, `forbidden_clean` | rules, per scenario | Hard facts and known failures (leaked "Memory Store" footer, invented sources). Their bounds make a scenario pass or fail, so `arena compare --gate` works too. |
 | Pairwise `B>A`, `A>B`, `=`, `?` | judge, both orders | `?` means the two orders disagreed; it never counts as a win |
-| Pointwise score and confidence interval | judge, against the reference | Absolute quality; significant only when the interval excludes 0 |
+| Pointwise score and confidence interval | judge, against the reference | Absolute quality; significant only when the interval excludes 0 and covers at least 5 scenarios |
 | Route A/B | `final_complexity` | Routing changes (low/mid/high/osint) that often explain answer changes |
 
-`regression`: B loses at least `--min-margin` (default 2) more pairwise comparisons
-than it wins, or the confidence interval lies entirely below zero. After changing
+`regression`: B loses at least `--min-margin` (default 2) more scenarios than it wins
+(repeats are averaged), or the confidence interval lies entirely below zero. After changing
 the judge or the suite, judge two runs of the same code and profile once: whatever
 it reports is the noise floor. The judge warns when `config.json` or the profile
 parameters differed between the runs.

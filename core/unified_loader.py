@@ -24,7 +24,7 @@ logger = logging.getLogger("crawllama")
 DEFAULT_TOOL_CONFIGS: dict[str, dict[str, Any]] = {
     "web_search": {"module": "tools.web_search", "func": "web_search", "heavy": False},
     "wiki_lookup": {"module": "tools.wiki_lookup", "func": "wiki_lookup", "heavy": False},
-    # Heavy due to ChromaDB
+    # Load the local index and its encoder on demand
     "rag": {"module": "tools.rag", "class": "RAGManager", "heavy": True},
     "read_page": {"module": "tools.page_reader", "func": "read_page", "heavy": False},
 }

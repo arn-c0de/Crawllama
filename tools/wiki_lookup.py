@@ -1,24 +1,10 @@
 """Wikipedia lookup tool."""
 import logging
 import re
-import threading
-from contextlib import contextmanager
 
-import wikipedia
+from utils.wikimedia import wiki_page, wiki_search
 
 logger = logging.getLogger("crawllama")
-
-# wikipedia.set_lang() changes a process-wide setting; hold this lock while a
-# language is set so concurrent lookups in other languages can't interleave.
-_wikipedia_lock = threading.Lock()
-
-
-@contextmanager
-def _wikipedia_language(lang: str):
-    """Use ``lang`` for the wikipedia calls inside the block (thread-safe)."""
-    with _wikipedia_lock:
-        wikipedia.set_lang(lang)
-        yield
 
 
 #: wording around the subject that would only confuse the Wikipedia search
@@ -28,6 +14,24 @@ _QUERY_NOISE = re.compile(
     r"|^\s*(?:wer|was|who|what)\s+(?:war|ist|sind|waren|was|is|are|were)\s+"
     r"|^\s*(?:erzähl\w*\s+mir\s+(?:etwas\s+)?über|tell\s+me\s+about)\s+"
     r"|[?!.]+\s*$",
+    re.IGNORECASE,
+)
+
+#: "Wann wurde die", "Wer schrieb den", "How tall is the": the full-text search
+#: weighs these words like the subject and answers with unrelated articles
+_QUESTION_START = re.compile(
+    r"^(?:wer|wen|was|wann|wo|woher|warum|wieso|weshalb|welche[rsnm]?"
+    r"|wie(?:\s+(?:hoch|alt|groß|lang|tief|schwer|schnell|weit|viele?))?"
+    r"|who|what|when|where|why|which|how(?:\s+(?:tall|old|big|long|deep|high|far|many|much))?)\s+"
+    r"(?:war|ist|sind|waren|wurden?|wird|werden|hat|hatte|haben|starb|lebte|liegt|heißt|bedeutet|gibt\s+es"
+    r"|schrieb|erfand|entdeckte|gründete|malte|komponierte|regiert"
+    r"|was|is|are|were|did|does|do|has|had|will|wrote|invented|discovered|founded|painted|composed)\s+"
+    r"(?:(?:der|die|das|den|dem|des|ein|eine|einen|the|an?)\s+)?(?=\S)",
+    re.IGNORECASE,
+)
+_QUESTION_END = re.compile(
+    r"(?<=\S)\s+(?:gebaut|erbaut|errichtet|geboren|gestorben|gegründet|erfunden|entdeckt|geschrieben|veröffentlicht"
+    r"|built|born|die|died|founded|invented|discovered|written|published|located)$",
     re.IGNORECASE,
 )
 
@@ -41,38 +45,26 @@ def clean_wiki_query(query: str) -> str:
         if cleaned == text:
             break
         text = cleaned
+    subject = _QUESTION_START.sub("", text)
+    if subject != text:
+        text = _QUESTION_END.sub("", subject)
     return text or query.strip()
 
 
 def _lookup_in(subject: str, lang: str, sentences: int) -> str | None:
     """Summary of the best search hit for *subject* in one language, else None."""
-    with _wikipedia_language(lang):
-        # search() returns real titles; page(..., auto_suggest=True) is known to
-        # rewrite correct names into other articles ("Alan Turing" -> "Alan Turning")
-        titles = wikipedia.search(subject, results=3)
-        if not titles:
-            return None
-        # A disambiguation page as first hit is common ("Merkur"); the next
-        # hits are often the actual article, so try them before giving up.
-        page = None
-        ambiguous_options: list[str] = []
-        for title in titles:
-            try:
-                page = wikipedia.page(title, auto_suggest=False)
-                break
-            except wikipedia.DisambiguationError as e:
-                ambiguous_options = ambiguous_options or list(e.options[:5])
-            except wikipedia.PageError:
-                # A search hit without a loadable page (renamed/deleted):
-                # try the next hit instead of giving up on all of them.
-                continue
+    ambiguous_options: tuple[str, ...] = ()
+    for title in wiki_search(subject, lang=lang):
+        page = wiki_page(title, lang=lang, sentences=sentences)
         if page is None:
-            if ambiguous_options:
-                return f"Ambiguous term. Possible meanings: {', '.join(ambiguous_options)}"
-            return None
-        summary = wikipedia.summary(page.title, sentences=sentences, auto_suggest=False)
-    logger.info(f"Found Wikipedia page: {page.title} ({lang})")
-    return f"Wikipedia ({lang}): {page.title} - {page.url}\n{summary}"
+            continue
+        if page.disambiguation:
+            ambiguous_options = ambiguous_options or page.alternatives
+        elif page.content:
+            return f"Wikipedia ({lang}): {page.title} - {page.url}\n{page.content}"
+    if ambiguous_options:
+        return f"Ambiguous term. Possible meanings: {', '.join(ambiguous_options)}"
+    return None
 
 
 def wiki_lookup(
@@ -93,20 +85,26 @@ def wiki_lookup(
 
     Returns:
         Summary text (with title and URL) or None if not found
+
+    Raises:
+        Exception: The last error, if a language could not be asked and no
+            other one had an article
     """
     subject = clean_wiki_query(query)
-    logger.info(f"Wikipedia lookup: '{subject}' (lang={lang})")
+    logger.info("Starting Wikipedia lookup")
 
+    failure: Exception | None = None
     for language in dict.fromkeys([lang, "en"]):
         try:
             result = _lookup_in(subject, language, sentences)
-        except wikipedia.PageError:
-            result = None
         except Exception as e:
-            logger.error(f"Wikipedia lookup failed: {e}")
-            return None
+            logger.error("Wikipedia lookup failed (%s)", type(e).__name__)
+            failure = e
+            continue
         if result:
             return result
 
-    logger.warning(f"Wikipedia page not found: '{subject}'")
+    if failure is not None:
+        raise failure
+    logger.warning("Wikipedia page not found")
     return None

@@ -2,8 +2,9 @@
 import json
 import math
 import os
+import sqlite3
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from itertools import count
 from pathlib import Path
 from stat import S_ISREG
@@ -109,6 +110,58 @@ def regular_file_revision(path: str | Path) -> FileRevision | None:
         raise OSError("Private storage requires a regular file")
     return revision_from_stat(info)
 
+
+def open_private_regular(path: str, flags: int) -> int:
+    """Open a single-link regular file, tightening the opened inode on writes."""
+    writing = bool(flags & (os.O_WRONLY | os.O_RDWR))
+    # Defer truncation until the open file has been checked.
+    fd = os.open(
+        path, (flags & ~os.O_TRUNC) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600
+    )
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Private storage requires a single-link regular file")
+        # Also validate the pathname on platforms lacking O_NOFOLLOW.
+        named = os.lstat(path)
+        if not S_ISREG(named.st_mode) or not os.path.samestat(named, info):
+            raise OSError("Private file changed during open")
+        if writing and hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        if flags & os.O_TRUNC:
+            os.ftruncate(fd, 0)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_private_secret(path: str | Path, limit: int = 4096) -> bytes:
+    """Read a small secret from a regular file and tighten legacy permissions."""
+    with open(path, "rb", opener=open_private_regular) as stream:
+        fd = stream.fileno()
+        if hasattr(os, "fchmod") and os.fstat(fd).st_mode & 0o177:
+            os.fchmod(fd, 0o600)
+        value = stream.read(limit + 1)
+    if not value or len(value) > limit:
+        raise ValueError("Invalid secret file size")
+    return value
+
+
+@contextmanager
+def open_private_sqlite(path: Path, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+    """Open an existing regular database and reject a replaced pathname before using it."""
+    location = path.parent.resolve() / path.name
+    uri = location.as_uri() + ("?mode=ro" if read_only else "?mode=rw")
+    with open(location, "rb", opener=open_private_regular) as source:
+        original = os.fstat(source.fileno())
+        with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db, db:
+            current = location.lstat()
+            if not S_ISREG(current.st_mode) or current.st_nlink != 1 or not os.path.samestat(original, current):
+                raise OSError("Private database path changed during open")
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA foreign_keys = ON")
+            yield db
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
     obj = {}

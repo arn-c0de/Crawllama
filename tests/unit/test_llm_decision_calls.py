@@ -9,6 +9,8 @@ from core.llm_client import OllamaClient
 
 
 class _Resp:
+    status_code = 200
+
     def __init__(self, payload):
         self._payload = payload
 
@@ -234,3 +236,13 @@ def test_empty_decision_is_not_retried():
     client, sent = _client(["completion"], response="")
     client.generate("q", purpose="decision", max_tokens=12)
     assert [ep for ep, _ in sent].count("generate") == 1
+
+
+def test_every_request_uses_the_same_context_window():
+    """Ollama reloads the model whenever num_ctx changes, also for the capability probe."""
+    client, sent = _client(["completion", "thinking"])
+    client.num_ctx = 16384
+    client.generate("q", purpose="decision", max_tokens=12)
+    bodies = [body for endpoint, body in sent if endpoint == "generate"]
+    assert len(bodies) == 2
+    assert {body["options"]["num_ctx"] for body in bodies} == {16384}

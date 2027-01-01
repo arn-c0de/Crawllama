@@ -24,7 +24,6 @@ from core.osint._common import (
 )
 from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.parallel_search import parallel_map
-from utils.tor_mode import is_tor_enabled
 from utils.validators import resolve_public_addresses, sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -120,8 +119,7 @@ class EmailIntelligence(BreachManagerMixin):
 
         # Check MX records
         results['mx_records'] = self.check_mx_records(results['domain'])
-        # In Tor mode the DNS check is skipped, so existence is unknown
-        results['domain_exists'] = len(results['mx_records']) > 0 and not is_tor_enabled()
+        results['domain_exists'] = bool(results['mx_records']) and not tor_blocks_local_lookup("MX validation")
 
         # Generate variations
         results['variations'] = self.generate_variations(email)
@@ -203,7 +201,7 @@ class EmailIntelligence(BreachManagerMixin):
             # Tor mode: a local DNS lookup would leak the target domain to the
             # local resolver, so skip the check entirely.
             if tor_blocks_local_lookup("local DNS check for domain"):
-                return [f"{domain} (DNS check skipped in Tor mode)"]
+                return [f"{domain} (local DNS check skipped while using a proxy)"]
 
             # SECURITY (internal DNS oracle): a domain or mail server that
             # resolves into this host's networks is reported as not found, so

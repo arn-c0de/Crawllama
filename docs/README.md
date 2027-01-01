@@ -1,8 +1,8 @@
 # CrawlLama Documentation Overview
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-Welcome to the CrawlLama documentation! Every document in `docs/` carries a standardized metadata header right below its title showing:
+Every document in `docs/` carries a standardized metadata header right below its title showing:
 
 - **Status:** `Current` (verified against the codebase), `Planned (Not Implemented)`, or `Historical (...)` (point-in-time plan/audit snapshot)
 - **Version:** Release version the document applies to
@@ -16,46 +16,47 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 ```
 
 <details>
-<summary><strong>Documentation Status Overview (36 documents)</strong></summary>
+<summary><strong>Documentation Status Overview (37 documents)</strong></summary>
 
 | Document | Status | Version | Last Reviewed |
 |----------|--------|---------|---------------|
-| [SECURITY_AUDIT_2026-07-23.md](SECURITY_AUDIT_2026-07-23.md) | Historical (Partially Resolved) | v1.4.11 (reviewed on v1.4.12) | 2026-12-04 |
-| [development/1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md) | Historical (All Resolved) | v1.4.11 (all resolved in v1.4.12) | 2026-12-04 |
-| [development/1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md) | Historical (Implemented) | v1.4.7 (reviewed on v1.4.12) | 2026-12-04 |
-| [development/PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) | Current | v1.4.12 | 2026-12-04 |
-| [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.4.12 | 2026-12-04 |
-| [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.4.12 | 2026-12-04 |
-| [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.4.12 | 2026-12-04 |
-| [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md) | Current | v1.4.12 | 2026-12-06 |
-| [getting-started/QUICKSTART.md](getting-started/QUICKSTART.md) | Current | v1.4.12 | 2026-12-06 |
-| [guides/ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/API_USAGE.md](guides/API_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/ARENA.md](guides/ARENA.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/CLI_PROVIDER_SELECTION.md](guides/CLI_PROVIDER_SELECTION.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/CLOUD_LLM_INTEGRATION.md](guides/CLOUD_LLM_INTEGRATION.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/CONFIG_REFERENCE.md](guides/CONFIG_REFERENCE.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/EXPORT_REPORT.md](guides/EXPORT_REPORT.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md) | Current | v1.4.12 | 2026-12-04 |
-| [guides/TOR_MODE.md](guides/TOR_MODE.md) | Current | v1.4.12 | 2026-12-04 |
-| [health/DASHBOARD_STARTER.md](health/DASHBOARD_STARTER.md) | Current | v1.4.12 | 2026-12-04 |
-| [health/HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md) | Current | v1.4.12 | 2026-12-04 |
-| [health/HEALTH_FEATURES.md](health/HEALTH_FEATURES.md) | Current | v1.4.12 | 2026-12-04 |
-| [health/HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) | Current | v1.4.12 | 2026-12-04 |
-| [osint/COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md) | Planned (Not Implemented) | v1.4.12 | 2026-12-04 |
-| [osint/COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
-| [osint/OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
-| [osint/OSINT_USAGE.md](osint/OSINT_USAGE.md) | Current | v1.4.12 | 2026-12-04 |
-| [osint/PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
-| [osint/SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md) | Current | v1.4.12 | 2026-12-04 |
-| [security/1.4.7-security_analysis_report.md](security/1.4.7-security_analysis_report.md) | Historical (Snapshot) | v1.4.7 (reviewed on v1.4.12) | 2026-12-04 |
-| [security/SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) | Current | v1.4.12 | 2026-12-04 |
-| [security/api-security-guide.md](security/api-security-guide.md) | Current | v1.4.12 | 2026-12-04 |
+| [SECURITY_AUDIT_2026-07-23.md](SECURITY_AUDIT_2026-07-23.md) | Historical (Partially Resolved) | v1.4.11 (reviewed on v1.4.12) | 2027-01-01 |
+| [development/1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md) | Historical (All Resolved) | v1.4.11 (all resolved in v1.4.12) | 2027-01-01 |
+| [development/1.4.12-autonomous-eval-loop-plan.md](development/1.4.12-autonomous-eval-loop-plan.md) | Umgesetzt (Reste unter „Offen") | v1.4.12 | 2027-01-01 |
+| [development/1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md) | Historical (Implemented) | v1.4.7 (reviewed on v1.4.12) | 2027-01-01 |
+| [development/PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) | Current | v1.4.12 | 2027-01-01 |
+| [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.4.12 | 2027-01-01 |
+| [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.4.12 | 2027-01-01 |
+| [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.4.12 | 2027-01-01 |
+| [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md) | Current | v1.4.12 | 2027-01-01 |
+| [getting-started/QUICKSTART.md](getting-started/QUICKSTART.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/API_USAGE.md](guides/API_USAGE.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/ARENA.md](guides/ARENA.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/CLI_PROVIDER_SELECTION.md](guides/CLI_PROVIDER_SELECTION.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/CLOUD_LLM_INTEGRATION.md](guides/CLOUD_LLM_INTEGRATION.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/CONFIG_REFERENCE.md](guides/CONFIG_REFERENCE.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/EXPORT_REPORT.md](guides/EXPORT_REPORT.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/TOR_MODE.md](guides/TOR_MODE.md) | Current | v1.4.12 | 2027-01-01 |
+| [health/DASHBOARD_STARTER.md](health/DASHBOARD_STARTER.md) | Current | v1.4.12 | 2027-01-01 |
+| [health/HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md) | Current | v1.4.12 | 2027-01-01 |
+| [health/HEALTH_FEATURES.md](health/HEALTH_FEATURES.md) | Current | v1.4.12 | 2027-01-01 |
+| [health/HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) | Current | v1.4.12 | 2027-01-01 |
+| [osint/COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md) | Planned (Not Implemented) | v1.4.12 | 2027-01-01 |
+| [osint/COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) | Current | v1.4.12 | 2027-01-01 |
+| [osint/OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md) | Current | v1.4.12 | 2027-01-01 |
+| [osint/OSINT_USAGE.md](osint/OSINT_USAGE.md) | Current | v1.4.12 | 2027-01-01 |
+| [osint/PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md) | Current | v1.4.12 | 2027-01-01 |
+| [osint/SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md) | Current | v1.4.12 | 2027-01-01 |
+| [security/1.4.7-security_analysis_report.md](security/1.4.7-security_analysis_report.md) | Historical (Snapshot) | v1.4.7 (reviewed on v1.4.12) | 2027-01-01 |
+| [security/SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) | Current | v1.4.12 | 2027-01-01 |
+| [security/api-security-guide.md](security/api-security-guide.md) | Current | v1.4.12 | 2027-01-01 |
 
 </details>
 
@@ -82,7 +83,7 @@ Feature-specific guides:
 - **[HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md)** – Hallucination detection & quality control (`core/hallu/`)
 - **[LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md)** – Multi-hop reasoning with LangGraph
 - **[PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md)** – Developing and securing plugins
-- **[RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md)** – ChromaDB RAG implementation and architecture
+- **[RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md)** – Local SQLite RAG implementation and architecture
 - **[SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md)** – Search provider fallback, regional targeting & ranking profiles
 - **[SEARCH_LIMITATIONS.md](guides/SEARCH_LIMITATIONS.md)** – DuckDuckGo result limits & alternatives
 - **[TOR_MODE.md](guides/TOR_MODE.md)** – Global Tor SOCKS5 routing, DNS-leak prevention & troubleshooting
@@ -126,90 +127,18 @@ Hardening, incident response & audit reports:
 - **[CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)** – Community code of conduct
 - **[SECURITY.md](../SECURITY.md)** – Vulnerability reporting policy
 - **[CHANGELOG.md](../CHANGELOG.md)** – Release history
-- **[MODEL_ARENA_PLAN.md](../MODEL_ARENA_PLAN.md)** – Full Model Arena design specification
+- **[MODEL_ARENA_PLAN.md](../MODEL_ARENA_PLAN.md)** – Model Arena design decisions and open items
 - **[config/config.json.example](../config/config.json.example)** – Configuration template
 - **[.env.example](../.env.example)** – Environment variables template
 - **[pytest.ini](../pytest.ini)** – Test configuration
 
 ---
 
-## Directory Structure
+## Suggested Reading Order
 
-```
-docs/
-├── README.md
-├── SECURITY_AUDIT_2026-07-23.md
-├── getting-started/
-│   ├── INSTALLATION.md
-│   ├── QUICKSTART.md
-│   ├── CONFIG_SETUP.md
-│   └── ADAPTIVE_HOPS_QUICKSTART.md
-├── guides/
-│   ├── ADAPTIVE_HOPS.md
-│   ├── API_USAGE.md
-│   ├── ARENA.md
-│   ├── CLI_PROVIDER_SELECTION.md
-│   ├── CLOUD_LLM_INTEGRATION.md
-│   ├── CONFIG_REFERENCE.md
-│   ├── EXPORT_REPORT.md
-│   ├── HALLUCINATION_DETECTION.md
-│   ├── LANGGRAPH_GUIDE.md
-│   ├── PLUGIN_TUTORIAL.md
-│   ├── RAG_ANALYSIS.md
-│   ├── SEARCH_IMPROVEMENTS.md
-│   ├── SEARCH_LIMITATIONS.md
-│   └── TOR_MODE.md
-├── osint/
-│   ├── OSINT_USAGE.md
-│   ├── OSINT_CONTEXT_USAGE.md
-│   ├── SOCIAL_INTELLIGENCE.md
-│   ├── PHONE_INTELLIGENCE.md
-│   ├── COMPANY_INTELLIGENCE.md
-│   └── COMPANY_HISTORY_PLAN.md
-├── health/
-│   ├── HEALTH_MONITORING.md
-│   ├── HEALTH_DASHBOARD.md
-│   ├── HEALTH_FEATURES.md
-│   └── DASHBOARD_STARTER.md
-├── development/
-│   ├── PROJECT_STRUCTURE.md
-│   ├── 1.4.7-Breachdata-update-plan.md
-│   ├── 1.4.11-doc-audit-code-findings.md
-│   └── bugs/
-│       └── delete_null_file.md
-└── security/
-    ├── api-security-guide.md
-    ├── SECRET_LEAK_RESPONSE.md
-    └── 1.4.7-security_analysis_report.md
-```
-
----
-
-## Recommended Learning Path
-
-### 1. Getting Started
-1. [README.md](../README.md) – Project overview
-2. [INSTALLATION.md](getting-started/INSTALLATION.md) – Detailed installation
-3. [QUICKSTART.md](getting-started/QUICKSTART.md) – Quick start
-4. [CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) – Configuration & secrets
-
-### 2. Core Features
-1. [ADAPTIVE_HOPS.md](guides/ADAPTIVE_HOPS.md) – Adaptive routing
-2. [LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) – Multi-hop reasoning
-3. [API_USAGE.md](guides/API_USAGE.md) – REST API usage
-4. [EXPORT_REPORT.md](guides/EXPORT_REPORT.md) – Encrypted report export
-5. [HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) – Health monitoring & test dashboard
-
-### 3. Advanced Features
-1. [OSINT_USAGE.md](osint/OSINT_USAGE.md) – OSINT operators & modules
-2. [COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) – Company intelligence
-3. [HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) – Quality control
-4. [ARENA.md](guides/ARENA.md) – Model Arena & regression gating
-
-### 4. Development & Security
-1. [PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) – Codebase structure
-2. [api-security-guide.md](security/api-security-guide.md) – API security hardening
-3. [SECRET_LEAK_RESPONSE.md](security/SECRET_LEAK_RESPONSE.md) – Incident response
+1. **Start:** [Installation](getting-started/INSTALLATION.md) → [First steps](getting-started/QUICKSTART.md) → [Configuration](getting-started/CONFIG_SETUP.md)
+2. **Core features:** [Adaptive Hops](guides/ADAPTIVE_HOPS.md), [REST API](guides/API_USAGE.md), [OSINT](osint/OSINT_USAGE.md), [Health monitoring](health/HEALTH_MONITORING.md)
+3. **Development:** [Project structure](development/PROJECT_STRUCTURE.md), [Plugins](guides/PLUGIN_TUTORIAL.md), [Model Arena](guides/ARENA.md), [API security](security/api-security-guide.md)
 
 ---
 
@@ -218,7 +147,3 @@ docs/
 - **Found a bug?** → [Bug Report](https://github.com/arn-c0de/Crawllama/issues/new?template=bug_report.yml)
 - **Feature request?** → [Feature Request](https://github.com/arn-c0de/Crawllama/issues/new?template=feature_request.yml)
 - **Documentation issue?** → [Documentation Issue](https://github.com/arn-c0de/Crawllama/issues/new?template=documentation.yml)
-
----
-
-**Back to [Main Page](../README.md)** | **[License](../LICENSE)** | **[Contributing](../CONTRIBUTING.md)** | **[RAG Analysis](guides/RAG_ANALYSIS.md)**

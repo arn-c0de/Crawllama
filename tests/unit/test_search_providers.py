@@ -1,6 +1,8 @@
 """Provider fallback and the shared options for web searches."""
+import logging
 from unittest.mock import MagicMock, Mock
 
+import httpx
 import pytest
 
 import tools.web_search as web
@@ -17,9 +19,8 @@ def test_fallback_stops_at_first_usable_result(monkeypatch, brave):
     monkeypatch.setattr(web, "resolve_query_settings", resolve)
     monkeypatch.setattr(web, "_collect_text_results", collect)
     monkeypatch.setattr(web, "filter_safe_urls", lambda urls: [u for u in urls if "blocked" not in u])
-    get, post = Mock(), Mock()
-    monkeypatch.setattr(web.requests, "get", get)
-    monkeypatch.setattr(web.requests, "post", post)
+    get, post = Mock(return_value=Mock(status_code=200)), Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr(web, "request_provider", lambda method, *args, **kw: {"GET": get, "POST": post}[method](*args, **kw))
     url = "https://blocked.test" if brave == "filtered" else "https://first.test"
     get.return_value.json.return_value = {"web": {"results": [] if brave == "empty" else [{"url": url}]}}
     if brave == "missing_key":
@@ -34,12 +35,14 @@ def test_fallback_stops_at_first_usable_result(monkeypatch, brave):
     if brave == "missing_key":
         get.assert_not_called()
     else:
-        assert get.call_args.kwargs["params"] == {"q": "example", "count": 4}
+        assert get.call_args.kwargs["params"] == {
+            "q": "example", "count": 4, "country": "DE", "safesearch": "strict",
+        }
     if brave == "hit":
         post.assert_not_called()
         assert hits[0]["url"] == "https://first.test"
     else:
-        assert post.call_args.kwargs["json"] == {"q": "example", "num": 4}
+        assert post.call_args.kwargs["json"] == {"q": "example", "num": 4, "gl": "de", "hl": "de"}
         assert hits[0]["url"] == "https://second.test"
 
 
@@ -107,14 +110,13 @@ def test_configured_search_destinations_and_timeout(monkeypatch, primary, fallba
     def send(provider):
         def request(url, **kwargs):
             calls.append(provider)
-            response = Mock()
+            response = Mock(status_code=200)
             response.json.return_value = {}
             return response
         return Mock(side_effect=request)
 
     get, post = send("brave"), send("serper")
-    monkeypatch.setattr(web.requests, "get", get)
-    monkeypatch.setattr(web.requests, "post", post)
+    monkeypatch.setattr(web, "request_provider", lambda method, *args, **kw: {"GET": get, "POST": post}[method](*args, **kw))
     config = {"search": {"provider": primary, "fallback_providers": fallbacks, "timeout": 2.5}}
     assert web.search_with_fallback("example", **search_options(config)) == []
     assert calls == expected
@@ -155,10 +157,9 @@ def test_malformed_and_blocked_rows_do_not_consume_the_limit_or_discard_other_hi
     ddgs = MagicMock()
     ddgs.return_value.__enter__.return_value.text.return_value = rows
     monkeypatch.setattr(web, "DDGS", ddgs)
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = {"web": {"results": rows}, "organic": rows}
-    monkeypatch.setattr(web.requests, "get", Mock(return_value=response))
-    monkeypatch.setattr(web.requests, "post", Mock(return_value=response))
+    monkeypatch.setattr(web, "request_provider", Mock(return_value=response))
     monkeypatch.setattr(web, "filter_safe_urls", lambda urls: [u for u in urls if u != blocked])
     hits = web.search_with_fallback("example", providers=(provider,), max_results=2)
     assert [(hit["title"], hit["url"]) for hit in hits] == [
@@ -175,3 +176,34 @@ def test_nonpositive_limit_never_contacts_a_provider(search, monkeypatch):
     for count in (0, -1):
         assert search("query", max_results=count) == []
     client.assert_not_called()
+
+
+def test_ddgs_search_does_not_use_upstream_shared_network_cache(monkeypatch):
+    from ddgs.ddgs import DDGS as UpstreamDDGS
+    from ddgs.results import TextResult
+
+    cache = Mock()
+    engine = Mock(provider="fixture")
+    engine.search.return_value = [TextResult(href="https://example.com/", title="Sample")]
+    monkeypatch.setattr(UpstreamDDGS, "_network_client", cache)
+    monkeypatch.setattr(UpstreamDDGS, "_get_engines", lambda *_args: [engine])
+
+    results = web._collect_text_results("sample", 1, "de-de", "moderate", 2)
+
+    assert results[0]["url"] == "https://example.com/"
+    cache.get_cached.assert_not_called()
+    cache.cache.assert_not_called()
+
+
+def test_ddgs_raw_backend_logs_do_not_reach_application_log(caplog):
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("ddgs.ddgs").info("Backend error: https://example.com/?q=private-query")
+    assert "private-query" not in caplog.text
+
+
+def test_httpx_request_log_keeps_origin_and_hides_search_details(caplog):
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200))
+    with httpx.Client(transport=transport) as client, caplog.at_level(logging.INFO, logger="httpx"):
+        client.get("https://user:sample-password@example.com/private-path?q=private-query")
+    assert 'GET https://example.com "HTTP/1.1 200 OK"' in caplog.text
+    assert all(value not in caplog.text for value in ("sample-password", "private-path", "private-query"))

@@ -92,11 +92,11 @@ def test_show_settings_renders_every_overview_row(monkeypatch):
     values = list(table.columns[2].cells)
     assert len(labels) == sum(len(rows) for _, _, rows in settings_editor._SETTINGS_OVERVIEW)
     assert values[0] == "ollama" and values[1] == "m"
-    assert values[labels.index("Embedding Model")] == "ChromaDB built-in (all-MiniLM-L6-v2)"
+    assert values[labels.index("Embedding Model")] == "Local ONNX (all-MiniLM-L6-v2)"
     assert values[labels.index("TTL Hours")] == "N/A"
 
 
-def test_prune_idle_keys_only_above_the_tracking_limit():
+def test_prune_idle_keys_at_the_tracking_limit():
     now = 1000.0
     small = {"idle": [now - 120], "empty": []}
     dependencies._prune_idle_keys(small, now)

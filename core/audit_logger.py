@@ -25,15 +25,18 @@ Example Usage:
 """
 import json
 import logging
+import os
 import re
 import secrets
 from collections.abc import Iterator
 from datetime import datetime
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
 from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger, SecureRotatingFileHandler
+from utils.private_files import open_private_regular
 from utils.sanitize import redact_urls_in_text
 from utils.singleton import lazy_singleton
 from utils.units import BYTES_PER_MB
@@ -51,6 +54,7 @@ _SENSITIVE_KEY_RE = re.compile(
     r"authorization|auth|credential|cookie|session|private[_-]?key)",
     re.IGNORECASE,
 )
+_IP_FIELDS = {"ip", "ip_address", "client_ip", "remote_addr", "remote_ip"}
 
 # Inline `key=value` / `key: value` secrets embedded in free-text (e.g. error strings).
 _INLINE_SECRET_RE = re.compile(
@@ -77,7 +81,7 @@ def _redact_sensitive(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            k: (_REDACTED if isinstance(k, str) and _SENSITIVE_KEY_RE.search(k)
+            k: (_REDACTED if isinstance(k, str) and (k.lower() in _IP_FIELDS or _SENSITIVE_KEY_RE.search(k))
                 else _redact_sensitive(v))
             for k, v in value.items()
         }
@@ -87,6 +91,24 @@ def _redact_sensitive(value: Any) -> Any:
         text = _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", redact_urls_in_text(value))
         return _BARE_SECRET_RE.sub(_REDACTED, text)
     return value
+
+
+def _redact_audit_client(event: dict[str, Any]) -> dict[str, Any]:
+    """Mask client addresses in new events and records written by older versions."""
+    user_id = event.get("user_id")
+    address = event.get("ip_address")
+    if address is not None:
+        event["ip_address"] = _REDACTED
+        if user_id == address:
+            event["user_id"] = _REDACTED
+    if isinstance(user_id, str):
+        try:
+            ip_address(user_id)
+        except ValueError:
+            pass
+        else:
+            event["user_id"] = _REDACTED
+    return event
 
 
 class AuditEvent:
@@ -141,7 +163,7 @@ class AuditEvent:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert event to dictionary, redacting any sensitive values."""
-        return {
+        return _redact_audit_client({
             "event_id": self.event_id,
             "timestamp": self.timestamp,
             "event_type": self.event_type,
@@ -155,7 +177,7 @@ class AuditEvent:
             "response_time": self.response_time,
             "error": _redact_sensitive(self.error),
             "metadata": _redact_sensitive(self.metadata)
-        }
+        })
 
     def to_json(self) -> str:
         """Convert event to JSON string."""
@@ -194,7 +216,6 @@ class AuditLogger:
             backupCount=backup_count,
             encoding='utf-8'
         )
-        self._restrict_permissions(self.log_path, 0o600)
 
         # Create logger
         self.logger = logging.Logger("audit")
@@ -398,12 +419,15 @@ class AuditLogger:
                     event = self._parse_event(line)
                     if event is None:
                         continue
+                    _redact_audit_client(event)
                     try:
                         if not self._event_matches(event, event_type, user_id, status, start_time, end_time):
                             continue
                     except (ValueError, TypeError):
                         continue  # unusable timestamp
 
+                    if "metadata" in event:
+                        event["metadata"] = _redact_sensitive(event["metadata"])
                     results.append(event)
                     if len(results) >= limit:
                         return results
@@ -426,7 +450,7 @@ class AuditLogger:
     @staticmethod
     def _lines_newest_first(path: Path) -> Iterator[bytes]:
         """Read backwards in blocks so a small query can stop near EOF."""
-        with path.open("rb") as stream:
+        with open(path, "rb", opener=open_private_regular) as stream:
             position = stream.seek(0, 2)
             tail = []
             while position:
@@ -491,8 +515,8 @@ class AuditLogger:
 
         for log_file in self._log_files_newest_first():
             try:
-                with log_file.open("rb") as f:
-                    stats["file_size_bytes"] += log_file.stat().st_size
+                with open(log_file, "rb", opener=open_private_regular) as f:
+                    stats["file_size_bytes"] += os.fstat(f.fileno()).st_size
                     for line in f:
                         event = self._parse_event(line)
                         if event is None:

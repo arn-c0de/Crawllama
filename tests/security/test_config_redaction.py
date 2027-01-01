@@ -141,15 +141,26 @@ def test_url_parse_errors_keep_input_out_of_debug_logs(caplog):
     assert "private-value" not in caplog.text
 
 
-def test_plugin_settings_require_host_configuration():
+@pytest.mark.parametrize(("read_only", "category", "key", "value"), [
+    (True, "llm", "model", "demo"),
+    (False, "plugins", "enabled", True),
+    (False, "llm", "base_url", "https://provider.example"),
+    (False, "tor", "enabled", False),
+])
+def test_host_managed_settings_require_host_configuration(monkeypatch, read_only, category, key, value):
     import pytest
     from fastapi import HTTPException
 
     from api.models import ConfigUpdateRequest
     from api.routers.config import _validate_config_update
 
+    if read_only:
+        monkeypatch.setenv("CRAWLLAMA_CONFIG_READ_ONLY", "true")
+    else:
+        monkeypatch.delenv("CRAWLLAMA_CONFIG_READ_ONLY", raising=False)
+    update = ConfigUpdateRequest(category=category, key=key, value=value)
     with pytest.raises(HTTPException) as error:
-        _validate_config_update(ConfigUpdateRequest(category="plugins", key="enabled", value=True))
+        _validate_config_update(update)
     assert error.value.status_code == 403
 
 

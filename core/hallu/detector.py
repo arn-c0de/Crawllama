@@ -15,6 +15,7 @@ from core.hallu.constants import (
     MAX_FACTUAL_CLAIMS,
     MAX_REPORTED_UNVERIFIED_CLAIMS,
     MIN_FACTUAL_CLAIM_LENGTH,
+    REPETITION_BLOCK_WORDS,
     REPETITION_PENALTY,
     REPETITION_SCORE_THRESHOLD,
     RISK_HIGH_SCORE,
@@ -149,7 +150,8 @@ class HallucinationDetector:
         if context_analysis["alignment_score"] < self.context_alignment_threshold:
             violations.append({
                 "type": "low_context_alignment",
-                "severity": "medium",
+                # the missing alignment itself is added to the score as well
+                "severity": "low",
                 "score": context_analysis["alignment_score"],
                 "details": context_analysis
             })
@@ -179,7 +181,8 @@ class HallucinationDetector:
         if unverified_claims:
             violations.append({
                 "type": "unverified_facts",
-                "severity": "high",
+                # not confirmed by one article's introduction, which is not refuted
+                "severity": "low",
                 "count": len(unverified_claims),
                 "claims": [c["claim"] for c in unverified_claims[:MAX_REPORTED_UNVERIFIED_CLAIMS]]
             })
@@ -230,9 +233,9 @@ class HallucinationDetector:
         # Repetition detection
         words = response.lower().split()
         if words:
-            unique_words = set(words)
-            repetition_score = len(unique_words) / len(words)
-            metrics["repetition_score"] = repetition_score
+            blocks = [words[i:i + REPETITION_BLOCK_WORDS] for i in range(0, len(words), REPETITION_BLOCK_WORDS)]
+            unique = sum(len(set(block)) for block in blocks)
+            metrics["repetition_score"] = unique / len(words)
         else:
             metrics["repetition_score"] = 0.0
 
@@ -283,7 +286,7 @@ class HallucinationDetector:
             for match in re.finditer(pattern, response, re.IGNORECASE):
                 violations.append({
                     "type": "potential_fabricated_citation",
-                    "severity": "medium",
+                    "severity": "low",  # the prompts ask for sources
                     "text": match.group(0),
                     "position": match.start()
                 })
@@ -335,10 +338,14 @@ class HallucinationDetector:
         """Calculate overall hallucination confidence score."""
         score = 0.0
 
-        # Weight violations by severity
+        # Weight violations by severity. Each kind counts once: ten weak hints of
+        # one kind in a long answer are not ten times the evidence.
+        weights: dict[str, float] = {}
         for violation in violations:
             weight = SEVERITY_WEIGHTS.get(violation.get("severity", "medium"), DEFAULT_SEVERITY_WEIGHT)
-            score += weight
+            kind = str(violation.get("type"))
+            weights[kind] = max(weight, weights.get(kind, 0.0))
+        score += sum(weights.values())
 
         # Factor in quality metrics
         if "context_alignment" in quality_metrics:

@@ -1,9 +1,84 @@
-"""Verify the API rejects oversized request bodies before JSON parsing."""
+"""Verify the API limits request bodies before parsing."""
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from api import middleware
 from api.constants import MAX_REQUEST_BODY_BYTES
 from app import app
+
+ORIGIN = {"Origin": "http://localhost:3000", "Content-Type": "application/json"}
+
+
+@pytest.mark.asyncio
+async def test_stalled_body_times_out_and_releases_capacity(monkeypatch):
+    monkeypatch.setattr(middleware, "_REQUEST_BODY_TIMEOUT", 0.05)
+    monkeypatch.setattr(middleware, "_MAX_BUFFERED_BODIES", 1)
+    blocked = asyncio.Event()
+    seen = []
+
+    async def content():
+        yield b"{"
+        seen.append("body started")
+        await blocked.wait()
+        yield b"}"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await asyncio.wait_for(client.post("/query", content=content(), headers=ORIGIN), 2)
+        following = await client.post("/query", json={"query": "example"}, headers=ORIGIN)
+
+    assert seen == ["body started"]
+    assert response.status_code == 408
+    assert response.headers["Connection"] == "close"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert following.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_body_deadline_does_not_restart_for_each_chunk(monkeypatch):
+    monkeypatch.setattr(middleware, "_REQUEST_BODY_TIMEOUT", 0.20)
+
+    async def content():
+        yield b"{"
+        await asyncio.sleep(0.12)
+        yield b" "
+        await asyncio.sleep(0.12)
+        yield b"}"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await asyncio.wait_for(client.post("/query", content=content(), headers=ORIGIN), 2)
+    assert response.status_code == 408
+
+
+@pytest.mark.asyncio
+async def test_saturated_body_limit_keeps_health_available_and_recovers_on_cancel(monkeypatch):
+    monkeypatch.setattr(middleware, "_MAX_BUFFERED_BODIES", 1)
+    stalled = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def slow():
+        entered.set()
+        await stalled.wait()
+        yield b"{}"
+
+    async def rejected():
+        pytest.fail("The server read a body while capacity was full")
+        yield b""
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        task = asyncio.create_task(client.post("/query", content=slow(), headers=ORIGIN))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert (await client.get("/health")).status_code == 200
+            response = await client.post("/query", content=rejected(), headers=ORIGIN)
+            assert response.status_code == 503
+            assert response.headers["Retry-After"] == "1"
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert (await client.post("/query", json={"query": "example"}, headers=ORIGIN)).status_code == 401
 
 
 @pytest.mark.asyncio

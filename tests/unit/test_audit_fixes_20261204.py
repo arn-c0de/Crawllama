@@ -56,17 +56,20 @@ def test_redirect_past_the_limit_is_not_resolved():
             fetcher._validate_and_follow_redirects("http://start.example/", "GET", 5, {}, max_redirects=0)
 
 
-def test_proxy_decision_is_made_per_redirect_hop():
+def test_proxy_decision_is_made_per_redirect_hop(monkeypatch):
+    from utils.proxy_validator import ProxyValidator
     from utils.safe_fetch import SafeFetcher
 
     fetcher = SafeFetcher(use_robots=False, use_proxy=False, use_rate_limiting=False)
-    fetcher.proxies = {"http": "http://proxy:3128"}
-    fetcher.proxy_validator = SimpleNamespace(should_use_proxy=lambda url: "internal" not in url)
+    fetcher.proxy_validator = ProxyValidator()
+    fetcher.proxy_validator.proxies = {"http": "http://proxy:3128"}
+    monkeypatch.setenv("NO_PROXY", "internal.example")
+    monkeypatch.setenv("no_proxy", "internal.example")
     kwargs = {"proxies": {"http": "http://proxy:3128"}}
     fetcher._apply_proxy("http://internal.example/", kwargs)
     assert "proxies" not in kwargs
     fetcher._apply_proxy("http://public.example/", kwargs)
-    assert kwargs["proxies"] == {"http": "http://proxy:3128"}
+    assert kwargs["proxies"] == {"http": "http://proxy:3128", "https": "http://proxy:3128"}
 
 
 def test_ipv6_targets_match_no_proxy():
@@ -155,13 +158,13 @@ def test_leakcheck_error_body_counts_as_failure():
 
     source = LeakCheckBreachSource({})
     response = SimpleNamespace(status_code=200, json=lambda: {"success": False, "error": "Limit reached"})
-    with patch("requests.get", return_value=response), patch("time.sleep"):
+    with patch("core.osint.sources.base.request_provider", return_value=response), patch("time.sleep"):
         assert source._query_public("a@example.com") == []
     assert source.last_error
 
     source.last_error = None
     clean = SimpleNamespace(status_code=200, json=lambda: {"success": False, "error": "Not found"})
-    with patch("requests.get", return_value=clean), patch("time.sleep"):
+    with patch("core.osint.sources.base.request_provider", return_value=clean), patch("time.sleep"):
         source._query_public("a@example.com")
     assert source.last_error is None
 
@@ -291,11 +294,11 @@ def test_api_search_strips_ranking_operators(monkeypatch):
 
     sent = {}
 
-    def fake_get(url, headers, params, timeout):
+    def fake_request(method, url, headers, params, timeout):
         sent.update(params)
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"web": {"results": []}})
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"web": {"results": []}})
 
-    monkeypatch.setattr("requests.get", fake_get)
+    monkeypatch.setattr(web_search, "request_provider", fake_request)
     web_search.brave_search("python ranking:osint", api_key="k")
     assert sent["q"] == "python"
 

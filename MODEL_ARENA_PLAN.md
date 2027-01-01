@@ -215,8 +215,8 @@ Judge rules:
   and ties are allowed. Pointwise grading returns structured JSON.
 - Invalid judge output is retried once, then marked failed.
 - The judge must not verify facts it was not given.
-- An uncalibrated judge must not be a CI gate. `calibrate()` exists, but there is no
-  labelled set and no command, and `--gate` does not check calibration.
+- An uncalibrated judge must not be a CI gate. `arena judge-calibrate` measures the
+  agreement with labelled answers; `--gate` warns without a passed calibration.
 
 The unit of comparison is the paired scenario, not a global mean. Planned but not
 enforced: at least three repeats in scheduled runs, latency gates on controlled
@@ -249,7 +249,7 @@ Preference pairs should be reviewed by a person before release.
 | B Instrumentation and profiles | Done | — |
 | C Replayable before/after gate | Partial | Evidence recording and replay (§20) |
 | D Capability coverage | Done | `breach` scenario |
-| E Calibrated model arena | Partial | Calibration set and command; budgets in the CLI |
+| E Calibrated model arena | Partial | Labelled calibration set; budgets in the CLI |
 | F History and dataset export | Partial | Command that writes snapshots; `domain_history` scenarios; export command |
 
 Also open: a pull-request workflow that runs the arena suites

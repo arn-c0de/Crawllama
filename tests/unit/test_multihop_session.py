@@ -18,7 +18,8 @@ from core.agent.session import SessionManager
 def sessions(tmp_path, monkeypatch):
     store = PrincipalSessions(tmp_path / "sessions")
     monkeypatch.setattr(runtime, "sessions", store)
-    monkeypatch.setattr(runtime, "agent", SimpleNamespace(context_limit_small=5))
+    default_session = SessionManager(tmp_path / "default.json")
+    monkeypatch.setattr(runtime, "agent", SimpleNamespace(context_limit_small=5, session=default_session))
     monkeypatch.setattr(runtime, "multihop_agent", Mock())
     return store
 
@@ -31,7 +32,8 @@ async def test_graph_commits_only_to_callers_session(sessions):
     alice.last_content["subject"] = "previous"
 
     def run(query, max_hops):
-        assert not runtime.agent_lock.locked()
+        assert runtime.agent_lock.locked()
+        assert runtime.agent.session is alice
         return {"answer": "final answer [A]", "steps": max_hops, "search_queries": ["internal query"]}
 
     runtime.multihop_agent.query.side_effect = run

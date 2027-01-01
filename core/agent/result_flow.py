@@ -17,7 +17,7 @@ from core.agent.constants import (
 from core.agent.result_selection import comparison_targets, get_result, result_url, validate_result_numbers
 from core.agent.session_restore import REDACTED_URL as _REDACTED_URL
 from core.agent.session_restore import trim_page_cache
-from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_START
+from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_INSTRUCTION, EXTERNAL_CONTENT_START
 from utils.datetime_utils import utcnow
 from utils.validators import sanitize_exception_message, sanitize_url_for_logging
 
@@ -264,7 +264,7 @@ class ResultFlow:
 
     def _build_single_result_prompt(self, query: str, title: str, url: str, page_content: str) -> str:
         """Build the LLM prompt for a single result: targeted search or summary."""
-        context = f"Website: {url}\n\nContent:\n{page_content}"
+        context = f"Website: {title}\nURL: {url}\n\nContent:\n{page_content}"
         wants_search = any(keyword in query.lower() for keyword in SINGLE_PAGE_SEARCH_KEYWORDS)
 
         if wants_search:
@@ -275,14 +275,14 @@ class ResultFlow:
 The user wants to find specific information on a website: {search_for}
 
 Analyze the page content and extract the relevant information."""
-            user_query = f"Find {search_for} on this website: {title}"
+            user_query = f"Find {search_for} on the supplied website."
         else:
             # Just summarize the page
             system_prompt = "You are a helpful assistant.\nSummarize the content of this website."
-            user_query = f"Summarize the website: {title}"
+            user_query = "Summarize the supplied website."
 
         return self.agent.context_manager.build_prompt(
-            system_prompt=system_prompt,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{system_prompt}",
             user_query=user_query,
             context=context,
             max_context_tokens=self.agent.context_limit_medium
@@ -319,7 +319,7 @@ Analyze the page content and extract the relevant information."""
 
         system_prompt, user_query_text = self._build_multi_result_task(query, len(pages))
         final_prompt = self.agent.context_manager.build_prompt(
-            system_prompt=system_prompt,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{system_prompt}",
             user_query=user_query_text,
             context=self._build_multi_page_context(pages),
             max_context_tokens=self.agent.context_limit_xlarge  # More tokens for multiple sources
@@ -570,15 +570,7 @@ Return ONLY the search term."""
 
     def _build_connection_analysis_prompt(self, pages: list[dict[str, Any]]) -> str:
         """Build the LLM prompt comparing the two loaded pages."""
-        analysis_query = f"""Analyze the connection between these two websites:
-
-**Website 1:** {pages[0]['title']}
-URL: {pages[0]['url']}
-
-**Website 2:** {pages[1]['title']}
-URL: {pages[1]['url']}
-
-Find all commonalities, connections and relationships."""
+        analysis_query = "Analyze the connection between the two supplied websites and identify their commonalities."
 
         context = f"""=== WEBSITE 1 ===
 URL: {pages[0]['url']}
@@ -595,7 +587,7 @@ Content:
 {pages[1]['content'][:self.agent.context_limit_small]}"""
 
         return self.agent.context_manager.build_prompt(
-            system_prompt=CONNECTION_ANALYSIS_SYSTEM_PROMPT,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{CONNECTION_ANALYSIS_SYSTEM_PROMPT}",
             user_query=analysis_query,
             context=context,
             max_context_tokens=self.agent.context_limit_large

@@ -4,8 +4,11 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from core.agent.answers import record_multihop_answer
+from core.agent.session import SessionManager
 from core.langgraph_agent import MultiHopReasoningAgent
 from tools.search_ranking import NO_SEARCH_RESULTS
+from tools.tool_registry import ToolRegistry
 
 
 @pytest.fixture
@@ -123,3 +126,25 @@ def test_override_cannot_exceed_ceiling_even_with_repeated_critique(agent):
     assert result["steps"] == agent.search.call_count == limit
     assert result["answer"] == f"answer {limit}"
     assert agent.max_hops == 3
+
+
+def test_sources_keep_one_number_across_searches(agent, monkeypatch, tmp_path):
+    def hit(name):
+        return {"url": f"https://{name}.example", "title": name, "snippet": f"{name} text"}
+
+    search = Mock(side_effect=[[hit("a"), hit("b")], [hit("b"), hit("c")]])
+    monkeypatch.setattr("tools.tool_registry.search_with_fallback", search)
+    agent.tool_registry = ToolRegistry(rag_enabled=False, config={})
+    agent.llm.generate.side_effect = ["COMPLETE: NO", "wind", "COMPLETE: YES", "Rain [1], wind [3]", "COMPLETE: YES"]
+    result = agent.query("rainfall")
+
+    prompt = agent.llm.generate.call_args_list[3].args[0]
+    assert "[1] a\n" in prompt and prompt.count("[2] b\n") == 2 and "[3] c\n" in prompt
+    assert [source["title"] for source in result["sources"]] == ["a", "b", "c"]
+    assert result["answer"].startswith("Rain [1], wind [3]")
+    assert "[3] https://c.example" in result["answer"]
+
+    session = SessionManager(tmp_path / "session.json")
+    record_multihop_answer(session, "rainfall", result, 200)
+    assert session.last_search_results == result["sources"]
+    assert session.last_search_query == "rainfall"

@@ -10,11 +10,12 @@
 
 ## Overview
 
-Tor mode (off by default, `utils/tor_mode.py`) routes **all** outbound web traffic through a Tor SOCKS5 proxy: web search, page reader, `robots.txt` checks, Wikipedia, OSINT and breach lookups, and cloud LLM calls.
+Tor mode (off by default, `utils/tor_mode.py`) routes the built-in web clients through a Tor SOCKS5 proxy. This includes web search, page reader, `robots.txt` checks, Wikipedia, OSINT and breach lookups, and cloud LLM calls.
 
 - **Fail-closed startup:** the CLI and API verify the connection through `https://check.torproject.org/api/ip`. If Tor is unreachable or the traffic does not leave through a Tor exit, startup aborts. There is no fallback to a direct connection, neither at startup nor for later requests.
 - **No local DNS leaks:** hostnames are resolved at the Tor exit (`socks5h://`, `rdns=True`). Lookups that cannot use the proxy are skipped: SSRF pre-resolution, MX checks, DNS analysis of domains, reverse DNS and the port 443 check.
-- **Local traffic stays direct:** `localhost`, `127.0.0.1`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `169.254.0.0/16` bypass the proxy, so a local Ollama server remains reachable.
+- **Local connections:** the Ollama client can connect directly to `localhost` and literal loopback, private LAN and link-local addresses. The API requires Redis on a loopback address or Unix socket in Tor mode.
+- **Model Arena:** live drivers and networked judges verify Tor before making requests. Use the Anthropic API or an OpenAI-compatible endpoint for judging in Tor mode. The Claude Code CLI backend and live comparisons across historical checkouts are unavailable in Tor mode.
 
 **Effect on results:** domain and email reports contain less data, because their DNS sections are skipped. An email domain whose MX check was skipped is not reported as existing.
 
@@ -67,8 +68,14 @@ TOR_MODE=1 ./run.sh "Check latest privacy news"
 
 ## How Enforcement Works
 
-1. **Environment:** `activate()` sets `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper and lower case) and `DDGS_PROXY`, and adds the local ranges to `NO_PROXY`. This covers every `requests` call, including third-party libraries. `deactivate()` restores the previous environment.
+1. **Environment:** `activate()` sets `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper and lower case) and `DDGS_PROXY`. It clears `NO_PROXY` and `no_proxy` so inherited exceptions cannot expose the public IP. `deactivate()` restores the previous environment.
 2. **Explicit wiring** where environment variables are not enough: `SafeFetcher` (`requests_proxies()`), `aiohttp` sessions (`aiohttp_connector()`), DuckDuckGo (`ddgs_proxy()`) and cloud LLM clients (`sdk_http_client()`). A proxy configured elsewhere is overridden.
+
+When the crawler selects a regular proxy outside Tor mode, it accepts public IP literals only. An ordinary proxy can resolve a hostname to a private destination. Verified Tor mode supports crawling hostnames with remote DNS.
+
+With a regular proxy configured, OSINT skips local DNS and raw TCP probes. IP intelligence and DDGS use the configured proxy. The built-in HTTP client uses a lone HTTP or HTTPS proxy for both URL schemes. Set both variables to use different proxies for HTTP and HTTPS.
+
+CrawlLama's DDGS client sends queries to search providers and skips DDGS's shared network cache, which has its own transport configuration. HTTPX request logs retain the method, origin and status without URL credentials, paths or query strings.
 3. **DNS guard:** code that would use the local resolver or a raw socket checks `is_tor_enabled()`. The OSINT modules share `tor_blocks_local_lookup()` in `core/osint/_common.py`.
 
 ## Programmatic API

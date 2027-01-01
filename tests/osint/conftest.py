@@ -21,9 +21,9 @@ def domain_services(monkeypatch, live_services):
     monkeypatch.setattr(socket, "getaddrinfo", addresses)
     monkeypatch.setattr(socket, "gethostbyaddr", lambda ip: ("host.example.com", [], [ip]))
     monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: 0)
-    response = Mock()
-    response.json.return_value = {"status": "success", "country": "Test", "lat": 52.5, "lon": 13.4}
-    monkeypatch.setattr("core.osint.domain_intel.requests.get", Mock(return_value=response))
+    response = Mock(status_code=200)
+    response.json.return_value = {"success": True, "country": "Test", "latitude": 52.5, "longitude": 13.4}
+    monkeypatch.setattr("core.osint.domain_intel.request_provider", Mock(return_value=response))
 
     try:
         import dns.resolver

@@ -97,15 +97,16 @@ class _Resp:
 
 
 def _fake_requests(monkeypatch, running, post_status=200):
-    import requests
-    posts = []
-    monkeypatch.setattr(requests, "get", lambda url, timeout: _Resp({"models": running}))
+    from core.ollama_http import OllamaSession
 
-    def post(url, json, timeout):
+    posts = []
+    monkeypatch.setattr(OllamaSession, "get", lambda self, url, timeout: _Resp({"models": running}))
+
+    def post(self, url, json, timeout):
         posts.append((url, json))
         return _Resp({"done": True}, status=post_status)
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(OllamaSession, "post", post)
     return posts
 
 
@@ -130,10 +131,12 @@ def test_stop_skips_model_that_is_not_loaded(monkeypatch):
 def test_stop_reports_unreachable_ollama(monkeypatch):
     import requests
 
+    from core.ollama_http import OllamaSession
+
     def boom(*a, **k):
         raise requests.ConnectionError("refused")
 
-    monkeypatch.setattr(requests, "get", boom)
+    monkeypatch.setattr(OllamaSession, "get", boom)
     with pytest.raises(bootstrap.CrawllamaException) as exc:
         bootstrap.stop_ollama_model({"llm": {"model": "llama3.1:8b"}})
     assert exc.value.exit_code == 1

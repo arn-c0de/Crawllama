@@ -49,6 +49,7 @@ from core.robustness import (
     sanitize_query,
     validate_input,
 )
+from tools.documents import collect_passages
 from tools.tool_registry import ToolRegistry
 from utils.safe_fetch import DEFAULT_USER_AGENT, configure_safe_fetcher
 from utils.validators import sanitize_exception_message
@@ -255,7 +256,10 @@ class SearchAgent:
         # repeated search returns the same URLs.
         previous_results = self.session.last_search_results
         if not cache_hit:
-            response = self._dispatch_query(user_query, use_tools, force_context_mode)
+            with collect_passages(reuse=True) as passages:
+                previous_passages = len(passages)
+                response = self._dispatch_query(user_query, use_tools, force_context_mode)
+                cache_allowed = cache_allowed and len(passages) == previous_passages
 
         if not isinstance(response, str) or not response.strip():
             logger.error(f"Invalid response from query processing: {type(response)}")
@@ -298,6 +302,8 @@ class SearchAgent:
             and not is_result_reference(user_query)
             and not is_explicit_web_search_intent(user_query)
             and not needs_live_answer(user_query)
+            # Documents can be replaced or deleted at any time.
+            and not mentions_local_documents(user_query.lower())
             and not self._uses_session_context(user_query, tool_assisted)
         )
         if not cache_allowed:

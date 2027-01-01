@@ -172,6 +172,8 @@ def validate_url_ssrf_safe_pinned(
     allowed_domains: list[str] | None = None,
     check_dns_rebinding: bool = True,
     dns_timeout: float = DNS_TIMEOUT,
+    *,
+    require_ip_literal: bool = False,
 ) -> tuple[bool, str | None, str | None]:
     """
     Like :func:`validate_url_ssrf_safe`, but also returns the validated IP to
@@ -184,7 +186,9 @@ def validate_url_ssrf_safe_pinned(
         in Tor mode (where the hostname is resolved remotely at the Tor exit and
         local pinning is neither possible nor desirable).
     """
-    return _validate_url_ssrf_core(url, allowed_domains, check_dns_rebinding, dns_timeout)
+    return _validate_url_ssrf_core(
+        url, allowed_domains, check_dns_rebinding, dns_timeout, require_ip_literal=require_ip_literal,
+    )
 
 
 def ascii_hostname(host: str) -> str:
@@ -197,6 +201,8 @@ def _validate_url_ssrf_core(
     allowed_domains: list[str] | None,
     check_dns_rebinding: bool,
     dns_timeout: float,
+    *,
+    require_ip_literal: bool = False,
 ) -> tuple[bool, str | None, str | None]:
     """Shared SSRF-validation body; returns (is_safe, error, pinned_ip)."""
     try:
@@ -230,6 +236,14 @@ def _validate_url_ssrf_core(
         if is_tor_enabled():
             is_safe, error = _validate_without_local_dns(hostname)
             return is_safe, error, None
+
+        if require_ip_literal:
+            try:
+                address = str(ipaddress.ip_address(hostname))
+            except ValueError:
+                return False, "Proxy crawling by hostname requires verified Tor mode", None
+            error = _get_ip_block_reason(address, hostname)
+            return (False, error, None) if error else (True, None, address)
 
         # Resolve DNS and validate IPs (first check)
         is_safe, error, pinned_ip = _validate_hostname_ips(hostname, url, dns_timeout=dns_timeout)

@@ -5,21 +5,30 @@ Wants=ollama.service
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+User=crawllama
+Group=crawllama
 # Provision with: cd /opt/crawllama && uv sync --extra api
 # (uv creates the .venv this unit runs from — no uv needed at runtime).
 WorkingDirectory=/opt/crawllama
 Environment="PATH=/opt/crawllama/.venv/bin"
+Environment="CRAWLLAMA_DEV_MODE=false"
+Environment="CRAWLLAMA_CONFIG_READ_ONLY=true"
+EnvironmentFile=-/etc/crawllama/crawllama.env
 ExecStart=/opt/crawllama/.venv/bin/python /opt/crawllama/app.py
 Restart=always
 RestartSec=10
 
 # Security settings
+UMask=0077
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 ReadWritePaths=/opt/crawllama/data /opt/crawllama/logs
 
 # Logging

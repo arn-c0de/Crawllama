@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import sys
+import threading
 import time
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -49,6 +50,8 @@ def _load_allowed_hosts() -> list[str]:
     an allowed host here.
     """
     hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+    if "*" in hosts:
+        raise ValueError("ALLOWED_HOSTS must name trusted hosts or domain patterns")
     # Add testserver only for the in-process test client (Starlette TestClient uses
     # Host: testserver). Never enabled outside an explicit test environment.
     if env_true("CRAWLLAMA_TESTING") or "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules:
@@ -81,13 +84,18 @@ ALLOWED_ORIGINS = _load_cors_origins()
 
 # Paths exempt from rate limiting and audit logging (public docs/health endpoints)
 PUBLIC_PATHS = frozenset({"/health", "/", "/docs", "/redoc", "/openapi.json"})
+_REQUEST_BODY_TIMEOUT = 15
+_MAX_BUFFERED_BODIES = 64
+_CHAT_STREAM_WRITE_TIMEOUT = 15
 
 
 class RequestBodyLimitMiddleware:
-    """Limit JSON request bytes before FastAPI buffers or parses the body."""
+    """Limit request bodies before FastAPI buffers or parses them."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        self._active = 0
+        self._lock = threading.Lock()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -95,6 +103,7 @@ class RequestBodyLimitMiddleware:
             return
 
         detail = f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."
+        close_headers = {"Connection": "close"} if scope.get("http_version") in ("1.0", "1.1") else {}
         headers = Headers(scope=scope)
         lengths = headers.getlist("content-length")
         declared_bytes = None
@@ -103,34 +112,107 @@ class RequestBodyLimitMiddleware:
             length = lengths[0]
             if (len(lengths) != 1 or "transfer-encoding" in headers
                     or not length.isascii() or not length.isdecimal()):
-                response = JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
+                response = JSONResponse({"detail": "Invalid Content-Length."}, status_code=400, headers=close_headers)
                 await response(scope, receive, send)
                 return
             digits = length.lstrip("0") or "0"
             maximum = str(MAX_REQUEST_BODY_BYTES)
             if (len(digits), digits) > (len(maximum), maximum):
-                response = JSONResponse({"detail": detail}, status_code=413)
+                response = JSONResponse({"detail": detail}, status_code=413, headers=close_headers)
                 await response(scope, receive, send)
                 return
             declared_bytes = int(digits)
 
         received_bytes = 0
+        loop = asyncio.get_running_loop()
+        deadline = None
+        reading = False
+        finished = False
+        aborted = False
+        response_started = False
+
+        def release() -> None:
+            nonlocal reading
+            if reading:
+                with self._lock:
+                    self._active -= 1
+                reading = False
 
         async def receive_with_limit() -> Message:
-            nonlocal received_bytes
-            message = await receive()
+            nonlocal received_bytes, deadline, reading, finished, aborted
+            if aborted:
+                return {"type": "http.disconnect"}
+            if finished or response_started:
+                return await receive()
+            if deadline is None:
+                with self._lock:
+                    if self._active >= _MAX_BUFFERED_BODIES:
+                        aborted = True
+                        raise HTTPException(503, "Request body capacity reached. Try again.",
+                                            headers={**close_headers, "Retry-After": "1"})
+                    self._active += 1
+                    reading = True
+                deadline = loop.time() + _REQUEST_BODY_TIMEOUT
+            try:
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                async with asyncio.timeout_at(deadline):
+                    message = await receive()
+            except TimeoutError:
+                aborted = True
+                raise HTTPException(408, "Timed out while reading the request body.", headers=close_headers) from None
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
+                finished = not message.get("more_body", False)
                 if received_bytes > MAX_REQUEST_BODY_BYTES:
-                    raise HTTPException(status_code=413, detail=detail)
+                    aborted = True
+                    raise HTTPException(status_code=413, detail=detail, headers=close_headers)
                 if declared_bytes is not None and (
-                    received_bytes > declared_bytes
-                    or (not message.get("more_body", False) and received_bytes != declared_bytes)
+                    received_bytes > declared_bytes or (finished and received_bytes != declared_bytes)
                 ):
-                    raise HTTPException(status_code=400, detail="Content-Length does not match request body.")
+                    aborted = True
+                    raise HTTPException(400, "Content-Length does not match request body.", headers=close_headers)
+            elif message["type"] == "http.disconnect":
+                aborted = True
             return message
 
-        await self.app(scope, receive_with_limit, send)
+        async def send_with_release(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                release()
+            await send(message)
+
+        try:
+            await self.app(scope, receive_with_limit, send_with_release)
+        finally:
+            release()
+
+
+class ChatStreamWriteDeadlineMiddleware:
+    """Apply a deadline at the actual ASGI send boundary for NDJSON streams."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        is_chat_stream = False
+
+        async def send_with_deadline(message: Message) -> None:
+            nonlocal is_chat_stream
+            if message["type"] == "http.response.start":
+                content_type = Headers(raw=message.get("headers", [])).get("content-type", "")
+                is_chat_stream = content_type.split(";", 1)[0].strip().lower() == "application/x-ndjson"
+            if is_chat_stream:
+                async with asyncio.timeout(_CHAT_STREAM_WRITE_TIMEOUT):
+                    await send(message)
+            else:
+                await send(message)
+
+        await self.app(scope, receive, send_with_deadline)
 
 
 # Content Security Policy - Prevent XSS attacks
@@ -138,7 +220,7 @@ _CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "  # No 'unsafe-inline' for better XSS protection
     "style-src 'self' 'unsafe-inline'; "  # Still needed for inline styles
-    "img-src 'self' data: https:; "
+    "img-src 'self' data:; "
     "connect-src 'self'; "
     "font-src 'self' data:; "
     "object-src 'none'; "  # Block plugins
@@ -147,26 +229,8 @@ _CONTENT_SECURITY_POLICY = (
     "frame-ancestors 'none'; "  # Prevent clickjacking
 )
 # Only sent over HTTPS: on a plain-HTTP deployment the browser would upgrade
-# /static/console.js and every fetch() to https and the UI would stop working.
+# /static/js/app.js and every fetch() to https and the UI would stop working.
 _CSP_UPGRADE = "upgrade-insecure-requests;"
-
-# FastAPI's Swagger UI / ReDoc pages load their script and stylesheet from
-# jsdelivr and start with an inline script; under the strict policy the
-# browser blocks all of it and the page stays blank.
-_DOCS_PATHS = frozenset({"/docs", "/redoc", "/docs/oauth2-redirect"})
-_DOCS_CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
-    "img-src 'self' data: https:; "
-    "connect-src 'self'; "
-    "font-src 'self' data: https://fonts.gstatic.com; "
-    "worker-src 'self' blob:; "
-    "object-src 'none'; "
-    "base-uri 'self'; "
-    "form-action 'self'; "
-    "frame-ancestors 'none'; "
-)
 
 # Headers set on every response
 _SECURITY_HEADERS = {
@@ -202,17 +266,21 @@ async def add_security_headers(request: Request, call_next):
 
     # Protected responses can depend on X-API-Key even for the same URL.
     if request.url.path not in PUBLIC_PATHS:
-        response.headers["Cache-Control"] = "no-store"
+        # The page's own files are the same for everyone: the browser may keep
+        # them, but asks (ETag) before each use, so an update shows at once.
+        static = request.url.path.startswith("/static/") and response.status_code in (200, 304)
+        response.headers["Cache-Control"] = "no-cache" if static else "no-store"
 
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
 
-    csp = _DOCS_CONTENT_SECURITY_POLICY if request.url.path in _DOCS_PATHS else _CONTENT_SECURITY_POLICY
+    csp = _CONTENT_SECURITY_POLICY
     # HSTS / HTTPS upgrade - only when the request came in over HTTPS
     if request.url.scheme == "https":
         csp += _CSP_UPGRADE
         response.headers["Strict-Transport-Security"] = _HSTS_VALUE
-    response.headers["Content-Security-Policy"] = csp
+    # h11 rejects a header value that ends in whitespace and drops the response.
+    response.headers["Content-Security-Policy"] = csp.strip()
 
     return response
 
@@ -360,7 +428,7 @@ def install_middleware(app: FastAPI) -> None:
     Starlette makes the LAST registered middleware the OUTERMOST one, so
     registration runs from innermost to outermost. Resulting request flow
     (outer -> inner):
-      CORS -> security headers -> request log -> audit -> CSRF origin check
+      stream write deadline -> CORS -> security headers -> request log -> audit -> CSRF origin check
       -> trusted host -> request body limit -> app
     This way 429 (rate limit) and 403 (CSRF) rejections are still audited and
     still carry security and CORS headers.
@@ -380,3 +448,4 @@ def install_middleware(app: FastAPI) -> None:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-CSRF-Token", "X-Requested-With"],  # Whitelist instead of wildcard
     )
+    app.add_middleware(ChatStreamWriteDeadlineMiddleware)

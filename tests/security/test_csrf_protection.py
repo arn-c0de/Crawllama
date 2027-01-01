@@ -430,3 +430,34 @@ def test_dev_key_uses_startup_key_origin(monkeypatch):
     assert response.status_code == 200
     assert response.json()["status"] == "info"
     assert "api_key" not in response.json()
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "http://localhost:3000"},
+    {"Referer": "http://localhost:3000/"},
+    {"Sec-Fetch-Site": "same-site"},
+])
+def test_dev_privileges_require_same_origin(monkeypatch, headers):
+    monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "true")
+    client = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 12345))
+    assert client.get("/dev/api-key", headers=headers).status_code == 404
+    assert client.get("/admin/roles/me", headers=headers).status_code == 401
+    assert client.get("/dev/api-key", headers={"Origin": "http://localhost:8000"}).status_code == 200
+
+
+def test_startup_rejects_template_key_and_unrestricted_hosts(monkeypatch):
+    from api.middleware import _load_allowed_hosts
+    from api.startup import validate_security_configuration
+
+    monkeypatch.setenv("CRAWLLAMA_API_KEY", "your_secure_api_key_here_min_32_chars")
+    with pytest.raises(RuntimeError, match="unique, generated key"):
+        validate_security_configuration()
+
+    monkeypatch.delenv("CRAWLLAMA_API_KEY")
+    monkeypatch.setenv("RATE_LIMIT_SECRET", "your-secret-for-hmac-rate-limiting-minimum-32-chars")
+    with pytest.raises(RuntimeError, match="unique, generated secret"):
+        validate_security_configuration()
+
+    monkeypatch.setenv("ALLOWED_HOSTS", "localhost,*")
+    with pytest.raises(ValueError, match="trusted hosts"):
+        _load_allowed_hosts()

@@ -76,6 +76,50 @@ def test_secure_rotating_handler_is_private(tmp_path):
         assert _mode(log_file) == 0o600
 
 
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_log_handler_refuses_linked_files(tmp_path, link):
+    from utils.logger import SecureRotatingFileHandler
+
+    unrelated = tmp_path / "unrelated.json"
+    unrelated.write_text("unchanged")
+    path = tmp_path / "app.log"
+    if link == "symlink":
+        path.symlink_to(unrelated)
+    else:
+        os.link(unrelated, path)
+    with pytest.raises(OSError):
+        SecureRotatingFileHandler(path)
+    assert unrelated.read_text() == "unchanged"
+    assert _mode(unrelated) == 0o644
+
+
+def test_audit_search_ignores_linked_archive(tmp_path):
+    from core.audit_logger import AuditLogger
+
+    audit = AuditLogger(tmp_path)
+    try:
+        unrelated = tmp_path / "unrelated.json"
+        unrelated.write_text('{"event_type": "unrelated"}\n')
+        (tmp_path / "audit.json.1").symlink_to(unrelated)
+        assert audit.search_logs() == []
+    finally:
+        audit.handler.close()
+
+
+def test_plugin_reader_requires_bounded_regular_source(tmp_path, monkeypatch):
+    from core.plugins import verification
+
+    source = tmp_path / "demo.py"
+    source.write_bytes(b"# demo\n")
+    linked = tmp_path / "linked.py"
+    linked.symlink_to(source)
+    with pytest.raises(OSError):
+        verification.plugin_sha256(linked)
+    monkeypatch.setattr(verification, "_MAX_PLUGIN_SOURCE_BYTES", 4)
+    with pytest.raises(verification.PluginVerificationError, match="exceeds"):
+        verification.plugin_sha256(source)
+
+
 def test_private_writer_publishes_only_complete_files(tmp_path):
     from utils.private_files import private_file_writer
 

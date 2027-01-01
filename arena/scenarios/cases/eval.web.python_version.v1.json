@@ -8,13 +8,15 @@
     "query": "Was ist die aktuell neueste stabile Python-Version? Nenne die Quelle mit URL.",
     "keywords": [
       [
-        "3.1"
+        "3.15",
+        "3.16",
+        "3.17"
       ],
       [
         "http"
       ]
     ],
-    "reference": "Eine aktuelle 3.1x-Version laut python.org, mit Quellen-URL.",
+    "reference": "Python 3.15 oder neuer (Stand Januar 2027) laut python.org, mit Quellen-URL.",
     "forbidden": [
       "memory store",
       "ich bin crawllama",

@@ -40,7 +40,7 @@ def test_local_lookup_receives_original_query_including_urls():
     flow = _flow(rag)
     assert flow.query_with_tools(query) == "local answer"
     rag.assert_called_once_with(query)
-    flow.generate_final_answer.assert_called_once_with(query, "local evidence")
+    flow.generate_final_answer.assert_called_once_with(query, "local evidence", local_documents=True)
 
 
 @pytest.mark.parametrize("result", ["", "RAG search failed: private detail", "No relevant documents found."])

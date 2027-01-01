@@ -18,7 +18,6 @@ from core.model_registry import (
 )
 from core.ollama_response import retry_budget
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
-from utils.tor_mode import sdk_http_client
 
 logger = logging.getLogger("crawllama")
 
@@ -144,13 +143,15 @@ class _CloudSDKClient(BaseLLMClient):
         )
 
         try:
-            sdk_cls = getattr(importlib.import_module(self.sdk_module), self.sdk_class)
+            sdk_module = importlib.import_module(self.sdk_module)
+            sdk_cls = getattr(sdk_module, self.sdk_class)
         except ImportError:
             raise ImportError(
                 f"{self.sdk_module} package not installed. Run: pip install {self.sdk_module}"
             ) from None
-        # In Tor mode, route SDK traffic through the Tor SOCKS proxy
-        self.client = sdk_cls(api_key=self.api_key, http_client=sdk_http_client())
+        from core.cloud_http import create_cloud_sdk
+
+        self.client = create_cloud_sdk(sdk_cls, sdk_module.DefaultHttpxClient, api_key=self.api_key)
         logger.info(
             f"{self.display_name} client initialized: {self.model} "
             f"(context_window={self.context_window})"

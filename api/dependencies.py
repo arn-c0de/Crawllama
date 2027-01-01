@@ -7,7 +7,9 @@ by client IP.
 import asyncio
 import hmac
 import logging
+import threading
 import time
+from collections import Counter
 
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 
@@ -22,6 +24,7 @@ from api.security_config import (
     client_ip,
     derive_key_identity,
 )
+from api.worker_queue import WorkerQueueFull
 from core.api_key_manager import get_api_key_manager
 from core.audit_logger import get_audit_logger
 from core.csrf_manager import get_csrf_manager
@@ -29,6 +32,7 @@ from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import get_rate_limit_for_endpoint
 from utils.redis_utils import SecurityStoreUnavailable
 from utils.secure_hash import hmac_sha256_hex
+from utils.workers import WorkerLimit, run_worker
 
 logger = logging.getLogger("crawllama")
 
@@ -41,6 +45,10 @@ request_counts: dict[str, list[float]] = {}
 # Async lock prevents anyio/threadpool deadlocks in ASGI test environments.
 rate_limit_lock = asyncio.Lock()
 auth_failure_counts: dict[str, list[float]] = {}
+_auth_lock = threading.Lock()
+_auth_pending: Counter[str] = Counter()
+_auth_workers = WorkerLimit(4)
+_MAX_AUTH_OPERATIONS = 32
 
 # Sliding window of the in-memory limiters, and the number of tracked keys
 # above which idle ones are pruned
@@ -48,12 +56,12 @@ _WINDOW_SECONDS = 60
 _MAX_TRACKED_KEYS = 1024
 
 
-def _prune_idle_keys(counts: dict[str, list[float]], now: float) -> None:
+def _prune_idle_keys(counts: dict[str, list[float]], now: float, *, at_capacity: bool = False) -> None:
     """Bound memory: drop keys without activity inside the window.
 
     An attacker rotating API keys/IPs would otherwise grow the dict unbounded.
     """
-    if len(counts) <= _MAX_TRACKED_KEYS:
+    if not at_capacity and len(counts) < _MAX_TRACKED_KEYS:
         return
     idle = [k for k, stamps in counts.items() if not stamps or now - stamps[-1] >= _WINDOW_SECONDS]
     for k in idle:
@@ -79,19 +87,56 @@ async def _auth_failure_budget_ok(ip_address: str) -> bool:
     Sliding 1-minute window. 429 responses are NOT counted as new failures, so a
     throttled IP recovers automatically once its recent failures age out.
     """
-    now = time.time()
-    async with rate_limit_lock:
-        _prune_idle_keys(auth_failure_counts, now)
-        recent = _recent_stamps(auth_failure_counts, ip_address, now)
-        auth_failure_counts[ip_address] = recent
-        return len(recent) < AUTH_FAILURE_LIMIT
+    with _auth_lock:
+        return _has_auth_budget(ip_address, time.monotonic())
 
 
-async def _record_auth_failure(ip_address: str) -> None:
-    """Record one failed authentication attempt for this IP (sliding window)."""
-    now = time.time()
-    async with rate_limit_lock:
-        auth_failure_counts.setdefault(ip_address, []).append(now)
+def _has_auth_budget(ip_address: str, now: float) -> bool:
+    if (ip_address not in auth_failure_counts and ip_address not in _auth_pending
+            and len(auth_failure_counts) + len(_auth_pending) >= _MAX_TRACKED_KEYS):
+        _prune_idle_keys(auth_failure_counts, now, at_capacity=True)
+        if len(auth_failure_counts.keys() | _auth_pending.keys()) >= _MAX_TRACKED_KEYS:
+            return False
+    return len(_recent_stamps(auth_failure_counts, ip_address, now)) + _auth_pending[ip_address] < AUTH_FAILURE_LIMIT
+
+
+def _auth_throttled() -> HTTPException:
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed authentication attempts. Try again later.",
+                         headers={"Retry-After": str(_WINDOW_SECONDS)})
+
+
+class _AuthenticationAttempt:
+    """Reserve unfinished validations against both the IP and process limits."""
+
+    def __init__(self, ip_address: str) -> None:
+        self.ip_address = ip_address
+        self.failed = False
+
+    async def acquire(self) -> None:
+        with _auth_lock:
+            if not _has_auth_budget(self.ip_address, time.monotonic()):
+                raise _auth_throttled()
+            if _auth_pending.total() >= _MAX_AUTH_OPERATIONS:
+                raise WorkerQueueFull()
+            _auth_pending[self.ip_address] += 1
+
+    def release(self) -> None:
+        with _auth_lock:
+            ip = self.ip_address
+            _auth_pending[ip] -= 1
+            if not _auth_pending[ip]:
+                del _auth_pending[ip]
+            if self.failed:
+                now = time.monotonic()
+                auth_failure_counts[ip] = [*_recent_stamps(auth_failure_counts, ip, now), now]
+
+    def verify(self, api_key: str | None) -> tuple[bool, str | None]:
+        result = _validate_managed_key(api_key) if api_key else (False, None)
+        if not result[0]:
+            self.failed = True
+            _audit("log_authentication", user_id="anonymous", status="failure", ip_address=self.ip_address,
+                   error="invalid_api_key" if api_key else "missing_api_key")
+        return result
 
 
 def _audit(method: str, **event) -> None:
@@ -148,44 +193,25 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
 
     ip_address = client_ip(request)
 
-    # SECURITY: throttle brute-force. If this IP has already burned its failed-auth
-    # budget this minute, reject early — before the storage-backed validate_key()
-    # lookup — so invalid keys cannot be sprayed unboundedly.
-    if not await _auth_failure_budget_ok(ip_address):
-        logger.warning("Authentication failure rate limit exceeded")
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many failed authentication attempts. Try again later.",
-        )
-
-    if not x_api_key:
-        await _record_auth_failure(ip_address)
-        _audit("log_authentication", user_id="anonymous", status="failure",
-               ip_address=ip_address, error="missing_api_key")
-        logger.warning("Missing API key attempt")
-        raise _unauthorized()
-
     # 1. Constant-time comparison against the bootstrap key (prevents timing
     #    side-channel recovery of the shared secret).
     #    Compare bytes: compare_digest raises TypeError on non-ASCII str input.
-    if _is_bootstrap_key(x_api_key):
+    if x_api_key and _is_bootstrap_key(x_api_key):
+        if not await _auth_failure_budget_ok(ip_address):
+            raise _auth_throttled()
         request.state.principal_id = derive_key_identity(x_api_key)
         return x_api_key
 
     # 2. Validate against the rotation manager (multi-key, expiry, revocation).
-    is_valid, owner_id = _validate_managed_key(x_api_key)
+    attempt = _AuthenticationAttempt(ip_address)
+    is_valid, owner_id = await run_worker((attempt, _auth_workers.semaphore()), attempt.verify, x_api_key)
 
-    if is_valid:
+    if is_valid and x_api_key:
         # Managed keys act for the principal they were issued to, so roles and
         # key ownership follow the owner instead of each individual key.
         request.state.principal_id = owner_id or derive_key_identity(x_api_key)
         return x_api_key
 
-    # SECURITY: Never log API keys - only log that authentication failed
-    await _record_auth_failure(ip_address)
-    _audit("log_authentication", user_id="anonymous", status="failure",
-           ip_address=ip_address, error="invalid_api_key")
-    logger.warning("Invalid or missing API key attempt")
     raise _unauthorized()
 
 
@@ -302,12 +328,15 @@ async def check_rate_limit(request: Request, response: Response, api_key: str = 
 
     # Thread-safe rate limiting
     async with rate_limit_lock:
-        _prune_idle_keys(request_counts, current_time)
-
-        # Remove old requests (older than 1 minute)
-        request_counts[key] = _recent_stamps(request_counts, key, current_time)
-
-        if len(request_counts[key]) >= RATE_LIMIT:
+        if key not in request_counts:
+            _prune_idle_keys(request_counts, current_time)
+            if len(request_counts) >= _MAX_TRACKED_KEYS:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Rate limit tracking capacity reached. Try again later.",
+                )
+        recent = _recent_stamps(request_counts, key, current_time)
+        if len(recent) >= RATE_LIMIT:
             # SECURITY: Hash API key before logging to prevent exposure
             # lgtm[py/clear-text-logging-sensitive-data] - API key is hashed before logging
             logger.warning("Rate limit exceeded for API principal")
@@ -316,7 +345,8 @@ async def check_rate_limit(request: Request, response: Response, api_key: str = 
                 detail=f"Rate limit exceeded. Maximum {RATE_LIMIT} requests per minute."
             )
 
-        request_counts[key].append(current_time)
+        recent.append(current_time)
+        request_counts[key] = recent
 
     limiter = runtime.redis_rate_limiter
     if limiter is not None:

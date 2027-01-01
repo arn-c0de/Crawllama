@@ -15,16 +15,16 @@ import json
 import logging
 import re
 import time
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from bs4 import BeautifulSoup
 
-from core.osint._common import DEFAULT_BROWSER_HEADERS, DEFAULT_USER_AGENTS, run_async
+from core.osint._common import DEFAULT_BROWSER_HEADERS, run_async
 from core.osint.query_parser import FREEMAIL_DOMAINS
 from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
+from utils.http_response import response_text
 from utils.patterns import HTML_PARSER
-from utils.rate_limiter import ROBOTS_MAX_SIZE_MB, RobotsChecker
-from utils.safe_fetch import SafeFetcher
+from utils.safe_fetch import DEFAULT_USER_AGENT, SafeFetcher
 from utils.sanitize import sanitize_for_logging
 from utils.workers import bounded_map
 
@@ -95,10 +95,9 @@ class SocialIntelligence:
         """Initialize social intelligence."""
         self.platforms = SOCIAL_PLATFORMS
         self.session_timeout = 15
-        self.user_agents = DEFAULT_USER_AGENTS
-        self.headers = dict(DEFAULT_BROWSER_HEADERS)  # copy: instances may extend it
-        self._fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False)
-        self._robots = RobotsChecker(self.user_agents[0], fetch=self._fetch_robots)
+        self.headers = {**DEFAULT_BROWSER_HEADERS, 'User-Agent': DEFAULT_USER_AGENT}
+        self._fetcher = SafeFetcher(user_agent=DEFAULT_USER_AGENT)
+        self._robots = self._fetcher.throttler.robots_checker
         # Check LinkedIn API availability
         self.linkedin_api_ready = (
             _LINKEDIN_API_MODULE
@@ -241,7 +240,8 @@ class SocialIntelligence:
     async def _check_platform_presence(self, username: str, platform: str) -> dict:
         """Check if username exists on a specific platform using multiple methods."""
         platform_data = self.platforms[platform]
-        check_urls = platform_data.get('check_urls', [platform_data['url_pattern']])
+        templates = platform_data.get('check_urls', [platform_data['url_pattern']])
+        check_urls = [template.format(username=username) for template in templates]
         result = self._new_presence_result(username, platform, platform_data)
 
         # For LinkedIn, try API first if available
@@ -250,12 +250,11 @@ class SocialIntelligence:
             if await asyncio.to_thread(self._try_linkedin_api, username, result):
                 return result
 
-        for i, url_template in enumerate(check_urls):
-            check_url = url_template.format(username=username)
+        for i, check_url in enumerate(check_urls):
             method_name = f"method_{i+1}_{urlparse(check_url).netloc}"
             result['methods_tried'].append(method_name)
 
-            if await self._probe_profile_url(check_url, i, method_name, platform, result):
+            if await self._probe_profile_url(check_url, method_name, platform, result, check_urls):
                 break
 
         # No further detection method exists: the LinkedIn API, the only
@@ -305,10 +304,10 @@ class SocialIntelligence:
     async def _probe_profile_url(
         self,
         check_url: str,
-        attempt_index: int,
         method_name: str,
         platform: str,
         result: dict,
+        check_urls: list[str],
     ) -> bool:
         """Probe a single profile URL; update result and report whether it exists."""
         try:
@@ -319,23 +318,23 @@ class SocialIntelligence:
                 result['methods_tried'][-1] += "_robots_blocked"
                 return False
 
-            # Rotate the User-Agent per attempt (per request, not per session)
-            headers = self.headers.copy()
-            headers['User-Agent'] = self.user_agents[attempt_index % len(self.user_agents)]
+            def allowed_profile(url: str) -> bool:
+                return _shows_profile(url, check_urls)
 
             # Try HEAD request first (faster)
             response = await asyncio.to_thread(
-                self._fetcher.head, check_url, headers=headers, timeout=self.session_timeout,
-                max_size_mb=_PROFILE_MAX_SIZE_MB, allow_client_errors=True,
+                self._fetcher.head, check_url, headers=self.headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB, allow_client_errors=True, redirect_allowed=allowed_profile,
             )
             if response is None:
                 return False
+            matches_profile = allowed_profile(response.url)
             if response.status_code in _MISSING_PROFILE_STATUS:
                 # A mirror such as nitter.net does not know every profile
-                if _same_site(check_url, result['url']):
+                if matches_profile and _same_site(response.url, result['url']):
                     result['unchecked'] = False
                 return False
-            if response.status_code != 200 or not _shows_profile(response.url, result['username']):
+            if response.status_code != 200 or not matches_profile:
                 return False
 
             result['exists'] = True
@@ -344,11 +343,11 @@ class SocialIntelligence:
 
             # Get full content for data extraction
             response = await asyncio.to_thread(
-                self._fetcher.get, check_url, headers=headers, timeout=self.session_timeout,
-                max_size_mb=_PROFILE_MAX_SIZE_MB,
+                self._fetcher.get, check_url, headers=self.headers, timeout=self.session_timeout,
+                max_size_mb=_PROFILE_MAX_SIZE_MB, redirect_allowed=allowed_profile,
             )
-            if response is not None and response.status_code == 200:
-                result['profile_data'] = self._extract_profile_data(response.text, platform)
+            if response is not None and response.status_code == 200 and allowed_profile(response.url):
+                result['profile_data'] = self._extract_profile_data(response_text(response), platform)
             return True
 
         except TimeoutError:
@@ -515,17 +514,10 @@ class SocialIntelligence:
     async def _check_robots_permission(self, url: str) -> bool:
         """Check if robots.txt allows access to the URL (cached per host).
 
-        An unavailable robots.txt forbids access, as for the crawler; only a
-        4xx answer such as 404 means that there are no rules.
+        A denied or failed lookup forbids access. HTTP 404 and 410 mean there
+        is no robots file.
         """
         return await asyncio.to_thread(self._robots.can_fetch, url)
-
-    def _fetch_robots(self, robots_url: str):
-        """Download robots.txt through the shared transport (redirect checks, size limit, Tor)."""
-        return self._fetcher.get(
-            robots_url, headers={'User-Agent': self.user_agents[0]},
-            timeout=self.session_timeout, max_size_mb=ROBOTS_MAX_SIZE_MB, allow_client_errors=True,
-        )
 
     def _clean_title(self, title: str) -> str:
         """Clean and extract username from page title."""
@@ -626,7 +618,6 @@ class SocialIntelligence:
         total_methods = sum(len(p.get('methods_tried', [])) for p in analysis_results['platforms_found'])
         report += f"├─ Total Detection Attempts: {total_methods}\n"
         report += "├─ Robots.txt Compliance: ✅ Checked\n"
-        report += "├─ User-Agent Rotation: ✅ Enabled\n"
         report += "├─ HTML Parsing: ✅ BeautifulSoup + Regex\n"
         report += "├─ Metadata Extraction: ✅ OpenGraph + Twitter Cards\n"
         report += "└─ Alternative URLs: ✅ Multiple endpoints per platform\n"
@@ -650,9 +641,17 @@ def _same_site(url: str, platform_url: str) -> bool:
     return host == platform_host or host.endswith(f".{platform_host}")
 
 
-def _shows_profile(final_url: str, username: str) -> bool:
-    """False if the request was redirected away from the profile, e.g. to a login page."""
-    return username.lower() in unquote(urlparse(final_url).path).lower()
+def _shows_profile(final_url: str, check_urls: list[str]) -> bool:
+    """Match the queried account against a configured HTTPS profile route."""
+    parsed = urlsplit(final_url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.port not in (None, 443) or parsed.username is not None:
+        return False
+    path = unquote(parsed.path).rstrip("/").casefold()
+    return any(
+        parsed.hostname == candidate.hostname and parsed.query == candidate.query
+        and path == unquote(candidate.path).rstrip("/").casefold()
+        for candidate in map(urlsplit, check_urls)
+    )
 
 
 def _risk_level_label(indicator_count: int) -> str:

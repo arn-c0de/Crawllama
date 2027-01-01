@@ -39,9 +39,27 @@ def test_audit_search_handles_block_boundaries_rotation_and_bad_records(tmp_path
         audit.handler.close()
 
 
+def test_audit_masks_client_addresses_in_new_and_legacy_events(tmp_path):
+    audit = AuditLogger(tmp_path)
+    address = "2001:db8::23"
+    try:
+        audit.log_api_request(address, "/query", "POST", 200, 0.1, ip_address=address)
+        assert address not in audit.log_path.read_text()
+        audit.log_path.with_suffix(".json.1").write_text(json.dumps({
+            "user_id": address, "ip_address": address, "metadata": {"client_ip": address},
+        }))
+        events = audit.search_logs()
+        assert len(events) == 2
+        assert address not in json.dumps(events)
+        assert audit.search_logs(user_id=address) == []
+    finally:
+        audit.handler.close()
+
+
 def test_latest_event_reads_only_one_block(tmp_path, monkeypatch):
     from io import BytesIO
-    from pathlib import Path
+
+    import core.audit_logger
 
     audit = AuditLogger(tmp_path)
     try:
@@ -53,7 +71,7 @@ def test_latest_event_reads_only_one_block(tmp_path, monkeypatch):
                 reads.append(size)
                 return super().read(size)
 
-        monkeypatch.setattr(Path, "open", lambda *args: RecordingStream(log_data))
+        monkeypatch.setattr(core.audit_logger, "open", lambda *args, **kwargs: RecordingStream(log_data), raising=False)
         assert audit.search_logs(limit=1) == [{"id": 1}]
         assert len(reads) == 1
         assert 0 < reads[0] < len(log_data)

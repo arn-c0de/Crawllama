@@ -132,6 +132,8 @@ class RunManifest(_Strict):
     created_at: str  # ISO-8601, injected (no wallclock in pure logic)
     git_sha: str
     git_dirty: bool
+    #: fingerprint of uncommitted code changes ("" = clean tree or not recorded)
+    tree_hash: str = ""
     config_hash: str
     profile: Profile
     suite_id: str
@@ -242,5 +244,12 @@ def model_label(profile: Profile) -> str:
 
 
 def code_label(manifest: RunManifest, length: int | None = None, dirty: str = "+dirty") -> str:
-    """Git sha of a run (cut to *length*), with *dirty* appended for a dirty tree."""
-    return manifest.git_sha[:length] + (dirty if manifest.git_dirty else "")
+    """Git sha of a run (cut to *length*), with *dirty* appended for a dirty tree.
+
+    A recorded tree fingerprint is included, so two different uncommitted
+    states of one commit do not look like the same code.
+    """
+    if not manifest.git_dirty:
+        return manifest.git_sha[:length]
+    tree = f".{manifest.tree_hash[:8]}" if manifest.tree_hash else ""
+    return manifest.git_sha[:length] + tree + dirty
