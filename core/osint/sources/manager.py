@@ -4,16 +4,32 @@ from __future__ import annotations
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
+from typing import NamedTuple
 
 from utils.rate_limiter import RateLimiter
 from utils.secure_hash import hmac_sha256_hex
 from utils.validators import sanitize_for_logging
 
 from ..compliance import OSINT_LOG_DIR
-from .base import BreachSource, SourceHealth
+from .base import BreachResult, BreachSource, SourceHealth
 
 logger = logging.getLogger("crawllama")
+
+
+# Sources asked at the same time; each one keeps its own rate limit
+_MAX_PARALLEL_SOURCES = 6
+
+
+class _SourceReply(NamedTuple):
+    """State of a source right after its query."""
+
+    results: list[BreachResult]
+    error: Exception | None
+    reported_failure: bool
+    paste_count: object
 
 
 class BreachManager:
@@ -64,6 +80,31 @@ class BreachManager:
 
         return sorted(enabled_sources, key=_priority)
 
+    def _query_source(self, source: BreachSource, email: str) -> _SourceReply:
+        """Query one source in its worker; exceptions are returned, not raised."""
+        results: list[BreachResult] = []
+        error: Exception | None = None
+        try:
+            limiter = self._rate_limiters.get(source.name)
+            if limiter:
+                limiter.wait(source.name)
+            results = source.query(email)
+        except Exception as exc:
+            error = exc
+        return _SourceReply(
+            results, error, bool(getattr(source, "last_error", None)), getattr(source, "last_paste_count", 0)
+        )
+
+    def _query_sources(self, sources: list[BreachSource], email: str) -> list[_SourceReply]:
+        """Query independent sources in parallel and keep their priority order."""
+        if len(sources) <= 1:
+            return [self._query_source(source, email) for source in sources]
+        with ThreadPoolExecutor(
+            max_workers=min(len(sources), _MAX_PARALLEL_SOURCES), thread_name_prefix="breach-source"
+        ) as pool:
+            tasks = [pool.submit(copy_context().run, self._query_source, source, email) for source in sources]
+            return [task.result() for task in tasks]
+
     def query_all(self, email: str) -> dict[str, object]:
         start = time.time()
         breaches: list[dict[str, object]] = []
@@ -72,22 +113,21 @@ class BreachManager:
         seen = set()
         paste_count = 0
 
-        for source in self.get_enabled_sources():
+        sources = self.get_enabled_sources()
+        for source, reply in zip(sources, self._query_sources(sources, email), strict=True):
             sources_queried.append(source.name)
-            limiter = self._rate_limiters.get(source.name)
-            if limiter:
-                limiter.wait(source.name)
             success = True
             result_count = 0
             try:
-                results = source.query(email)
-                result_count = len(results)
-                if getattr(source, "last_error", None):
+                if reply.error is not None:
+                    raise reply.error
+                result_count = len(reply.results)
+                if reply.reported_failure:
                     # The source swallowed an error: report it as failed instead
                     # of letting it count as "not pwned"
                     success = False
                     sources_failed.append(source.name)
-                for item in results:
+                for item in reply.results:
                     breach_dict = item.to_dict()
                     key = (breach_dict.get("Name"), breach_dict.get("Source"))
                     if key in seen:
@@ -98,14 +138,12 @@ class BreachManager:
                 success = False
                 sources_failed.append(source.name)
                 logger.error(f"Source '{source.name}' failed for {sanitize_for_logging(email, 'email')}: {exc}")
-                results = []
 
             # Optional paste count support
-            if hasattr(source, "last_paste_count"):
-                try:
-                    paste_count += int(source.last_paste_count or 0)
-                except (TypeError, ValueError):
-                    logger.debug(f"Invalid paste count reported by source '{source.name}'")
+            try:
+                paste_count += int(reply.paste_count or 0)
+            except (TypeError, ValueError):
+                logger.debug(f"Invalid paste count reported by source '{source.name}'")
 
             self._log_source_query(source.name, email, result_count, success)
 

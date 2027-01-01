@@ -1,7 +1,6 @@
 """Memory-store endpoints (remember / recall / stats / forget)."""
 
 from collections.abc import Callable
-from copy import deepcopy
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -52,7 +51,7 @@ async def _run_memory(principal_id: str, detail: str, operation: Callable[[Memor
 @router.get("/memory", dependencies=[Depends(check_rate_limit)])
 async def get_memory(principal_id: str = Depends(get_principal_id)):
     """Get all memory store entries."""
-    data = await _run_memory(principal_id, "Failed to retrieve memory data", lambda store: deepcopy(store.get_all()))
+    data = await _run_memory(principal_id, "Failed to retrieve memory data", lambda store: store.get_all())
     return {"status": "success", "data": data}
 
 
@@ -75,7 +74,7 @@ async def recall(category: str, principal_id: str = Depends(get_principal_id)):
     """Recall values from memory store by category."""
     def read(store: MemoryStore):
         validate_memory_category(category)
-        return deepcopy(_store_method(store, "recall", category)())
+        return _store_method(store, "recall", category)()
 
     results = await _run_memory(principal_id, "Failed to retrieve memory", read)
     return {"status": "success", "category": category, "count": len(results), "results": results}

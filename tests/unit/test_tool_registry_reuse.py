@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
-from tools.tool_registry import StructuredTool, ToolRegistry
+from langchain_core.tools import StructuredTool
+
+from tools.tool_registry import ToolRegistry
 
 
 def test_dynamic_rag_registration_and_list_isolation():

@@ -1,6 +1,7 @@
 """Resolve one search request from current application settings."""
 import logging
 import math
+import os
 from typing import TypedDict
 
 from tools.search_ranking import DEFAULT_RANKING_PROFILE, DEFAULT_REGION
@@ -57,3 +58,18 @@ def search_options(config: dict, *, osint: bool = False) -> SearchOptions:
         "providers": providers,
         "timeout": timeout,
     }
+
+
+# Searches of one request sent at the same time
+MAX_PARALLEL_SEARCHES = 3
+_API_KEY_VARIABLES = {"brave": "BRAVE_API_KEY", "serper": "SERPER_API_KEY"}
+
+
+def search_workers(providers: tuple[str, ...]) -> int:
+    """Parallel searches allowed for these providers.
+
+    Providers with an API key enforce strict request rates (Brave's small plans
+    allow one per second), so searches that may reach them stay sequential.
+    """
+    keyed = any(os.getenv(_API_KEY_VARIABLES.get(name, "")) for name in providers)
+    return 1 if keyed else MAX_PARALLEL_SEARCHES

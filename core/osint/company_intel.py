@@ -7,9 +7,10 @@ from collections.abc import Iterable
 from functools import cached_property
 from urllib.parse import urlparse
 
-from tools.search_options import SearchOptions, search_options
+from tools.search_options import SearchOptions, search_options, search_workers
 from tools.search_ranking import resolve_region_from_preferences
 from tools.web_search import search_with_fallback
+from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
 from utils.validators import host_matches_domain, url_host
 
@@ -310,6 +311,13 @@ class CompanyIntelligence:
     def _search(self, search_query: str, search_params: SearchOptions) -> list[dict]:
         return search_with_fallback(search_query, **search_params) or []
 
+    def _search_all(self, queries: list[str], search_params: SearchOptions) -> list[list[dict]]:
+        """Run independent searches in parallel; results keep the order of *queries*."""
+        return parallel_map(
+            lambda query: self._search(query, search_params), queries,
+            max_workers=search_workers(search_params["providers"]),
+        )
+
     def _run_discovery_searches(self, company_name, name_parts, search_params):
         """Run the per-category discovery searches and collect filtered sources."""
         safe_company_name = self._escape_search_term(company_name)
@@ -326,8 +334,8 @@ class CompanyIntelligence:
         categorized_sources: dict[str, list[dict]] = {}
         all_sources: list[dict] = []
 
-        for category, search_query in discovery_queries.items():
-            results = self._search(search_query, search_params)
+        replies = self._search_all(list(discovery_queries.values()), search_params)
+        for category, results in zip(discovery_queries, replies, strict=True):
             category_results = self._accept_sources(category, results, name_parts, set())
             all_sources.extend(category_results)
             categorized_sources[category] = category_results
@@ -364,11 +372,12 @@ class CompanyIntelligence:
     ) -> None:
         """For empty categories, retry searches restricted to the likely official domain."""
         safe_company_name = self._escape_search_term(company_name)
-        for category in DOMAIN_FALLBACK_CATEGORIES:
-            if categorized_sources.get(category):
-                continue
-            fallback_query = self._build_domain_fallback_query(category, likely_domain, safe_company_name)
-            fallback_results = self._search(fallback_query, search_params)
+        empty = [category for category in DOMAIN_FALLBACK_CATEGORIES if not categorized_sources.get(category)]
+        replies = self._search_all(
+            [self._build_domain_fallback_query(category, likely_domain, safe_company_name) for category in empty],
+            search_params,
+        )
+        for category, fallback_results in zip(empty, replies, strict=True):
             seen_urls_in_category = {src.get("url", "") for src in categorized_sources.get(category, [])}
             accepted = self._accept_sources(
                 category, fallback_results, name_parts, seen_urls_in_category,

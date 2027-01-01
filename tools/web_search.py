@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import requests
 from ddgs import DDGS
+from ddgs.exceptions import DDGSException
 
 from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
 from tools.search_ranking import (
@@ -25,6 +26,7 @@ from tools.search_ranking import (
 from utils import tor_mode
 from utils.content_sanitizer import filter_prompt_injection
 from utils.domain_blacklist import filter_safe_urls
+from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
 from utils.text_cleaner import truncate_at_word
 from utils.validators import ALLOWED_SCHEMES, host_matches_domain, url_host
@@ -198,6 +200,11 @@ def _promote_domain_matches(
     return promoted + remaining
 
 
+def _is_empty_search(exc: Exception) -> bool:
+    """ddgs reports a successful search without hits as an exception."""
+    return type(exc) is DDGSException and str(exc) == "No results found."
+
+
 def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float = 1.0):
     """Run a DDGS operation with exponential-backoff retries.
 
@@ -211,6 +218,9 @@ def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float 
         except (ConnectionError, TimeoutError, OSError) as e:
             logger.warning(f"DDGS {label} connection error on attempt {attempt + 1}/{max_retries + 1}: {_describe_error(e)}")
         except Exception as e:
+            if _is_empty_search(e):
+                logger.info("DDGS %s returned no results", label)
+                return []
             logger.error(f"DDGS {label} failed with unexpected error: {_describe_error(e)}")
         if attempt < max_retries:
             logger.info(f"Retrying {label} in {delay}s...")
@@ -469,18 +479,16 @@ def _supplement_missing_domains(
     if not missing_domains:
         return results
 
-    supplemental_results: list[dict[str, str]] = []
-    for domain in missing_domains:
-        site_query = query._replace(text=f"site:{domain} {query.text}")
+    def search_domain(domain: str) -> list[dict[str, str]]:
         logger.info("Domain-focused supplemental search: %s", domain)
-        supplemental_results.extend(
-            web_search(
-                site_query,
-                max_results=max(1, min(_MAX_SUPPLEMENTAL_RESULTS, max_results)),
-                safesearch=safesearch,
-                timeout=timeout,
-            )
+        return web_search(
+            query._replace(text=f"site:{domain} {query.text}"),
+            max_results=max(1, min(_MAX_SUPPLEMENTAL_RESULTS, max_results)),
+            safesearch=safesearch,
+            timeout=timeout,
         )
+
+    supplemental_results = list(chain.from_iterable(parallel_map(search_domain, missing_domains)))
     if not supplemental_results:
         return results
 

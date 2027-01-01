@@ -26,6 +26,7 @@ from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
 from utils.patterns import HTML_PARSER
 from utils.safe_fetch import SafeFetcher
 from utils.sanitize import sanitize_for_logging
+from utils.workers import bounded_map
 
 # Optional LinkedIn API integration (graceful fallback to web scraping)
 try:
@@ -69,6 +70,9 @@ _REPORT_BIO_CHARS = 80
 # Response size limits (MB) for profile pages and robots.txt
 _PROFILE_MAX_SIZE_MB = 5
 _ROBOTS_MAX_SIZE_MB = 0.5
+# Platforms probed at the same time. Platforms share no hosts, and the requests
+# to one platform stay sequential, so no host sees more load than before.
+_MAX_PARALLEL_PLATFORMS = 5
 
 
 def _linkedin_profile_data(profile: dict, **raw_extra) -> dict:
@@ -143,13 +147,15 @@ class SocialIntelligence:
             }
         }
 
-        # Check username validity for each platform
+        known = []
         for platform in platforms:
-            if platform not in self.platforms:
+            if platform in self.platforms:
+                known.append(platform)
+            else:
                 logger.warning(f"Unknown platform: {platform}")
-                continue
 
-            profile_data = await self._probe_platform(username, platform)
+        # Results keep the order of the requested platforms
+        for platform, (profile_data,) in zip(known, await self._probe_usernames([username], known), strict=True):
             if profile_data is None:
                 results['platforms_not_found'].append(platform)
                 logger.debug(f"Username invalid for {platform}")
@@ -263,7 +269,8 @@ class SocialIntelligence:
 
         # For LinkedIn, try API first if available
         if platform == 'linkedin' and self.linkedin_api_ready:
-            if self._try_linkedin_api(username, result):
+            # Blocking client: keep it off the event loop shared by the other probes
+            if await asyncio.to_thread(self._try_linkedin_api, username, result):
                 return result
 
         for i, url_template in enumerate(check_urls):
@@ -368,23 +375,26 @@ class SocialIntelligence:
         variations_found = []
         current_year = str(time.localtime().tm_year)
 
-        for variation_template in USERNAME_VARIATIONS[:5]:  # Check top 5 variations
-            variation = variation_template.format(username=base_username, year=current_year)
+        variations = [
+            (template, variation)
+            for template in USERNAME_VARIATIONS[:5]  # Check top 5 variations
+            # Skip if it's the same as original
+            if (variation := template.format(username=base_username, year=current_year)) != base_username
+        ]
+        known = [platform for platform in platforms[:3] if platform in self.platforms]  # Top 3 platforms only
+        # Probe directly WITHOUT calling analyze_username (prevents recursion)
+        probes = await self._probe_usernames([variation for _, variation in variations], known)
 
-            if variation != base_username:  # Skip if it's the same as original
-                # Check variation directly on platforms WITHOUT calling analyze_username (prevents recursion)
-                for platform in platforms[:3]:  # Check top 3 platforms only
-                    if platform not in self.platforms:
-                        continue
-
-                    profile_data = await self._probe_platform(variation, platform)
-                    if profile_data and profile_data['exists']:
-                        variations_found.append({
-                            'variation': variation,
-                            'template': variation_template,
-                            'platform': platform,
-                            'profile_data': profile_data
-                        })
+        for index, (variation_template, variation) in enumerate(variations):
+            for platform, found in zip(known, probes, strict=True):
+                profile_data = found[index]
+                if profile_data and profile_data['exists']:
+                    variations_found.append({
+                        'variation': variation,
+                        'template': variation_template,
+                        'platform': platform,
+                        'profile_data': profile_data
+                    })
 
         return variations_found
 
@@ -404,18 +414,25 @@ class SocialIntelligence:
         # Check for official corporate accounts (directly, no recursion)
         corporate_usernames = [domain_name, f"official{domain_name}", f"{domain_name}official"]
 
-        for username in corporate_usernames[:2]:  # Limit to 2 variations
-            # Direct platform check without calling analyze_username
-            for platform in _CORPORATE_PLATFORMS:
-                if platform not in self.platforms:
-                    continue
-
-                profile_data = await self._probe_platform(username, platform)
+        known = [platform for platform in _CORPORATE_PLATFORMS if platform in self.platforms]
+        probes = await self._probe_usernames(corporate_usernames[:2], known)  # Limit to 2 variations
+        for row in zip(*probes, strict=True):  # one row per username
+            for profile_data in row:
                 if profile_data and profile_data['exists']:
                     results['corporate_accounts'].append(profile_data)
                     results['official_presence'] = True
 
         return results
+
+    async def _probe_usernames(self, usernames: list[str], platforms: list[str]) -> list[list[dict | None]]:
+        """Probe every username on each known platform; one result list per platform.
+
+        Platforms run in parallel, the usernames of one platform in sequence.
+        """
+        async def probe(platform: str) -> list[dict | None]:
+            return [await self._probe_platform(username, platform) for username in usernames]
+
+        return await bounded_map(platforms, probe, _MAX_PARALLEL_PLATFORMS)
 
     async def _probe_platform(self, username: str, platform: str) -> dict | None:
         """Check *username* on a known *platform*; None if the name is invalid there."""

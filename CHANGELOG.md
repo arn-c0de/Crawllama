@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
 
 ### Changed
+- **Less waiting and repeated work:**
+  - A DuckDuckGo search without hits returns at once instead of being repeated twice (3 s).
+  - Username checks probe up to 5 platforms in parallel; breach sources are queried in parallel. Requests to one platform or source stay sequential, and results keep their order.
+  - Company discovery, phone mentions, `site:` follow-up searches and DNS lookups run in parallel (at most 3 searches or 4 DNS lookups). Company searches stay sequential when a Brave or Serper key is set, because those providers limit the request rate.
+  - `read_page` parses each page once instead of four times. A malformed link no longer discards the whole page.
+  - Cache writes no longer scan the whole cache directory. Usage is measured again after 60 s, after writing 5 % of the quota, or when the limit is reached; eviction then frees space down to 90 %. Several processes sharing a cache can exceed the limit briefly.
+  - The CLI loads LangChain only when the agent's tools are built.
 - Claude 5 models (Opus, Sonnet, Haiku, Fable, Mythos) use their 1M-token context window instead of the 200K fallback, and requests no longer send `temperature` to Claude models that reject it (HTTP 400). Unknown Claude models are treated the same way.
 - Role lists and RBAC statistics read Redis in batches instead of once per role.
 - The agent, memory, OSINT and health packages load public exports on demand. The agent initializes optional analyzers only after the query passes compliance checks.

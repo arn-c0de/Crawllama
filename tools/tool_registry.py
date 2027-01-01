@@ -3,8 +3,6 @@ import logging
 from threading import Lock
 from typing import TYPE_CHECKING
 
-from langchain_core.tools import StructuredTool
-
 from core import telemetry
 from tools.page_reader import read_page
 from tools.rag_search import configured_top_k
@@ -14,6 +12,8 @@ from tools.wiki_lookup import wiki_lookup
 from utils.content_sanitizer import sanitize_crawled_content_for_llm
 
 if TYPE_CHECKING:
+    from langchain_core.tools import StructuredTool
+
     from tools.rag import RAGManager
 
 logger = logging.getLogger("crawllama")
@@ -32,8 +32,8 @@ class ToolRegistry:
         """
         self.rag_enabled = rag_enabled
         self._tools_lock = Lock()
-        self._base_tools: tuple[StructuredTool, ...] | None = None
-        self._rag_tool: StructuredTool | None = None
+        self._base_tools: "tuple[StructuredTool, ...] | None" = None
+        self._rag_tool: "StructuredTool | None" = None
         self._rag_lock = Lock()
         self._rag_manager: RAGManager | None = None
         self._owns_rag_manager = False
@@ -165,7 +165,7 @@ class ToolRegistry:
             "RAG", "RAG search failed",
         )
 
-    def get_tools(self) -> list[StructuredTool]:
+    def get_tools(self) -> "list[StructuredTool]":
         """Return a fresh list, sharing tool schemas only within this registry."""
         with self._tools_lock:
             if self._base_tools is None:
@@ -178,7 +178,10 @@ class ToolRegistry:
                 tools.append(self._rag_tool)
             return tools
 
-    def _build_base_tools(self) -> tuple[StructuredTool, ...]:
+    def _build_base_tools(self) -> "tuple[StructuredTool, ...]":
+        # Imported on first use: LangChain dominates the CLI's import time.
+        from langchain_core.tools import StructuredTool
+
         return (
             StructuredTool.from_function(
                 name="web_search",
@@ -209,7 +212,9 @@ class ToolRegistry:
             )
         )
 
-    def _build_rag_tool(self) -> StructuredTool:
+    def _build_rag_tool(self) -> "StructuredTool":
+        from langchain_core.tools import StructuredTool
+
         return StructuredTool.from_function(
             name="rag_search",
             func=self._rag_search_wrapper,

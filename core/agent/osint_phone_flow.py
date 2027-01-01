@@ -6,7 +6,8 @@ import logging
 
 from core.osint.formatting import format_phone_intelligence
 from core.robustness import safe_execute
-from tools.search_options import search_options
+from tools.search_options import MAX_PARALLEL_SEARCHES, search_options
+from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
 from utils.secure_hash import pii_log_id
 
@@ -81,8 +82,7 @@ class PhoneOSINTMixin:
             return []
         search_queries = [f'"{var}"' for var in phone_result.get('variations', [])[:3]]
 
-        all_results = []
-        for search_query in search_queries:
+        def search(search_query: str) -> list:
             success, results = safe_execute(
                 web_search,
                 search_query,
@@ -93,8 +93,10 @@ class PhoneOSINTMixin:
                 default=[],
                 log_error=False
             )
-            if success and results:
-                all_results.extend(results)
+            return results if success and results else []
+
+        replies = parallel_map(search, search_queries, max_workers=MAX_PARALLEL_SEARCHES)
+        all_results = [result for results in replies for result in results]
 
         unique_results = list(unique_by_url(all_results))
         if search_queries:

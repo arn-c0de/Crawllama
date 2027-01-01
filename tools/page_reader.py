@@ -12,9 +12,8 @@ from utils.content_sanitizer import (
     sanitize_for_output,
 )
 from utils.domain_blacklist import is_url_not_blacklisted
-from utils.patterns import HTML_PARSER
 from utils.safe_fetch import safe_get
-from utils.text_cleaner import get_text_cleaner
+from utils.text_cleaner import get_text_cleaner, parse_html
 
 logger = logging.getLogger("crawllama")
 
@@ -41,29 +40,32 @@ _CONTACT_KEYWORDS = (
 )
 
 
-def extract_links(html: str, base_url: str) -> list[str]:
+def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
     """
     Extract all links from HTML content, including important anchor links.
 
     Args:
-        html: HTML content
+        html: HTML content, or a parsed document (left unchanged)
         base_url: Base URL for resolving relative links
 
     Returns:
         List of absolute URLs
     """
-    # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
-    soup = BeautifulSoup(html, HTML_PARSER)
-    links = []
+    soup = parse_html(html)
+    links: dict[str, None] = {}  # insertion-ordered set
     base_domain = urlparse(base_url).netloc
 
     for link in soup.find_all("a", href=True):
         href = link.get("href")
         # Convert relative URLs to absolute
-        absolute_url = urljoin(base_url, href)
+        try:
+            absolute_url = urljoin(base_url, href)
+            netloc = urlparse(absolute_url).netloc
+        except ValueError:
+            continue  # one malformed href must not discard the whole page
 
         # Only include links from the same domain
-        if urlparse(absolute_url).netloc == base_domain:
+        if netloc == base_domain:
             # Keep important anchor links, remove others
             if "#" in absolute_url:
                 parts = absolute_url.split("#")
@@ -71,10 +73,10 @@ def extract_links(html: str, base_url: str) -> list[str]:
                 if not any(keyword in anchor for keyword in _IMPORTANT_ANCHORS):
                     absolute_url = parts[0]
 
-            if absolute_url and absolute_url not in links:
-                links.append(absolute_url)
+            if absolute_url:
+                links[absolute_url] = None
 
-    return links
+    return list(links)
 
 
 def find_contact_pages(links: list[str]) -> list[str]:
@@ -99,7 +101,12 @@ def find_contact_pages(links: list[str]) -> list[str]:
     return contact_pages
 
 
-def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, main_html: str | None = None) -> dict:
+def search_contact_info(
+    url: str,
+    max_subpages: int = _MAX_CONTACT_SUBPAGES,
+    main_html: str | BeautifulSoup | None = None,
+    links: list[str] | None = None,
+) -> dict:
     """
     Intelligently search for contact information on a website.
 
@@ -108,8 +115,10 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
     Args:
         url: Main URL to search
         max_subpages: Maximum number of subpages to check (default 3)
-        main_html: HTML of ``url`` if the caller already fetched it (no second
-            request; ``url`` should then be the final URL after redirects)
+        main_html: HTML (raw or parsed) of ``url`` if the caller already fetched
+            it (no second request; ``url`` should then be the final URL after
+            redirects)
+        links: Links of that page if the caller already extracted them
 
     Returns:
         Dictionary with all found contact information
@@ -130,10 +139,12 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
                 main_html = response.text
                 url = _final_url(response, url)
         if main_html is not None:
+            main_html = parse_html(main_html)
             _merge_page_contacts(all_contacts, main_html, url)
 
             # Extract and filter links
-            links = extract_links(main_html, url)
+            if links is None:
+                links = extract_links(main_html, url)
             contact_pages = find_contact_pages(links)
 
             logger.info(f"Found {len(contact_pages)} potential contact pages")
@@ -164,7 +175,7 @@ def search_contact_info(url: str, max_subpages: int = _MAX_CONTACT_SUBPAGES, mai
     return all_contacts
 
 
-def _merge_page_contacts(all_contacts: dict, page_html: str, page_url: str) -> None:
+def _merge_page_contacts(all_contacts: dict, page_html: str | BeautifulSoup, page_url: str) -> None:
     """Add one page's e-mails and phone numbers to the running totals."""
     contact_info = get_text_cleaner().extract_contact_info(page_html)
     all_contacts["emails"].update(contact_info["emails"])
@@ -226,12 +237,14 @@ def _build_contact_block(
     return contact_block
 
 
-def _extract_contact_block(url: str, page_html: str, smart_contact_search: bool) -> str | None:
+def _extract_contact_block(
+    url: str, page_html: str | BeautifulSoup, smart_contact_search: bool, links: list[str] | None = None
+) -> str | None:
     """Extract contact information from the page (and subpages if smart search)."""
     if smart_contact_search:
         # Use intelligent contact search
         # Reuse the page read_page already fetched instead of loading it again
-        all_contacts = search_contact_info(url, max_subpages=_MAX_CONTACT_SUBPAGES, main_html=page_html)
+        all_contacts = search_contact_info(url, max_subpages=_MAX_CONTACT_SUBPAGES, main_html=page_html, links=links)
         return _build_contact_block(
             all_contacts["emails"],
             all_contacts["phones"],
@@ -261,9 +274,8 @@ def _link_list_block(title: str, links: list[str], limit: int, show_remaining: b
     return block
 
 
-def _build_link_blocks(page_html: str, url: str) -> list[str]:
+def _build_link_blocks(links: list[str]) -> list[str]:
     """Build formatted blocks listing contact subpages and additional subpages."""
-    links = extract_links(page_html, url)
     if not links:
         return []
 
@@ -275,7 +287,8 @@ def _build_link_blocks(page_html: str, url: str) -> list[str]:
         blocks.append(_link_list_block("Contact Subpages", contact_pages, _MAX_LISTED_CONTACT_PAGES))
 
     # Show other pages
-    other_pages = [link for link in links if link not in contact_pages]
+    contact_set = set(contact_pages)
+    other_pages = [link for link in links if link not in contact_set]
     if other_pages:
         blocks.append(
             _link_list_block("Additional Subpages", other_pages, _MAX_LISTED_OTHER_PAGES, show_remaining=True)
@@ -316,26 +329,33 @@ def read_page(
         if response is None:
             return None
 
-        # Extract text
-        text = get_text_cleaner().clean_html(response.text, max_length=max_length)
-
-        # Sanitize content to prevent prompt injection attacks
-        text = sanitize_crawled_content_for_llm(text, max_length=max_length)
+        # One parsed document for links, contacts and text
+        soup = parse_html(response.text)
 
         # Relative links resolve against the page's final URL: after a
         # redirect (http://x.de -> https://www.x.de/de/) the requested URL
         # gives wrong links, and the same-domain filter then drops them all.
         base_url = _final_url(response, url)
+        needs_links = include_links or (include_contact_info and smart_contact_search)
+        links = extract_links(soup, base_url) if needs_links else []
 
         # Extract contact information
+        contact_block = None
         if include_contact_info:
-            contact_block = _extract_contact_block(base_url, response.text, smart_contact_search)
-            if contact_block:
-                text += "\n" + sanitize_crawled_content_for_llm(contact_block, max_length=max_length)
+            contact_block = _extract_contact_block(base_url, soup, smart_contact_search, links)
 
-        # Extract links if requested
+        # Extract text last: clean_html strips navigation (and its links) from the document
+        text = get_text_cleaner().clean_html(soup, max_length=max_length)
+
+        # Sanitize content to prevent prompt injection attacks
+        text = sanitize_crawled_content_for_llm(text, max_length=max_length)
+
+        if contact_block:
+            text += "\n" + sanitize_crawled_content_for_llm(contact_block, max_length=max_length)
+
+        # List links if requested
         if include_links:
-            for link_block in _build_link_blocks(response.text, base_url):
+            for link_block in _build_link_blocks(links):
                 text += "\n" + sanitize_crawled_content_for_llm(link_block, max_length=max_length)
 
         logger.info(f"Extracted {len(text)} characters from page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted

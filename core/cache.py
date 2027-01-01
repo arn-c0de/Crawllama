@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import stat
+import time
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,6 +20,12 @@ logger = logging.getLogger("crawllama")
 
 # Maximum entries in the in-memory LRU cache
 _MEM_LRU_MAX = 128
+# A full directory scan is due after this time or after writing this share of
+# the quota, which bounds what other processes can add unnoticed.
+_SCAN_INTERVAL_SECONDS = 60.0
+_SCAN_WRITE_SHARE = 0.05
+# Evict below the limit so that a full cache does not scan on every write
+_EVICTION_TARGET = 0.9
 _ENTRY_NAME = re.compile(r"[0-9a-f]{64}\.json")
 
 
@@ -73,6 +80,10 @@ class CacheManager:
         self._lock = path_lock(self.cache_dir)
         # Keep immutable JSON snapshots so callers cannot mutate subsequent hits.
         self._mem_cache: OrderedDict[str, _MemoryEntry] = OrderedDict()
+        # Upper estimate of the disk usage since the last scan (None: not scanned)
+        self._disk_usage: int | None = None
+        self._written_since_scan = 0
+        self._scanned_at = 0.0
         logger.info(f"Cache initialized: {self.cache_dir} (TTL: {ttl_hours}h, Max size: {max_size_mb}MB)")
 
     @classmethod
@@ -282,7 +293,8 @@ class CacheManager:
 
             self._mem_cache_put(key_hash, _MemoryEntry.snapshot(now, content, payload, revision))
             logger.debug("Cached")
-            self._enforce_cache_limit()
+            if self._scan_due(len(payload)):
+                self._enforce_cache_limit()
 
     def _inventory(self):
         for path in self._entry_files():
@@ -290,17 +302,39 @@ class CacheManager:
             if revision is not None:
                 yield path, revision
 
+    def _scan_due(self, written: int) -> bool:
+        """Count a write and report whether the directory must be measured again.
+
+        Replaced and deleted entries are not subtracted, so the estimate never
+        falls below this manager's real usage.
+        """
+        if self._disk_usage is None:
+            return True
+        self._disk_usage += written
+        self._written_since_scan += written
+        return (
+            self._disk_usage > self.max_size_bytes
+            or self._written_since_scan > self.max_size_bytes * _SCAN_WRITE_SHARE
+            or time.monotonic() - self._scanned_at >= _SCAN_INTERVAL_SECONDS
+        )
+
     def _enforce_cache_limit(self) -> None:
         """Evict the least recently used files, skipping concurrent replacements."""
         entries = list(self._inventory())
         total = sum(revision.size for _, revision in entries)
-        if total <= self.max_size_bytes:
-            return
-        for path, revision in sorted(entries, key=lambda item: item[1].modified_ns):
-            if self._discard_entry(path, revision):
-                total -= revision.size
-            if total <= self.max_size_bytes:
-                break
+        if total > self.max_size_bytes:
+            target = self.max_size_bytes * _EVICTION_TARGET
+            entries.sort(key=lambda item: item[1].modified_ns)
+            # The newest entry only goes if the limit itself requires it.
+            for index, (path, revision) in enumerate(entries):
+                limit = self.max_size_bytes if index == len(entries) - 1 else target
+                if total <= limit:
+                    break
+                if self._discard_entry(path, revision):
+                    total -= revision.size
+        self._disk_usage = total
+        self._written_since_scan = 0
+        self._scanned_at = time.monotonic()
 
     def clear(self) -> int:
         """

@@ -30,6 +30,12 @@ _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
                          "article", "footer", "header", "address", "div"})
 
 
+def parse_html(html: str | BeautifulSoup) -> BeautifulSoup:
+    """Parse *html*, or reuse an already parsed document."""
+    # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
+    return html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, HTML_PARSER)
+
+
 def _block_text(soup: BeautifulSoup) -> list[str]:
     """Collect consecutive text runs in document order, filtering by enclosing block size."""
     runs: list[tuple[int, list[str]]] = []
@@ -191,19 +197,19 @@ class TextCleaner:
         
         return _cut_at_word_boundary(text, max_chars) + ellipsis
     
-    def clean_html(self, html: str, max_length: int | None = 8000) -> str:
+    def clean_html(self, html: str | BeautifulSoup, max_length: int | None = 8000) -> str:
         """
         Extract clean text from HTML, removing scripts and styles.
         
         Args:
-            html: Raw HTML content
+            html: Raw HTML, or a parsed document, which this method strips of
+                scripts, styles and navigation
             max_length: Maximum length of output text (default 8000)
             
         Returns:
             Cleaned text content
         """
-        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
-        soup = BeautifulSoup(html, HTML_PARSER)
+        soup = parse_html(html)
         
         # Remove scripts, styles, nav, aside
         for tag in soup(["script", "style", "nav", "aside"]):
@@ -242,18 +248,17 @@ class TextCleaner:
         
         return text
     
-    def extract_contact_info(self, html: str) -> dict:
+    def extract_contact_info(self, html: str | BeautifulSoup) -> dict:
         """
         Extract contact information from HTML.
         
         Args:
-            html: Raw HTML content
+            html: Raw HTML, or a parsed document (left unchanged)
             
         Returns:
             Dictionary with contact info (emails, phones, addresses)
         """
-        # SECURITY: see HTML_PARSER (no XXE, linear-time on hostile markup)
-        soup = BeautifulSoup(html, HTML_PARSER)
+        soup = parse_html(html)
         # Separator: adjacent elements must not merge ("info@firma.de" +
         # "Impressum" became the address "info@firma.deImpressum").
         text = soup.get_text(" ")

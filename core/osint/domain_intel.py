@@ -28,6 +28,7 @@ from core.osint._common import (
     tor_blocks_local_lookup,
     weighted_confidence,
 )
+from utils.parallel_search import parallel_map
 from utils.validators import ascii_hostname, ip_block_reason, sanitize_for_logging, validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
@@ -125,8 +126,9 @@ class DomainIntelligence:
         # lookups: no internal DNS records, reverse DNS or port probe go back
         # to the caller, and no internal address goes to the geolocation API.
         # Same policy as IPIntelligence for non-public IPs.
-        results['ips'] = self._resolve_a_records(clean_domain)
-        results['ipv6'] = self._resolve_aaaa_records(clean_domain)
+        results['ips'], results['ipv6'] = parallel_map(
+            lambda resolve: resolve(clean_domain), [self._resolve_a_records, self._resolve_aaaa_records]
+        )
         if any(ip_block_reason(ip, clean_domain) for ip in results['ips'] + results['ipv6']):
             results['ips'], results['ipv6'] = [], []
             results['errors'].append(
@@ -191,17 +193,19 @@ class DomainIntelligence:
 
     def _collect_dns_records(self, results: dict, domain: str) -> None:
         """Resolve MX, TXT, NS and CNAME records (A/AAAA are resolved and checked first)."""
-        results['mx_records'] = self._resolve_mx_records(domain)
-        results['txt_records'] = self._resolve_txt_records(domain)
-        results['ns_records'] = self._resolve_ns_records(domain)
-        results['cname_records'] = self._resolve_cname_records(domain)
+        lookups = {
+            'mx_records': self._resolve_mx_records,
+            'txt_records': self._resolve_txt_records,
+            'ns_records': self._resolve_ns_records,
+            'cname_records': self._resolve_cname_records,
+        }
+        records = parallel_map(lambda resolve: resolve(domain), list(lookups.values()))
+        results.update(zip(lookups, records, strict=True))
 
     def _collect_reverse_dns(self, results: dict) -> None:
         """Perform reverse DNS lookups for the first resolved IPs."""
-        for ip in results['ips'][:3]:  # Limit to first 3 IPs
-            reverse = self._reverse_dns_lookup(ip)
-            if reverse:
-                results['reverse_dns'].append(reverse)
+        names = parallel_map(self._reverse_dns_lookup, results['ips'][:3])  # Limit to first 3 IPs
+        results['reverse_dns'].extend(name for name in names if name)
 
     def _collect_geolocation(self, results: dict, domain: str) -> None:
         """Geolocate the primary IP and generate map links if coordinates exist."""
