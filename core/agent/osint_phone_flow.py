@@ -113,6 +113,8 @@ class PhoneOSINTMixin:
                 response_parts.append("")
         else:
             response_parts.append("**No public mentions found.**")
-            response_parts.append("This phone number may be private or not publicly listed.")
+            response_parts.append(
+                "The number may not be publicly listed, or the search engine refused the request."
+            )
 
         return response_parts

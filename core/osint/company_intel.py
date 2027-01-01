@@ -52,6 +52,54 @@ def _names_a_company(match: re.Match) -> bool:
     """The word before the legal form is a plausible name, not an article etc."""
     return any(c.isalpha() for c in match[1]) and match[1].lower() not in _NON_NAME_WORDS
 
+# More words that end the name when it is read backwards from the legal form
+_NAME_STOP_WORDS = _NON_NAME_WORDS | {
+    "wer", "wem", "wo", "wann", "warum", "who", "where", "when", "why", "does", "do", "did", "owns", "macht",
+    "gehört", "gehören", "bei", "beim", "von", "vom", "at", "by", "with", "mit", "on", "to", "nach", "zu",
+    "firma", "unternehmen", "company", "konzern", "ceo", "cfo", "cto", "coo", "vorstand", "vorstands",
+    "geschäftsführer", "geschäftsführerin", "board", "infos", "info", "informationen",
+    "information", "suche", "finde", "analysiere", "analyse", "recherchiere", "prüfe", "zeige", "erzähle",
+}
+# Rest of a combined legal form: "GmbH & Co. KG"
+_LEGAL_FORM_TAIL_RE = re.compile(r"(?:\s*(?:&|und)\s*Co\b\.?)?(?:\s+KG(?:aA)?\b)?", re.IGNORECASE)
+_QUOTES = "\"'`„“”‚‘’«»"
+_EMBEDDED_LABEL_RE = re.compile(r"\b(?i:firma|unternehmens?|company)\s+(?=[A-ZÄÖÜ])")
+_QUOTED_RE = re.compile(r"[\"„“”«»]([^\"„“”«»]+)[\"„“”«»]")
+
+
+def _legal_form_match(text: str) -> re.Match | None:
+    """First legal form in *text* that follows a plausible company name."""
+    matches = [
+        match for pattern in (_STRONG_SUFFIX_RE, _AMBIGUOUS_SUFFIX_RE, _NV_SUFFIX_RE)
+        for match in pattern.finditer(text) if _names_a_company(match)
+    ]
+    return min(matches, key=lambda match: match.start(), default=None)
+
+
+def _name_with_legal_form(text: str, *, labeled: bool) -> str:
+    """The company name that ends in a legal form: "Was macht die Siemens AG?" -> "Siemens AG".
+
+    Without a label such as "Firma" in front, a lower-case word also ends the name.
+    """
+    match = _legal_form_match(text)
+    if match is None:
+        return ""
+    words = text[:match.start()].split()
+    capitalized = not labeled and match[1][:1].isupper()
+    start = len(words)
+    while start > 0:
+        word = words[start - 1]
+        joins = word.lower() in {"&", "+", "und", "and"}
+        if joins:
+            # "Müller und Söhne GmbH", but not "ist und Siemens AG"
+            if start < 2 or not words[start - 2][:1].isupper():
+                break
+        elif word[-1] in ",:;?!" or word.lower() in _NAME_STOP_WORDS or (capitalized and word[0].islower()):
+            break
+        start -= 1
+    end = match.end() + _LEGAL_FORM_TAIL_RE.match(text, match.end()).end() - match.end()
+    return " ".join([*words[start:], text[match.start():end]]).strip()
+
 # File extensions that look like TLDs in URL paths ("/about/index.html")
 _FILE_EXTENSIONS = {"html", "htm", "php", "asp", "aspx", "jsp", "pdf", "jpg", "jpeg", "png", "gif",
                     "svg", "js", "css", "xml", "json", "txt", "zip", "cgi"}
@@ -175,7 +223,7 @@ _MAX_REPORT_SOURCES = 10
 _MAX_LOW_VALUE_SOURCES = 3
 _REPORT_SNIPPET_CHARS = 180
 _LEADERSHIP_SNIPPET_CHARS = 180
-_NAME_PART_STRIP_CHARS = ".,&;"
+_NAME_PART_STRIP_CHARS = ".,&;:?!" + _QUOTES
 _MIN_NAME_PART_CHARS = 3
 
 
@@ -249,9 +297,10 @@ class CompanyIntelligence:
 
     @staticmethod
     def extract_company_name(query: str) -> str:
-        text = (query or "").strip().strip('"').strip("'")
-        if not text:
+        text = (query or "").strip()
+        if not text.strip(_QUOTES):
             return ""
+        original = text
 
         text = re.sub(
             rf"^(?:{_ACTION_VERBS})\s+",
@@ -272,14 +321,33 @@ class CompanyIntelligence:
             r"^(?:firmen|unternehmens)\w+\s+(?:zu|über|von|für|zur|zum)\s+", "", text, flags=re.IGNORECASE
         )
         text = re.sub(rf"^(?:{_COMPANY_WORDS})\b\s*:?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(rf"\b(?:{_INLINE_OPERATORS}):[^\s]+", "", text, flags=re.IGNORECASE)
+        text = re.sub(
+            r"^(?:info\w*|details|daten|data|profil\w*)\s+(?:about|on|for|of|zu|zur|zum|über|von|für)\s+",
+            "", text, flags=re.IGNORECASE,
+        )
+        text = re.sub(rf"\b(?:{_INLINE_OPERATORS}):[^\s]+", "", text, flags=re.IGNORECASE).strip()
+
+        for quoted in _QUOTED_RE.finditer(text):
+            before = text[:quoted.start()].split()
+            # Other quoted words ('Siemens AG "Vorstand"') are not the name
+            if not before or before[-1].lower().strip(":") in _COMPANY_WORD_LIST or _legal_form_match(quoted[1]):
+                return quoted[1].strip(" ,.:;")
+        text = text.strip(_QUOTES + " ")
+
+        name = _name_with_legal_form(text, labeled=text != original)
+        if name:
+            return name.strip(_QUOTES + " ,:;")
+        # "Wer ist im Vorstand der Firma Bosch?"
+        embedded = _EMBEDDED_LABEL_RE.search(text)
+        if embedded:
+            text = text[embedded.end():]
 
         split_pattern = (
             r"\b(vorstand|management|board|ownership|eigentum|struktur|structure|"
             r"subsidiaries|tochter|risiken|risks|compliance|daten|details|info)\b"
         )
         parts = re.split(split_pattern, text, maxsplit=1, flags=re.IGNORECASE)
-        company_name = parts[0].strip(" ,.:;")
+        company_name = parts[0].strip(_QUOTES + " ,.:;?!")
 
         return company_name
 
@@ -291,8 +359,9 @@ class CompanyIntelligence:
         search_params = self._build_search_params(query)
         name_parts = self._company_name_parts(company_name)
 
+        unanswered: set[str] = set()
         categorized_sources, all_sources = self._run_discovery_searches(
-            company_name, name_parts, search_params
+            company_name, name_parts, search_params, unanswered
         )
 
         domains = self._extract_domains(all_sources)
@@ -316,6 +385,8 @@ class CompanyIntelligence:
             "structure_signals": self._extract_structure_signals(all_sources, company_name),
             "risk_signals": self._extract_risk_signals(all_sources, company_name),
             "sources_by_category": categorized_sources,
+            # An empty reply can also be a refused search: ddgs reports both alike
+            "categories_without_results": sorted(unanswered),
             "source_count": len({src.get("url", "") for src in all_sources if src.get("url", "")}),
             "domain_intelligence": domain_intel,
         }
@@ -343,8 +414,11 @@ class CompanyIntelligence:
             max_workers=search_workers(search_params["providers"]),
         )
 
-    def _run_discovery_searches(self, company_name, name_parts, search_params):
-        """Run the per-category discovery searches and collect filtered sources."""
+    def _run_discovery_searches(self, company_name, name_parts, search_params, unanswered: set[str] | None = None):
+        """Run the per-category discovery searches and collect filtered sources.
+
+        Categories whose search returned nothing at all are added to *unanswered*.
+        """
         safe_company_name = self._escape_search_term(company_name)
         # Query specialized categories first so category labels remain informative
         # even when result URLs overlap across categories.
@@ -361,6 +435,8 @@ class CompanyIntelligence:
 
         replies = self._search_all(list(discovery_queries.values()), search_params)
         for category, results in zip(discovery_queries, replies, strict=True):
+            if not results and unanswered is not None:
+                unanswered.add(category)
             category_results = self._accept_sources(category, results, name_parts, set())
             all_sources.extend(category_results)
             categorized_sources[category] = category_results
@@ -444,6 +520,8 @@ class CompanyIntelligence:
             lines.append(f"\n### {heading}")
             if entries:
                 lines.extend(f"- {entry}" for entry in entries[:max_entries])
+            elif key.removesuffix("_signals") in data.get("categories_without_results", ()):
+                lines.append("- ❔ Not assessed: the search returned no results or was refused.")
             else:
                 lines.append(f"- {empty_line}")
 
