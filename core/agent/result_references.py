@@ -20,27 +20,57 @@ _RESULT_NUM = rf'\d{{1,2}}(?!\d)(?!{_QUANTITY_TAIL})'
 # Allow compact references such as "quelle2", but keep filenames and
 # identifiers such as "results2.csv" and "source2sdk" in the normal query flow.
 _LIST_NUMBER = rf'{_RESULT_NUM}(?!\w|\.\w)'
+# Also as the result list shows it ("quelle [2]"), "ergebnis #2", "source no. 2"
+_MARKED_NUMBER = (
+    rf'(?:\[\s*{_LIST_NUMBER}\s*\]|\(\s*{_LIST_NUMBER}\s*\)'
+    rf'|(?:#\s*|(?:nr|no)\.\s*|(?:nr|nummer|number)\s+)?{_LIST_NUMBER})'
+)
 _RESULT_PREFIX = rf'\b{_RESULT_WORD}\s*(?::\s*)?'
 RESULT_ORDINAL = re.compile(rf'\b({_RESULT_NUM})\.\s*{_RESULT_WORD}\b(?!\.\w)')
-RESULT_REFERENCE_PATTERNS = [re.compile(_RESULT_PREFIX + _LIST_NUMBER), RESULT_ORDINAL]
+RESULT_REFERENCE_PATTERNS = [re.compile(_RESULT_PREFIX + _MARKED_NUMBER), RESULT_ORDINAL]
 QUICK_RESULT_REFERENCE_PATTERN = re.compile("|".join(pattern.pattern for pattern in RESULT_REFERENCE_PATTERNS))
 
 
 def is_result_reference(query: str) -> bool:
     """Whether the query refers to a numbered search result ("ergebnis 1", "quellen 2, 3")."""
-    return bool(QUICK_RESULT_REFERENCE_PATTERN.search(query.lower()))
+    lowered = query.lower()
+    return bool(QUICK_RESULT_REFERENCE_PATTERN.search(lowered)) or _spelled_ordinal(lowered) is not None
+
+
+_ORDINALS = (
+    r'erste[nrs]?|first|1st', r'zweite[nrs]?|second|2nd', r'dritte[nrs]?|third|3rd',
+    r'vierte[nrs]?|fourth|4th', r'fünfte[nrs]?|fifth|5th',
+)
+# Only at the start or after a command, and not "the first source of the Nile":
+# "erste" and "first" are ordinary words, unlike a number behind "quelle".
+_SPELLED_ORDINAL = re.compile(
+    r'^\s*(?:<\s*)?(?:(?:bitte|please)\s+)?'
+    r'(?:(?:öffne|zeige?|lies|lade|fasse|erkläre?|open|show|read|load|summari[sz]e|explain)\s+(?:mir\s+|me\s+)?)?'
+    r'(?:(?:das|die|the)\s+)?(?:' + '|'.join(f'({words})' for words in _ORDINALS) + r')\s+'
+    r'(?:result|source|ergebnis|quelle)\b(?!\s+(?:of|for|in|from|des|der|von|vom|für|im|aus)\b)'
+)
+
+
+def _spelled_ordinal(lowered: str) -> int | None:
+    """Result number of "öffne das zweite ergebnis" / "first result", else None."""
+    match = _SPELLED_ORDINAL.search(lowered)
+    return match.lastindex if match else None
 
 
 # A referenced number list: "quellen 2, 3 und 5", "ergebnis 1 und 2",
 # "sources 1-3", "result 2 and result 4". Only numbers that continue the list
 # count: in "fasse quelle 2 in 3 sätzen zusammen" the 3 is not a source.
 _CONJUNCTION = r'(?:und|and|sowie|or|oder)'
-_LIST_SEPARATOR = rf'(?:\s*(?:,\s*{_CONJUNCTION}|[,;&+]|{_CONJUNCTION}|{_RANGE_SEPARATOR})\s*|\s+)'
+# "vergleiche quelle 1 mit 3", but not "fasse quelle 1 mit 3 sätzen zusammen"
+_COMPARED_WITH = r'\s+(?:mit|with)\s+(?=[\[(#]?\d{1,2}[\])]?\s*(?:$|[?!.,]|(?:und|and)\b))'
+_LIST_SEPARATOR = (
+    rf'(?:{_COMPARED_WITH}|\s*(?:,\s*{_CONJUNCTION}|[,;&+]|{_CONJUNCTION}|{_RANGE_SEPARATOR})\s*|\s+)'
+)
 RESULT_NUMBER_LIST = re.compile(
-    rf'{_RESULT_PREFIX}({_LIST_NUMBER}(?:{_LIST_SEPARATOR}(?:{_RESULT_PREFIX})?{_LIST_NUMBER})*)'
+    rf'{_RESULT_PREFIX}({_MARKED_NUMBER}(?:{_LIST_SEPARATOR}(?:{_RESULT_PREFIX})?{_MARKED_NUMBER})*)'
 )
 # Leave the endpoint available as the start of the next range ("1-3-5").
-_RESULT_RANGE = re.compile(rf'(\d+)\s*{_RANGE_SEPARATOR}\s*(?:{_RESULT_PREFIX})?(?=(\d+))')
+_RESULT_RANGE = re.compile(rf'(\d+)\s*[\])]?\s*{_RANGE_SEPARATOR}\s*(?:{_RESULT_PREFIX})?[\[(#]?\s*(?=(\d+))')
 _RESULT_NUMBER = re.compile(r'\d+')
 
 
@@ -62,4 +92,7 @@ def extract_result_numbers(query: str) -> list[int]:
                 nums.update(range(low, high + 1))
         nums.update(int(n) for n in _RESULT_NUMBER.findall(listed))
     nums.update(int(n) for n in RESULT_ORDINAL.findall(query_lower))
+    ordinal = _spelled_ordinal(query_lower)
+    if ordinal is not None:
+        nums.add(ordinal)
     return sorted(nums)

@@ -11,7 +11,15 @@ FOLLOWUP_PRONOUN_PATTERNS = [
     r'\bihm\b', r'\bihr\b', r'\bsein\b',  # ihm, ihr, sein
     r'\bdas\b',  # das (when at start)
     r'\bwelche[rs]?\b',  # welcher, welche, welches
+    r'\b(?:darüber|davon|dazu)\b',
 ]
+
+# These often refer to a word of the same sentence ("how maple trees produce
+# their sap"), so they only count among the first words ("What is his job?").
+_LEADING_PRONOUN_RE = re.compile(
+    r"^\W*(?:\w+\W+){0,4}(?:seine[mnrs]?|ihre[mnrs]?|ihn(?:en)?"
+    r"|he|she|him|his|hers?|they|them|theirs?|its?)\b"
+)
 
 # Keywords that mark a query as a fresh search rather than a follow-up
 SEARCH_COMMAND_KEYWORDS = ["suche", "finde", "zeige", "search"]
@@ -43,7 +51,7 @@ def recent_names(
 def is_likely_followup(query: str) -> bool:
     """Recognize pronouns and short questions without inspecting history."""
     lower = query.lower()
-    if any(re.search(pattern, lower) for pattern in FOLLOWUP_PRONOUN_PATTERNS):
+    if _LEADING_PRONOUN_RE.match(lower) or any(re.search(pattern, lower) for pattern in FOLLOWUP_PRONOUN_PATTERNS):
         return True
     return len(query.split()) <= _SHORT_QUERY_MAX_WORDS and not any(
         kw in lower for kw in SEARCH_COMMAND_KEYWORDS

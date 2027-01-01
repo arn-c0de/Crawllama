@@ -18,14 +18,20 @@ _WEB_SEARCH_PHRASES = (
     "web search", "websearch", "web-search", "find online", "search online",
     "look up online", "internet search", "web suche", "online suchen",
     "search the internet", "search in internet", "search in the internet",
-    "search on the internet", "search the web", "search on the web",
+    "search on the internet", "search the web", "search on the web", "websuche", "internetsuche",
 )
-_SEARCH_INTENT_TOKENS = ("search", "suche", "find", "lookup", "look up")
-_WEB_CONTEXT_TOKENS = ("internet", "web", "online", "google", "duckduckgo", "bing")
+# Whole words: "versuche" and "besuche" are no search, "Webseite" and "Bingen" no web context
+_WEB_SEARCH_PHRASE_RE = re.compile(rf"\b(?:{'|'.join(map(re.escape, _WEB_SEARCH_PHRASES))}|googel\w*)\b")
+_SEARCH_INTENT_RE = re.compile(r"\b(?:search|suchen?|such|find|finden?|look ?up)\b")
+_WEB_CONTEXT_RE = re.compile(r"\b(?:internet|web|online|duckduckgo|bing)\b")
 _SEARCH_INTENT_PATTERNS = (
     re.compile(r"(?i)^\s*(?:suche(?:\s+im\s+internet|\s+online)?\s+nach)\s+(.+)$"),
-    re.compile(r"(?i)^\s*(?:search\s+for|find\s+information\s+about|look\s+up|google(?:\s+for)?)\s+(.+)$"),
+    re.compile(r"(?i)^\s*(?:search\s+for|find\s+information\s+about|look\s+up)\s+(.+)$"),
+    # Not a bare "google": "Google CEO" and "Google Maps API" are about the company
+    re.compile(r"(?i)^\s*google\s+(?:for|nach|(?:doch\s+|bitte\s+)?mal(?:\s+nach)?|bitte(?:\s+nach)?)\s+(.+)$"),
 )
+# Says where to search, not what for
+_SEARCH_PLACE_RE = re.compile(r"(?i)\s+(?:im\s+(?:internet|web|netz)|(?:on|in)\s+the\s+(?:internet|web))[\s.?!]*$")
 # Echoes of the extraction prompt: the LLM answered with no usable term.
 _FAILED_EXTRACTION_MARKERS = (
     "search term",
@@ -39,12 +45,10 @@ def is_explicit_web_search_intent(query: str) -> bool:
     """Detect explicit intent to search the web/internet."""
     query_lower = query.lower()
 
-    if any(keyword in query_lower for keyword in _WEB_SEARCH_PHRASES):
+    if _WEB_SEARCH_PHRASE_RE.search(query_lower):
         return True
 
-    return any(tok in query_lower for tok in _SEARCH_INTENT_TOKENS) and any(
-        tok in query_lower for tok in _WEB_CONTEXT_TOKENS
-    )
+    return bool(_SEARCH_INTENT_RE.search(query_lower) and _WEB_CONTEXT_RE.search(query_lower))
 
 
 def normalize_extracted_query(value: str | None) -> str:
@@ -66,7 +70,7 @@ def extract_explicit_search_query(user_query: str) -> str:
     for pattern in _SEARCH_INTENT_PATTERNS:
         match = pattern.match(query)
         if match:
-            return normalize_extracted_query(match.group(1))
+            return normalize_extracted_query(_SEARCH_PLACE_RE.sub("", match.group(1)))
 
     return ""
 
