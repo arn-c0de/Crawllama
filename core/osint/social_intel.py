@@ -217,39 +217,6 @@ class SocialIntelligence:
 
         return results
 
-    async def monitor_social_activity(self, username: str, platforms: list[str]) -> dict:
-        """
-        Monitor social media activity and sentiment for a username.
-
-        Args:
-            username: Username to monitor
-            platforms: Platforms to monitor
-
-        Returns:
-            Dictionary with activity analysis
-        """
-        logger.info(f"Starting activity monitoring for: {sanitize_for_logging(username, 'user_id')}")
-
-        results = {
-            'username': username,
-            'monitoring_timestamp': time.time(),
-            'platforms': {},
-            'overall_sentiment': 'neutral',
-            'activity_level': 'unknown',
-            'recent_posts': []
-        }
-
-        for platform in platforms:
-            if platform in self.platforms:
-                activity_data = await self._get_platform_activity(username, platform)
-                results['platforms'][platform] = activity_data
-
-        # Analyze overall activity and sentiment
-        results['overall_sentiment'] = self._calculate_overall_sentiment(results['platforms'])
-        results['activity_level'] = self._calculate_activity_level(results['platforms'])
-
-        return results
-
     def _validate_username_format(self, username: str, pattern: str) -> bool:
         """Validate username format against platform-specific pattern."""
         try:
@@ -438,19 +405,6 @@ class SocialIntelligence:
             return None
         return await self._check_platform_presence(username, platform)
 
-    async def _get_platform_activity(self, username: str, platform: str) -> dict:
-        """Get recent activity data for a platform (placeholder for API integration)."""
-        # This would integrate with actual social media APIs
-        return {
-            'platform': platform,
-            'username': username,
-            'last_post': None,
-            'post_frequency': 'unknown',
-            'follower_count': None,
-            'sentiment': 'neutral',
-            'activity_score': 0
-        }
-
     def _extract_profile_data(self, content: str, platform: str) -> dict:
         """Extract detailed profile information from HTML content."""
         platform_data = self.platforms.get(platform, {})
@@ -516,16 +470,6 @@ class SocialIntelligence:
                 profile_data['verified'] = True
             else:
                 profile_data[field] = matches.group(1).strip()
-
-    def _calculate_overall_sentiment(self, platforms_data: dict) -> str:
-        """Calculate overall sentiment from platform data."""
-        # Placeholder for sentiment analysis
-        return 'neutral'
-
-    def _calculate_activity_level(self, platforms_data: dict) -> str:
-        """Calculate overall activity level from platform data."""
-        # Placeholder for activity analysis
-        return 'moderate'
 
     def _assess_risk_indicators(self, analysis_results: dict) -> list[str]:
         """Assess potential risk indicators from social analysis."""

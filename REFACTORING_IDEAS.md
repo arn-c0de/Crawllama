@@ -166,7 +166,7 @@ bewusst als öffentliche API behalten:
 
 | Ort | Ungenutzt |
 |---|---|
-| `core/osint/social_intel.py` | `monitor_social_activity` mit den Stubs `_get_platform_activity`, `_calculate_overall_sentiment`, `_calculate_activity_level`; `generate_social_report` |
+| `core/osint/social_intel.py` | `generate_social_report` |
 | `core/osint/email_intel.py` | `search_email_online`, `find_company_pattern`, `generate_breach_report` |
 | `core/osint/phone_intel.py` | `search_phone_online` |
 | `core/osint/email_vuln.py` | `generate_vulnerability_report` |

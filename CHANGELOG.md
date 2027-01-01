@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed modules without any caller: `core/lazy_loader.py` (deprecated, use `core.unified_loader`), `core/registry.py` and the alias `core/plugin_verification.py` (use `core.plugins.verification`).
 - The agent, memory, OSINT and health packages load public exports on demand. The agent initializes optional analyzers only after the query passes compliance checks.
 - CLI configuration, Ollama commands and startup checks now live in separate modules. Agent, tool and API memory operations share one category list and keep their existing permissions.
+- Removed `SocialIntelligence.monitor_social_activity`, which returned fixed values, and the unread `config/social_intel_config.json`.
 - Documentation checked against the code, corrected and shortened. Changelog entries up to 1.4.5 are condensed; the full text is in the git history.
 - First-time installation docs: `INSTALLATION.md` is now the single complete guide (Ollama install and service check, setup prompts, verification, `llm.base_url` for remote/Docker/WSL, model choice with RAM needs, web search and RAG, troubleshooting). `QUICKSTART.md` became "First Steps" and documents picking search results by number (`source 2`, `sources 1-3`, `compare source 1 and 2`).
 - Ollama unavailable at startup: pressing Enter now exits instead of starting the cloud provider setup.

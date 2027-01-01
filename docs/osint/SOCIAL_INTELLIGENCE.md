@@ -34,7 +34,7 @@ A bare `@john_doe` or a single word does not start a scan. The output lists each
 | Discord | 2-32: letters, digits, `_` |
 | Pinterest | 3-30: letters, digits, `_` |
 
-All platforms are checked through public URLs, for some of them including third-party mirrors. GitHub also uses its public API. Only the optional LinkedIn API uses credentials. No other social media API keys are read, and `config/social_intel_config.json` is currently unused.
+All platforms are checked through public URLs, for some of them including third-party mirrors. GitHub also uses its public API. Only the optional LinkedIn API uses credentials. No other social media API keys are read.
 
 ## Python API
 
@@ -57,7 +57,6 @@ asyncio.run(main())
 
 - Without `platforms`, all 12 are checked.
 - `discover_profiles_by_email` also checks Twitter, LinkedIn and Facebook for accounts named after the email domain, except for freemail providers.
-- `monitor_social_activity` is a placeholder that returns fixed values. Do not use it for analysis.
 
 ### Result
 
