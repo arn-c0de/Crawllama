@@ -11,10 +11,12 @@ from core import telemetry
 from core.model_registry import (
     DEFAULT_OLLAMA_BASE_URL,
     claude_accepts_sampling_params,
+    claude_thinks_by_default,
     default_model_for,
     get_model_context_window,
     provider_name,
 )
+from core.ollama_response import retry_budget
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
 from utils.tor_mode import sdk_http_client
 
@@ -239,25 +241,51 @@ class AnthropicClient(_CloudSDKClient):
         return self.chat(messages, system_prompt=system_prompt, **kwargs)
 
     def chat(self, messages: list, system_prompt: str | None = None, **kwargs) -> str:
-        """Chat completion with message history."""
+        """Chat completion with message history.
+
+        ``purpose="decision"`` marks short internal calls. Models that always
+        reason get low effort and the full budget for them: the callers' caps
+        of a few tokens would be used up before the first word of the answer.
+        """
+        thinks = claude_thinks_by_default(self.model)
+        decision = thinks and kwargs.get("purpose") == "decision"
+        if decision:
+            kwargs.pop("max_tokens", None)
         request = self._chat_request(messages, kwargs, system_prompt)
+        if decision:
+            request["output_config"] = {"effort": "low"}
+        if system_prompt:
+            request["system"] = system_prompt
+        if claude_accepts_sampling_params(self.model):
+            request["temperature"] = kwargs.get("temperature", self.temperature)
         try:
-            if system_prompt:
-                request["system"] = system_prompt
-            if claude_accepts_sampling_params(self.model):
-                request["temperature"] = kwargs.get("temperature", self.temperature)
-            started_ns = time.monotonic_ns()
-            response = self.client.messages.create(**request)
-            _emit_anthropic_usage(response, self.model, started_ns)
-            # All text blocks: content can be empty, or start with a non-text
-            # block (e.g. thinking), where content[0].text raised.
-            return "".join(
-                getattr(block, "text", None) or "" for block in (response.content or [])
-                if getattr(block, "type", "text") == "text"
-            )
+            text, stop_reason = self._create_message(request)
+            if thinks and stop_reason == "max_tokens" and not text.strip():
+                budget = request["max_tokens"]
+                increased = retry_budget(budget)
+                if increased > budget:
+                    logger.warning("Reasoning used the whole budget (%d tokens) - retrying with %d", budget, increased)
+                    retry = self._chat_request(messages, {"max_tokens": increased}, system_prompt)
+                    text, stop_reason = self._create_message({**request, **retry})
         except Exception as e:
             logger.error("%s API error (%s)", self.display_name, type(e).__name__)
             raise
+        if stop_reason == "refusal":
+            logger.warning("%s declined the request", self.display_name)
+        return text
+
+    def _create_message(self, request: dict[str, Any]) -> tuple[str, str | None]:
+        """Send one request; return its text and stop reason."""
+        started_ns = time.monotonic_ns()
+        response = self.client.messages.create(**request)
+        _emit_anthropic_usage(response, self.model, started_ns)
+        # All text blocks: content can be empty, or start with a non-text
+        # block (e.g. thinking), where content[0].text raised.
+        text = "".join(
+            getattr(block, "text", None) or "" for block in (response.content or [])
+            if getattr(block, "type", "text") == "text"
+        )
+        return text, getattr(response, "stop_reason", None)
 
 
 def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:

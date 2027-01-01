@@ -113,6 +113,15 @@ def claude_accepts_sampling_params(model_name: str) -> bool:
     return model_name.startswith(_CLAUDE_SAMPLING_PREFIXES)
 
 
+def claude_thinks_by_default(model_name: str) -> bool:
+    """Whether a Claude model reasons unless told otherwise (Claude 5 and newer).
+
+    The reasoning counts against ``max_tokens``, so a cap sized for the answer
+    alone can leave no room for it.
+    """
+    return not model_name.startswith((*_CLAUDE_SAMPLING_PREFIXES, "claude-opus-4-7", "claude-opus-4-8"))
+
+
 def get_model_context_window(
     model_name: str,
     provider: str = "ollama",
