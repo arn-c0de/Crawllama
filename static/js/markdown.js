@@ -52,6 +52,12 @@ function lineBreaks(text) {
     return text.split('\n').flatMap((line, index) => index ? [h('br'), line] : [line]);
 }
 
+/** Numbers cited in *text* like [1] or [2, 3], not those inside code or links. */
+export function citedNumbers(text) {
+    return [...text.matchAll(INLINE)].flatMap(({groups: g}) => g.cite ? g.cite.match(/\d+/g).map(Number)
+        : citedNumbers(g.strongText ?? g.strongAlt ?? g.emText ?? g.emAlt ?? ''));
+}
+
 function citation(text, sources) {
     const numbers = text.match(/\d+/g).map(Number);
     const known = numbers.map(number => sources?.find(source => source.number === number));

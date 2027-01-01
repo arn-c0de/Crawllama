@@ -9,9 +9,9 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import NamedTuple
 
+from utils.private_files import open_private_regular
 from utils.rate_limiter import RateLimiter
 from utils.secure_hash import hmac_sha256_hex
-from utils.validators import sanitize_for_logging
 
 from ..compliance import OSINT_LOG_DIR
 from .base import BreachResult, BreachSource, SourceHealth
@@ -137,7 +137,7 @@ class BreachManager:
             except Exception as exc:
                 success = False
                 sources_failed.append(source.name)
-                logger.error(f"Source '{source.name}' failed for {sanitize_for_logging(email, 'email')}: {exc}")
+                logger.error("Breach source '%s' failed (%s)", source.name, type(exc).__name__)
 
             # Optional paste count support
             try:
@@ -175,7 +175,7 @@ class BreachManager:
     def _log_source_query(self, source_name: str, email: str, result_count: int, success: bool) -> None:
         try:
             log_dir = Path(OSINT_LOG_DIR)
-            log_dir.mkdir(parents=True, exist_ok=True)
+            log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             email_hash = hmac_sha256_hex(email.lower())  # keyed: plain SHA-256 of an email is reversible
             log_entry = {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -185,7 +185,7 @@ class BreachManager:
                 "success": success
             }
             log_file = log_dir / f"breach_queries_{time.strftime('%Y-%m')}.jsonl"
-            with open(log_file, "a", encoding="utf-8") as f:
+            with open(log_file, "a", encoding="utf-8", opener=open_private_regular) as f:
                 f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
         except Exception as exc:
-            logger.debug(f"Failed to log breach query: {exc}")
+            logger.debug("Failed to log breach query (%s)", type(exc).__name__)

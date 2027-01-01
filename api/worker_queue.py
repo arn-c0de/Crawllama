@@ -35,18 +35,21 @@ class WorkerQueueFull(HTTPException):
 
 
 class _QueueAdmission:
-    def __init__(self, keys: tuple[Hashable, ...]) -> None:
+    def __init__(self, limits: dict[Hashable, int | None]) -> None:
         self.loop = asyncio.get_running_loop()
-        self.resources = tuple((self.loop, key) for key in keys)
+        self.resources = {
+            (self.loop, key): _MAX_OPERATIONS_PER_RESOURCE if limit is None else limit
+            for key, limit in limits.items()
+        }
 
     async def acquire(self) -> None:
         with _registry_lock:
             if _operations[self.loop] >= _MAX_OPERATIONS or any(
-                _resource_operations[resource] >= _MAX_OPERATIONS_PER_RESOURCE for resource in self.resources
+                _resource_operations[resource] >= limit for resource, limit in self.resources.items()
             ):
                 raise WorkerQueueFull()
             _operations[self.loop] += 1
-            _resource_operations.update(self.resources)
+            _resource_operations.update(self.resources.keys())
 
     def release(self) -> None:
         with _registry_lock:
@@ -70,11 +73,11 @@ def _lock_for(key: Hashable) -> asyncio.Lock:
 
 async def run_serialized(key: Hashable, func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
     """Offload one operation per key at a time, retaining the caller's context."""
-    return await run_serialized_many((key,), func, *args, **kwargs)
+    return await run_serialized_many({key: None}, func, *args, **kwargs)
 
 
 async def run_serialized_many(
-    keys: tuple[Hashable, ...], func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    limits: dict[Hashable, int | None], func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
 ) -> T:
     """Queue for all resources before taking an executor thread.
 
@@ -82,6 +85,5 @@ async def run_serialized_many(
     Once dispatched, a worker owns the locks until its synchronous call ends,
     even if the request awaiting it is cancelled.
     """
-    keys = tuple(dict.fromkeys(keys))
-    locks = tuple(_lock_for(key) for key in keys)
-    return await run_worker((_QueueAdmission(keys), *locks), func, *args, **kwargs)
+    locks = tuple(_lock_for(key) for key in limits)
+    return await run_worker((_QueueAdmission(limits), *locks), func, *args, **kwargs)

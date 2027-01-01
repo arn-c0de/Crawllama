@@ -8,6 +8,7 @@ from core.agent.result_selection import result_url, validate_result_numbers
 from core.agent.session import SessionManager
 from tools.search_ranking import NO_SEARCH_RESULTS
 from utils.patterns import unique_by_url
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.text_cleaner import truncate_at_word
 
 _MAX_TITLE_CHARS = 220
@@ -15,7 +16,7 @@ _CONTEXT_RESULT_LIMIT = 15
 _CONTEXT_SNIPPET_CHARS = 150
 
 
-def _numbered_results(results: Iterable[object]) -> Iterator[tuple[int, dict[str, str]]]:
+def _numbered_results(results: Iterable[object], *, redact: bool = True) -> Iterator[tuple[int, dict[str, str]]]:
     """Keep session indices even if a damaged entry cannot be displayed."""
     for number, result in enumerate(results or (), 1):
         if not isinstance(result, dict):
@@ -23,12 +24,15 @@ def _numbered_results(results: Iterable[object]) -> Iterator[tuple[int, dict[str
         url = result_url(result)
         if url is None:
             continue
-        title = result.get("title")
-        snippet = result.get("snippet")
+        title, snippet = result.get("title"), result.get("snippet")
+        title = (title.strip() or "No Title") if isinstance(title, str) else "No Title"
+        snippet = snippet.strip() if isinstance(snippet, str) else ""
+        if redact:
+            url = sanitize_url_for_reference(url)
         yield number, {
             "url": url,
-            "title": (title.strip() or "No Title") if isinstance(title, str) else "No Title",
-            "snippet": snippet.strip() if isinstance(snippet, str) else "",
+            "title": redact_urls_in_text(title, for_sharing=True),
+            "snippet": redact_urls_in_text(snippet, for_sharing=True),
         }
 
 
@@ -41,7 +45,7 @@ def compact_search_results(
     if not results or max_results <= 0:
         return []
 
-    hits = (result for _, result in _numbered_results(results))
+    hits = (result for _, result in _numbered_results(results, redact=False))
     compact = []
     for result in islice(unique_by_url(hits), max_results):
         result["title"] = result["title"][:_MAX_TITLE_CHARS]

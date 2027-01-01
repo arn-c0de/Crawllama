@@ -194,3 +194,13 @@ def test_redacts_each_endpoint_in_compact_url_list(separator):
     expected = separator.join(["https://a.example/path,a", "https://***@b.example/x?token=***REDACTED***", "redis://***@c.example"])
     assert filter_sensitive_config({"endpoints": raw}) == {"endpoints": expected}
     assert sanitize_exception_message(raw) == expected
+
+
+def test_crawled_content_redacts_url_secrets_before_decoding_delimiters():
+    from utils.content_sanitizer import sanitize_crawled_content_for_llm
+
+    text = "https://example.org/?sig=fixture%26private-tail#access_token=fragment-fixture"
+    cleaned = sanitize_crawled_content_for_llm(text)
+    assert "private-tail" not in cleaned
+    assert "fragment-fixture" not in cleaned
+    assert "https://example.org/?sig=***REDACTED***#access_token=***REDACTED***" in cleaned

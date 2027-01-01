@@ -13,12 +13,14 @@ from typing import Any
 from core.agent.constants import (
     URL_PATTERN,
     extract_result_numbers,
+    source_question,
 )
 from core.agent.result_selection import comparison_targets, get_result, result_url, validate_result_numbers
 from core.agent.session_restore import REDACTED_URL as _REDACTED_URL
 from core.agent.session_restore import trim_page_cache
 from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_INSTRUCTION, EXTERNAL_CONTENT_START
 from utils.datetime_utils import utcnow
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.validators import sanitize_exception_message, sanitize_url_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -60,6 +62,15 @@ WEAK_CONNECTION_KEYWORDS = [
     "unterschiede zwischen",
     "differences between"
 ]
+
+# The user chose the pages and asked a question of their own about them.
+SOURCE_QUESTION_SYSTEM_PROMPT = """You are a helpful assistant.
+Answer the question from the contents of the supplied websites.
+Rules:
+- Answer in the language of the question.
+- If the websites do not contain the answer, say so instead of guessing.
+- If sources conflict, state the conflict.
+- Do NOT output raw website text blocks, HTML or nav items."""
 
 MULTI_PAGE_SUMMARY_SYSTEM_PROMPT = """You are a helpful assistant.
 Summarize the contents of all websites and show commonalities and differences.
@@ -264,10 +275,16 @@ class ResultFlow:
 
     def _build_single_result_prompt(self, query: str, title: str, url: str, page_content: str) -> str:
         """Build the LLM prompt for a single result: targeted search or summary."""
-        context = f"Website: {title}\nURL: {url}\n\nContent:\n{page_content}"
+        shown_title = redact_urls_in_text(str(title or ""), for_sharing=True)
+        shown_url = sanitize_url_for_reference(url)
+        context = f"Website: {shown_title}\nURL: {shown_url}\n\nContent:\n{page_content}"
+        question = source_question(query)
         wants_search = any(keyword in query.lower() for keyword in SINGLE_PAGE_SEARCH_KEYWORDS)
 
-        if wants_search:
+        if question:
+            system_prompt = f"{SOURCE_QUESTION_SYSTEM_PROMPT}\n- There is one website. Do not add source numbers."
+            user_query = question
+        elif wants_search:
             search_for = self._extract_single_page_search_term(query)
             logger.info("Searching for the requested term in page content")
 
@@ -383,6 +400,10 @@ Analyze the page content and extract the relevant information."""
         Searches for a specific term if the query asks for it, otherwise
         falls back to a comparative summary of all pages.
         """
+        question = source_question(query)
+        if question:
+            return f"{SOURCE_QUESTION_SYSTEM_PROMPT}\n- Use source numbers [n] for each key statement.", question
+
         wants_search = any(keyword in query.lower() for keyword in MULTI_PAGE_SEARCH_KEYWORDS)
         if not wants_search:
             return (

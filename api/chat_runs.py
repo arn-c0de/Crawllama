@@ -26,6 +26,7 @@ from core.agent.routing import route_query
 from core.agent.session_checkpoint import session_checkpoint
 from tools.documents import PASSAGE_CHARS, collect_passages
 from utils.patterns import strip_control_chars
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 
 logger = logging.getLogger("crawllama")
 
@@ -402,6 +403,7 @@ def _assistant_message(run: ChatRun, agent, result: dict[str, Any], previous_res
         "attempts": metadata["attempts"],
         "escalations": metadata.get("escalation_history") or [],
         "fallback": metadata.get("fallback"),
+        "degraded": metadata.get("degraded", False),
         "steps": result.get("steps"),
         "search_queries": result.get("search_queries") or [],
         "elapsed": round(elapsed, 2),
@@ -422,10 +424,15 @@ def _sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for number, result in enumerate(results[:MAX_SOURCES], 1):
         url = result_url(result) if isinstance(result, dict) else None
         if url and url.startswith(("https://", "http://")):
+            url = sanitize_url_for_reference(url)
+            if not url.startswith(("https://", "http://")):
+                continue
+            title = redact_urls_in_text(str(result.get("title") or url), for_sharing=True)
+            snippet = redact_urls_in_text(str(result.get("snippet") or ""), for_sharing=True)
             sources.append({
                 "number": number, "url": url,
-                "title": strip_control_chars(str(result.get("title") or url)),
-                "snippet": strip_control_chars(str(result.get("snippet") or ""))[:_MAX_SNIPPET],
+                "title": strip_control_chars(title),
+                "snippet": strip_control_chars(snippet)[:_MAX_SNIPPET],
             })
     return sources
 

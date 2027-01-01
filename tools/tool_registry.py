@@ -8,7 +8,7 @@ from tools.page_reader import read_page
 from tools.rag_search import configured_top_k
 from tools.search_options import search_options
 from tools.web_search import format_search_results, note_results, search_with_fallback
-from tools.wiki_lookup import wiki_lookup
+from tools.wiki_lookup import LOOKUP_FAILED, NO_ARTICLE, wiki_lookup
 from utils.content_sanitizer import sanitize_crawled_content_for_llm
 
 if TYPE_CHECKING:
@@ -151,8 +151,8 @@ class ToolRegistry:
             # Anyone can edit Wikipedia: same injection filter and trust-boundary
             # markers as crawled pages and search snippets.
             lambda: sanitize_crawled_content_for_llm(wiki_lookup(query, lang="de", sentences=5) or ""),
-            "Wikipedia", "Wikipedia lookup failed",
-            empty_text="No Wikipedia article found.",
+            "Wikipedia", LOOKUP_FAILED,
+            empty_text=NO_ARTICLE,
         )
 
     def _rag_search_wrapper(self, query: str) -> str:

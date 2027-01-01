@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Depends
 
 from api import runtime
-from api.dependencies import check_rate_limit, get_principal_id
+from api.dependencies import QUERY_ACCESS, get_principal_id
 from api.errors import http_errors, require_available
 from api.models import (
     AdaptiveQueryRequest,
@@ -13,7 +13,7 @@ from api.models import (
     QueryRequest,
     QueryResponse,
 )
-from core.agent.answers import checked_multihop_result, record_multihop_answer
+from core.agent.answers import checked_multihop_result, conversation_args, record_multihop_answer
 from core.agent.constants import DEFAULT_HISTORY_CHARS
 from core.agent.intents import session_route
 from core.agent.routing import direct_search_result, is_osint_query
@@ -31,7 +31,10 @@ async def _run_multihop_query(request: QueryRequest, start_time: float, principa
             return _standard_answer(request, start_time, use_tools=False)
         agent = require_available(runtime.multihop_agent, "Multi-hop agent not available")
         result = checked_multihop_result(
-            agent.query(request.query, max_hops=request.max_hops), allow_empty=True
+            agent.query(
+                request.query, max_hops=request.max_hops, **conversation_args(search_agent, request.query)
+            ),
+            allow_empty=True,
         )
         response = QueryResponse(
             answer=result["answer"],
@@ -71,7 +74,7 @@ async def _run_standard_query(
     )
 
 
-@router.post("/query", response_model=QueryResponse, dependencies=[Depends(check_rate_limit)])
+@router.post("/query", response_model=QueryResponse, dependencies=QUERY_ACCESS)
 async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_principal_id)):
     """
     Main query endpoint for processing search queries.
@@ -124,7 +127,7 @@ def _direct_answer(request: AdaptiveQueryRequest) -> dict | None:
     return result
 
 
-@router.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=[Depends(check_rate_limit)])
+@router.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=QUERY_ACCESS)
 async def adaptive_query_endpoint(
     request: AdaptiveQueryRequest, principal_id: str = Depends(get_principal_id)
 ):

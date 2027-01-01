@@ -15,7 +15,8 @@ PROVIDER_BODY_LIMIT = 4 * 1024 * 1024
 # Encodings a page may declare. Python knows others that no browser accepts and
 # that are slow or change the text on hostile input ("punycode", "unicode_escape").
 _WEB_ENCODING_RE = re.compile(
-    r"utf-8|cp(?:125[0-8]|874|932|949)|iso8859-\d+|koi8-[ru]|gb(?:2312|k|18030)|big5(?:hkscs)?|shift_jis|euc_(?:jp|kr)"
+    r"utf-8(?:-sig)?|utf-16(?:-be|-le)?|cp(?:125[0-8]|874|932|936|949|950)|iso8859-\d+|"
+    r"koi8-[ru]|gb(?:2312|k|18030)|big5(?:hkscs)?|shift_jis|euc_(?:jp|kr)|iso2022_jp|mac-roman"
 )
 
 
@@ -64,23 +65,33 @@ def read_response_body(response: requests.Response, limit: int, error: Exception
         return content.getvalue()
 
 
+def _web_encoding(name: str | None) -> str | None:
+    if not name or len(name) > 64:
+        return None
+    try:
+        encoding = codecs.lookup(name).name
+    except (LookupError, ValueError):
+        return None
+    if encoding in ("ascii", "iso8859-1"):
+        return "cp1252"  # as browsers read it
+    return encoding if _WEB_ENCODING_RE.fullmatch(encoding) else None
+
+
 def response_text(response: requests.Response) -> str:
-    """Decode a page. Without a charset in the header, requests assumes Latin-1 and
-    turns the umlauts of UTF-8 pages into garbage."""
+    """Decode with a supported web codec, even when the transport declares one."""
     body = getattr(response, "content", None)
-    if not isinstance(body, bytes) or "charset=" in response.headers.get("Content-Type", "").lower():
+    if not isinstance(body, bytes):
         return response.text
 
-    declared = None
-    if name := EncodingDetector.find_declared_encoding(body, is_html=True):
-        try:
-            declared = codecs.lookup(name).name
-        except LookupError:
-            pass
-    if declared in ("ascii", "iso8859-1"):
-        declared = "cp1252"  # as browsers read it
-    if declared is not None and _WEB_ENCODING_RE.fullmatch(declared) is None:
-        declared = None
+    charset = None
+    for parameter in response.headers.get("Content-Type", "").split(";")[1:]:
+        name, _, value = parameter.partition("=")
+        if name.strip().lower() == "charset":
+            charset = value.strip().strip("\"'")
+    if declared := _web_encoding(charset):
+        return body.decode(declared, errors="replace").removeprefix("\ufeff")
+
+    declared = _web_encoding(EncodingDetector.find_declared_encoding(body, is_html=True))
 
     for encoding in filter(None, (declared, "utf-8")):
         try:

@@ -10,6 +10,7 @@ export function actions(app) {
         {id: 'settings', icon: 'settings', label: 'Settings', slash: ['settings'], keys: 'Ctrl+,', run: () => app.settings()},
         {id: 'memory', icon: 'memory', label: 'Memory', slash: ['memory', 'recall'], hint: 'View, add and delete entries', run: app.memory},
         {id: 'documents', icon: 'file', label: 'Local documents', slash: ['documents'], hint: 'Add, list and delete', admin: true, run: app.documents},
+        {id: 'sources', icon: 'sources', label: 'Show or hide sources', slash: ['sources'], hint: 'Results of the latest search', chat: true, run: () => app.toggleSources()},
         {id: 'status', icon: 'status', label: 'Status and context usage', slash: ['status', 'stats'], run: app.status},
         {id: 'plugins', icon: 'plugin', label: 'Plugins', slash: ['plugins'], run: app.plugins},
         {id: 'help', icon: 'help', label: 'Help', slash: ['help', 'hilfe', '?'], run: app.help},

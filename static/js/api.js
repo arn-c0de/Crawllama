@@ -113,7 +113,9 @@ export async function stream(method, url, body, onEvent) {
     let buffer = '';
     try {
         for (;;) {
-            const {done, value} = await reader.read();
+            const {done, value} = await reader.read().catch(() => {
+                throw new ApiError(0, t('The connection to the server was lost'));
+            });
             checkKey(version);
             buffer += decoder.decode(value, {stream: !done});
             const lines = buffer.split('\n');

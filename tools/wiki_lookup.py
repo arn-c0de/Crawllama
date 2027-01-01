@@ -6,6 +6,10 @@ from utils.wikimedia import wiki_page, wiki_search
 
 logger = logging.getLogger("crawllama")
 
+# What the tool wrapper returns instead of an article
+NO_ARTICLE = "No Wikipedia article found."
+LOOKUP_FAILED = "Wikipedia lookup failed"
+
 
 #: wording around the subject that would only confuse the Wikipedia search
 _QUERY_NOISE = re.compile(

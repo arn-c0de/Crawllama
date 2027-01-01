@@ -9,6 +9,7 @@ from core.agent.result_references import RESULT_REFERENCE_PATTERNS as RESULT_REF
 from core.agent.result_references import extract_result_numbers as extract_result_numbers
 from core.agent.result_references import is_result_reference as is_result_reference
 from core.agent.result_references import is_source_list as is_source_list
+from core.agent.result_references import source_question as source_question
 from tools.search_ranking import DEFAULT_REGION
 from utils.patterns import EMAIL_RE
 

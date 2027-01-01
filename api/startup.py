@@ -42,8 +42,7 @@ logger = logging.getLogger("crawllama")
 rbac_manager = get_rbac_manager()
 
 
-# Shorter bootstrap keys are reported as a security configuration issue
-_MIN_API_KEY_LENGTH = 32
+_MIN_SECRET_LENGTH = 32
 _EXAMPLE_API_KEYS = frozenset({
     "your_secure_api_key_here_min_32_chars",
     "your-strong-api-key-minimum-32-characters-long",
@@ -63,24 +62,28 @@ def _log_banner(log, title: str, lines: list[str]) -> None:
 def validate_security_configuration():
     """Validate security configuration on startup.
 
-    Checks for insecure configurations and logs warnings/errors.
-    Only validates, does not block startup (except in strict mode).
+    Reject documented placeholders and enforce minimum credentials in strict mode.
     """
     issues = []
     warnings = []
 
     dev_mode = is_dev_mode()
+    strict_mode = env_true("SECURITY_STRICT_MODE")
     if dev_mode:
         warnings.append("⚠️  DEV_MODE is enabled - Security checks are relaxed")
+        if strict_mode:
+            issues.append("❌ CRAWLLAMA_DEV_MODE must be disabled in strict mode")
 
     api_key = os.getenv("CRAWLLAMA_API_KEY")
     if api_key and api_key.strip() in _EXAMPLE_API_KEYS:
         raise RuntimeError("CRAWLLAMA_API_KEY must be replaced with a unique, generated key")
     if not api_key:
-        if not dev_mode:
+        if strict_mode:
+            issues.append("❌ CRAWLLAMA_API_KEY is required in strict mode")
+        elif not dev_mode:
             warnings.append("⚠️  No CRAWLLAMA_API_KEY set - Using temporary key (insecure for production)")
-    elif len(api_key) < _MIN_API_KEY_LENGTH:
-        issues.append(f"❌ CRAWLLAMA_API_KEY is too short (min {_MIN_API_KEY_LENGTH} characters recommended)")
+    elif len(api_key.strip()) < _MIN_SECRET_LENGTH:
+        issues.append(f"❌ CRAWLLAMA_API_KEY is too short (min {_MIN_SECRET_LENGTH} characters recommended)")
 
     if not os.getenv("ALLOWED_HOSTS"):
         warnings.append("⚠️  No ALLOWED_HOSTS set - Using defaults (configure for production)")
@@ -93,6 +96,10 @@ def validate_security_configuration():
         raise RuntimeError("RATE_LIMIT_SECRET must be replaced with a unique, generated secret")
     if not rate_limit_secret:
         warnings.append("⚠️  No RATE_LIMIT_SECRET set - Using temporary secret")
+    elif len(rate_limit_secret.strip()) < _MIN_SECRET_LENGTH:
+        issues.append(f"❌ RATE_LIMIT_SECRET is too short (min {_MIN_SECRET_LENGTH} characters recommended)")
+    elif rate_limit_secret == api_key:
+        issues.append("❌ RATE_LIMIT_SECRET must differ from CRAWLLAMA_API_KEY")
 
     if not os.getenv("REDIS_URL"):
         warnings.append("ℹ️  No REDIS_URL set - Using in-memory fallbacks (not distributed)")
@@ -107,7 +114,6 @@ def validate_security_configuration():
         logger.info("✅ Security configuration validation passed")
 
     # In production strict mode, block startup on issues
-    strict_mode = env_true("SECURITY_STRICT_MODE")
     if strict_mode and issues:
         logger.critical("SECURITY_STRICT_MODE enabled - Blocking startup due to security issues")
         raise RuntimeError("Security configuration validation failed in strict mode")
@@ -167,17 +173,23 @@ def _grant_bootstrap_admin_role() -> None:
     """
     try:
         bootstrap_user_id = derive_key_identity(API_KEY)
-        rbac_manager.assign_role(bootstrap_user_id, Role.ADMIN, user_info="bootstrap")
-        logger.info("Bootstrap API key granted ADMIN role")
+        if not rbac_manager.assign_role(bootstrap_user_id, Role.ADMIN, user_info="bootstrap"):
+            raise RuntimeError("The role store refused the bootstrap role")
     except Exception as e:
-        logger.error(f"Failed to assign bootstrap admin role: {e}", exc_info=True)
+        logger.error("Failed to assign bootstrap admin role (%s)", type(e).__name__)
+        if env_true("SECURITY_STRICT_MODE"):
+            raise RuntimeError("Could not establish the bootstrap admin role") from None
+    else:
+        logger.info("Bootstrap API key granted ADMIN role")
 
 
 def _create_redis_rate_limiter() -> RedisRateLimiter | None:
     """Initialize the Redis rate limiter; return None to fall back to in-memory limiting."""
+    redis_url = os.getenv("REDIS_URL")
+    if redis_url == "" or (not redis_url and env_true("SECURITY_STRICT_MODE")):
+        return None
     try:
-        redis_url = os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
-        limiter = RedisRateLimiter(redis_url=redis_url)
+        limiter = RedisRateLimiter(redis_url=redis_url or DEFAULT_REDIS_URL)
         logger.info("Redis rate limiter initialized")
         return limiter
     except Exception as e:

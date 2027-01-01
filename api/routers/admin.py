@@ -42,7 +42,7 @@ _KEY_OPERATIONS_QUEUE = object()
 
 
 @router.post("/admin/roles/assign", dependencies=ADMIN_WRITE)
-async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
+def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
     """Assign a role to an API key. (Admin only)
 
     Allows administrators to grant or modify user roles.
@@ -80,7 +80,7 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
 
 
 @router.get("/admin/roles/list", dependencies=ADMIN_READ)
-async def list_roles():
+def list_roles():
     """List all role assignments. (Admin only)"""
     with http_errors("Failed to list roles"):
         roles = rbac_manager.list_roles()
@@ -97,7 +97,7 @@ async def list_roles():
 
 
 @router.get("/admin/roles/me", dependencies=[Depends(check_rate_limit)])
-async def get_my_role(user_id: str = Depends(get_principal_id)):
+def get_my_role(user_id: str = Depends(get_principal_id)):
     """Get your own role."""
     with http_errors("Failed to retrieve role"):
         role = rbac_manager.get_role(user_id)
@@ -115,7 +115,7 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
 
 
 @router.delete("/admin/roles/revoke", dependencies=ADMIN_WRITE)
-async def revoke_role(request: RoleRevocationRequest):
+def revoke_role(request: RoleRevocationRequest):
     """Revoke a role assignment (resets to default). (Admin only)"""
     with http_errors("Failed to revoke role"):
         api_key_hash = principal_for_key(request.api_key_to_revoke.get_secret_value())
@@ -136,7 +136,7 @@ async def revoke_role(request: RoleRevocationRequest):
 
 
 @router.get("/admin/roles/stats", dependencies=ADMIN_READ)
-async def rbac_stats():
+def rbac_stats():
     """Get RBAC manager statistics. (Admin only)"""
     with http_errors("Failed to retrieve RBAC statistics"):
         stats = rbac_manager.get_stats()

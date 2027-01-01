@@ -8,6 +8,7 @@ from rich.errors import StyleSyntaxError
 from rich.style import Style
 
 from utils.private_files import chmod_quietly, private_file_writer, reserve_export_paths
+from utils.sanitize import redact_urls_in_text
 from utils.secure_config import SecureConfig
 
 EXPORT_DIR = Path("data/exports")
@@ -59,6 +60,8 @@ def decrypt_report(path: str | Path) -> str:
 
 
 def _build_markdown(query: str, content: str, timestamp: str) -> str:
+    query = redact_urls_in_text(query, for_sharing=True)
+    content = redact_urls_in_text(content, for_sharing=True)
     return (
         f"# Report: {query}\n\n"
         f"*Generated: {timestamp}*\n\n"
@@ -72,7 +75,8 @@ def _build_markdown(query: str, content: str, timestamp: str) -> str:
 
 def _build_plaintext(query: str, content: str, timestamp: str) -> str:
     sep = "=" * 60
-    clean = _strip_rich_markup(content)
+    query = redact_urls_in_text(query, for_sharing=True)
+    clean = redact_urls_in_text(_strip_rich_markup(content), for_sharing=True)
     return (
         f"{sep}\n"
         f"REPORT: {query}\n"

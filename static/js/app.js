@@ -8,6 +8,7 @@ import {formatNumber, language, t} from './i18n.js';
 import {markdown} from './markdown.js';
 import * as panels from './panels.js';
 import {needsTerms, RESEARCH} from './research.js';
+import {hostname, sourcePanel, sourceQuery, splitSources} from './sources.js';
 
 const MODES = [
     ['auto', 'Automatic', 'Picks the effort by question'],
@@ -38,6 +39,8 @@ const app = {
     positions: new Map(), // chat id -> {top, updated}, where reading stopped
     mode: MODES.some(([key]) => key === storage.get('mode')) ? storage.get('mode') : 'auto',
     tool: null,
+    chosen: {of: null, numbers: []}, // results picked in the source panel, and the answer they belong to
+    sourcesOf: null,     // an earlier answer whose sources are shown instead of the latest
     filter: '',
     unseen: 0, // answers finished while the tab was in the background
     shown: PAGE, // chats drawn in the sidebar
@@ -81,7 +84,16 @@ const app = {
     clearMemory: panels.clearMemory,
 
     newChat() { location.hash = ''; openChat(null); },
-    useTool(tool) { app.tool = tool; drawComposer(); },
+    useTool(tool, field = '') {
+        app.tool = tool;
+        app.chosen = {of: null, numbers: []};
+        drawComposer();
+        drawSources();
+        if (!field || !$('tool-field')) return;
+        $('tool-field').value = field;
+        input().focus();
+    },
+    toggleSources: () => toggleSources(),
 
     async exportReport(format, message = app.chat?.messages.findLast(item => item.role === 'assistant' && !item.error)) {
         if (!message) return toast(t('This chat has no answer to export yet'));
@@ -348,6 +360,7 @@ function drawTopbar() {
         model,
         h('div', {class: 'spacer'}),
         iconButton('search', `${t('Search actions and chats')} (Ctrl+K)`, palette),
+        iconButton('sources', t('Show or hide sources'), () => toggleSources(), {class: 'show-sources', 'aria-controls': 'sources'}),
         chat?.id ? more : '');
 }
 
@@ -441,7 +454,9 @@ function editMessage(node, message) {
     area.focus();
 }
 
-function assistantMessage(message, question, {last, latestSources}) {
+/** *basis*: the sources an answer about chosen results refers to with its [1]. */
+function assistantMessage(message, question, {last, basis}) {
+    const sources = message.sources ?? basis;
     const idle = !app.runs.has(app.chat.id);
     const retry = question && idle && app.state.can_write
         && iconButton('retry', t('Answer again'), () => send(question.content, question.id));
@@ -461,18 +476,27 @@ function assistantMessage(message, question, {last, latestSources}) {
     const addToggle = (label, build) => {
         let panel = null;
         const toggle = h('button', {type: 'button', class: 'text-button', 'aria-expanded': 'false', onclick: () => {
-            if (panel) { panel.remove(); panel = null; } else { panel = build(); extras.append(panel); }
+            if (panel) { panel.remove(); panel = null; } else { panel = build(); extras.append(panel); reveal(panel, toggle); }
             toggle.setAttribute('aria-expanded', String(Boolean(panel)));
         }}, label, icon('chevron'));
         toggles.push(toggle);
     };
-    if (message.sources?.length) addToggle([message.sources.length === 1 ? t('{n} source', {n: 1}) : t('{n} sources', {n: message.sources.length}), h('small', {class: 'hosts'}, hosts(message.sources))], () => sourceList(message, latestSources && idle));
+    if (message.sources?.length) toggles.push(h('button', {type: 'button', class: 'text-button', 'aria-controls': 'sources', onclick: () => {
+        const shown = sourcesVisible() && sourceMessage() === message;
+        app.sourcesOf = message.id;
+        drawSources();
+        toggleSources(!shown);
+    }}, icon('sources'), message.sources.length === 1 ? t('{n} source', {n: 1}) : t('{n} sources', {n: message.sources.length}), h('small', {class: 'hosts'}, hosts(message))));
     if (message.passages?.length) addToggle(t('Passages found: {n}', {n: message.passages.length}), () => passageList(message.passages));
     const limits = LIMITS.exec(message.content)?.[1];
-    if (limits) addToggle(t('Lookup limits'), () => h('div', {class: 'sources prose'}, markdown(limits)));
+    if (limits) addToggle(t('Lookup limits'), () => lookupLimits(limits));
     if (message.report && app.state.show_report) addToggle(t('Details'), () => report(message.report));
     return h('article', {class: 'message assistant', 'aria-label': 'CrawlLama'},
-        h('div', {class: 'prose'}, markdown(answerText(message), {sources: message.sources})),
+        // Without this the chosen mode would be replaced unnoticed.
+        message.report?.degraded && message.report.mode === 'high' && h('div', {class: 'notice'},
+            t('The computer was busy, so this is a quick search instead of a thorough one.'),
+            h('div', {class: 'row'}, retry && last && button(t('Search thoroughly again'), () => send(question.content, question.id, 'high'), {iconName: 'retry'}))),
+        h('div', {class: 'prose'}, markdown(answerText({...message, sources}), {sources})),
         h('div', {class: 'message-actions always'}, iconButton('copy', t('Copy'), () => copyText(message.content)),
             last && retry, menu, toggles),
         extras);
@@ -481,40 +505,99 @@ function assistantMessage(message, question, {last, latestSources}) {
 const passageList = passages => h('div', {class: 'sources passages'}, h('ol', {}, passages.map(passage => h('li', {},
     h('span', {class: 'source-number'}, passage.number), h('div', {}, h('strong', {}, passage.name), h('p', {}, passage.text))))));
 
-function sourceList(message, interactive) {
-    const chosen = new Set();
-    const summarize = button(t('Summarize'), () => send(`sources ${[...chosen].sort((a, b) => a - b).join(', ')}`), {disabled: true});
-    const compare = button(t('Compare'), () => {
-        const [first, second] = [...chosen].sort((a, b) => a - b);
-        send(`compare source ${first} and ${second}`);
-    }, {disabled: true});
-    const canAsk = interactive && app.state.can_write;
-    const sources = message.sources.filter(source => webHref(source.url));
-    return h('div', {class: 'sources'},
-        h('ol', {}, sources.map(source => h('li', {},
-            canAsk && h('input', {type: 'checkbox', 'aria-label': t('Select source {n}', {n: source.number}), onchange: event => {
-                if (event.target.checked) chosen.add(source.number); else chosen.delete(source.number);
-                summarize.disabled = !chosen.size;
-                compare.disabled = chosen.size !== 2;
-            }}),
-            h('span', {class: 'source-number'}, source.number),
-            h('div', {}, h('a', {href: webHref(source.url), target: '_blank', rel: 'noopener noreferrer'}, source.title),
-                h('small', {}, hostname(source.url)), source.snippet && h('p', {}, source.snippet))))),
-        canAsk ? h('div', {class: 'row'}, h('small', {class: 'muted'}, t('Select one or more sources, or exactly two to compare.')), summarize, compare)
-            : h('small', {class: 'muted'}, t('Only the sources of the latest search can be opened in the chat.')));
+/** Scroll an opened *panel* into view, but never so far that its *toggle* leaves the screen. */
+function reveal(panel, toggle) {
+    const thread = panel.closest('#thread');
+    if (!thread) return;
+    const {top, bottom} = thread.getBoundingClientRect();
+    const hidden = panel.getBoundingClientRect().bottom + 24 - bottom;
+    const room = toggle.getBoundingClientRect().top - top - 16;
+    if (hidden > 0 && room > 0) thread.scrollBy({top: Math.min(hidden, room)});
 }
 
 /** The first websites of an answer, so that its basis shows without opening the list. */
-function hosts(sources) {
-    const names = [...new Set(sources.filter(source => webHref(source.url)).map(source => hostname(source.url)))];
+function hosts(message) {
+    const {cited, others} = splitSources(message.sources, answerText(message));
+    const names = [...new Set([...cited, ...others].map(source => hostname(source.url)))];
     return names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '');
 }
 
-function hostname(url) {
-    try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+// ---------- sources ----------
+
+// Next to the conversation on wide screens, over it on narrow ones.
+const sourcesBeside = () => matchMedia('(min-width: 1181px)').matches;
+const sourcesVisible = () => document.body.classList.contains('has-sources')
+    && (sourcesBeside() ? !document.body.classList.contains('sources-hidden') : document.body.classList.contains('sources-drawer'));
+const latestSources = () => app.chat?.messages.findLast(message => message.sources?.length);
+const sourceMessage = () => app.chat?.messages.find(message => message.id === app.sourcesOf && message.sources?.length) ?? latestSources();
+
+function toggleSources(open = !sourcesVisible()) {
+    if (sourcesBeside()) {
+        document.body.classList.toggle('sources-hidden', !open);
+        storage.set('sources', open ? 'open' : 'hidden');
+    } else document.body.classList.toggle('sources-drawer', open);
+}
+
+/** The chosen numbers. They end with a newer search, because the agent then numbers that one. */
+function chosenSources() {
+    return app.chosen.numbers.length && app.chosen.of === latestSources()?.id ? app.chosen.numbers : [];
+}
+
+function chooseSources(numbers, options) {
+    app.chosen = {of: latestSources()?.id, numbers: [...numbers].sort((a, b) => a - b)};
+    if (numbers.length) app.tool = null;
+    drawComposer(options);
+    drawSources();
+}
+
+let panel = null; // {key, node, update} of the sources on screen
+
+function drawSources() {
+    const message = sourceMessage();
+    document.body.classList.toggle('has-sources', Boolean(message));
+    if (!message) {
+        panel = null;
+        document.body.classList.remove('sources-drawer');
+        $('sources').replaceChildren();
+        return;
+    }
+    const outdated = message !== latestSources();
+    const key = JSON.stringify([app.chat.id, message.id, outdated, app.state.can_write, language()]);
+    if (panel?.key !== key) {
+        const sendChosen = text => {
+            document.body.classList.remove('sources-drawer');
+            send(text);
+        };
+        panel = {key, ...sourcePanel({
+            sources: message.sources, text: answerText(message), queries: message.report?.search_queries ?? [],
+            canAsk: !outdated && app.state.can_write, canSearch: app.state.can_write, outdated,
+        }, {
+            close: () => toggleSources(false),
+            choose: numbers => chooseSources(numbers, {focus: false}),
+            summarize: () => sendChosen(sourceQuery(chosenSources())),
+            compare: () => {
+                const [first, second] = chosenSources();
+                sendChosen(t('compare source {first} and {second}', {first, second}));
+            },
+            ask: () => { document.body.classList.remove('sources-drawer'); input()?.focus(); },
+            site: host => {
+                document.body.classList.remove('sources-drawer');
+                saveDraft();
+                app.useTool(RESEARCH.find(tool => tool.id === 'site'), host);
+            },
+            latest: () => { app.sourcesOf = null; drawSources(); },
+        })};
+        $('sources').replaceChildren(panel.node);
+    }
+    panel.update({chosen: outdated ? [] : chosenSources(), busy: app.runs.has(app.chat.id)});
 }
 
 const COMPLEXITY = {low: 'Low', mid: 'Medium', high: 'High', osint: 'OSINT lookup', result_reference: 'Source of this chat', standard: 'Direct'};
+
+function lookupLimits(text) {
+    const facts = [...text.matchAll(/^[\s•]*([^:\n]+): *(\S.*)$/gm)];
+    return h('dl', {class: 'facts report'}, facts.map(([, label, value]) => [h('dt', {}, t(LIMIT_LABELS[label] ?? label)), h('dd', {}, value)]));
+}
 
 function report(data) {
     const facts = [
@@ -539,12 +622,13 @@ const NOTICES = new Set([
 ]);
 
 // Every OSINT answer ends with the remaining lookups: kept, but out of the way.
+const LIMIT_LABELS = {'Queries this hour': 'Lookups in the last hour', Email: 'Email lookups left', Phone: 'Phone lookups left', General: 'Other lookups left'};
 const LIMITS = /\n+═+ Usage Stats ═+\n([\s\S]*)$/;
 
 function answerText({content: full, sources}) {
     if (NOTICES.has(full)) return t(full);
     const content = full.replace(LIMITS, '');
-    return sources?.length ? content.replace(/\n+═+ Source Reference ═+\n[\s\S]*?(?=\n\n⚠️|$)/, '') : content;
+    return sources?.length ? content.replace(/\n+═+ (?:Source Reference|Processed Sources) ═+\n[\s\S]*?(?=\n\n⚠️|$)/, '') : content;
 }
 
 function runView(run) {
@@ -553,7 +637,7 @@ function runView(run) {
     // A model step is reported when it ends, every other step when it begins.
     const between = latest?.step === 'llm';
     const others = [...app.runs.keys()].some(id => id !== app.chat?.id);
-    const label = run.stopping ? t('Stopping after the current step…')
+    const label = run.lost ? t('Connection lost, reconnecting …') : run.stopping ? t('Stopping after the current step…')
         : waiting ? (others ? t('Waiting for another chat to finish') : t('Waiting for the agent')) : run.writing ? t('Writing the answer') : between ? t('Working on the answer') : stepLabel(latest, run.steps.some(step => step.step === 'llm'));
     // Waiting is part of the model step that is listed when it ends.
     const past = (between || run.writing ? run.steps : run.steps.slice(0, -1)).filter(step => step.step !== 'waiting');
@@ -613,14 +697,15 @@ function drawThread({keepPosition = false} = {}) {
     const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
     const position = thread.scrollTop;
     document.body.classList.toggle('is-empty', !app.hasMessages());
+    drawSources();
     if (!app.hasMessages()) {
         thread.replaceChildren(emptyThread());
         return;
     }
     const run = app.runs.get(chat.id);
     thread.classList.toggle('busy', Boolean(run));
-    const latest = chat.messages.findLast(message => message.sources?.length);
     let question = null;
+    let found = null; // the message with the search results known at this point
     const nodes = chat.messages.map((message, index) => {
         const last = index === chat.messages.length - 1;
         if (message.role === 'user') {
@@ -631,9 +716,10 @@ function drawThread({keepPosition = false} = {}) {
                 app.state.can_write && h('div', {class: 'row'}, button(t('Try again'), () => send(message.content, message.id), {iconName: 'retry'}))))] : node;
         }
         const asked = question;
-        const latestSources = message === latest;
-        return reuse(message, [asked?.id, last, latestSources, (last || latestSources) && !run],
-            () => assistantMessage(message, asked, {last, latestSources}));
+        if (message.sources?.length) found = message;
+        const basis = message.report?.complexity === 'result_reference' ? found : null;
+        return reuse(message, [asked?.id, last, basis?.id, last && !run],
+            () => assistantMessage(message, asked, {last, basis: basis?.sources}));
     });
     let column = thread.querySelector(':scope > .column');
     if (!column) {
@@ -728,12 +814,19 @@ async function openChat(id) {
             if (ticket !== opening) return;
             toast(error.message, 'error');
             if (error.status === 404) app.newChat();
+            else {
+                // The address names the chat on screen, so that another click tries again.
+                history.replaceState(null, '', app.chat ? `#/c/${app.chat.id}` : '#');
+                if (!$('composer').hasChildNodes()) app.redraw();
+            }
             return;
         } finally {
             if (ticket === opening) $('thread').classList.remove('opening');
         }
     }
     app.tool = null;
+    app.sourcesOf = null;
+    document.body.classList.remove('sources-drawer');
     app.redraw();
     // Continue where reading stopped, unless something new was written since.
     const position = app.positions.get(id);
@@ -741,8 +834,8 @@ async function openChat(id) {
 }
 
 /** Follow an answer until it is finished, whichever chat is open meanwhile. */
-async function follow(id, method, url, body) {
-    const run = {steps: [], started: Date.now(), stopping: false, draft: '', writing: false, saved: false};
+async function follow(id, method, url, body, started = Date.now()) {
+    const run = {steps: [], started, lost: false, stopping: false, draft: '', writing: false, saved: false};
     app.runs.set(id, run);
     let finished = false;
     let failure = null;
@@ -772,6 +865,7 @@ async function follow(id, method, url, body) {
                 app.runs.delete(id);
                 updateSummary({...event.chat, running: false});
                 if (open && !app.chat.messages.some(message => message.id === event.message.id)) app.chat.messages.push(event.message);
+                if (open && event.message.sources?.length) app.sourcesOf = null;
                 if (document.hidden) {
                     app.unseen += 1;
                     drawTopbar();
@@ -782,6 +876,16 @@ async function follow(id, method, url, body) {
             }
         });
     } catch (error) { failure = error; }
+    // The server goes on with a question it has saved, so a lost connection does not end the answer.
+    if (!finished && failure?.status === 0 && (run.saved || method === 'GET')) {
+        const chat = await reconnect(id, run);
+        if (chat?.running) return follow(id, 'GET', `/chats/${id}/events`, undefined, started);
+        if (chat) {
+            failure = null;
+            syncedAt = 0;
+            if (app.chat?.id !== id && chat.messages.at(-1)?.role === 'assistant') toast(t('Answer ready: {title}', {title: chat.title}));
+        }
+    }
     app.runs.delete(id);
     const summary = app.chats.find(chat => chat.id === id);
     if (summary) summary.running = false;
@@ -803,8 +907,24 @@ async function follow(id, method, url, body) {
     return false;
 }
 
+/** Wait up to a minute for the server. Returns the chat, or null if it stays away. */
+async function reconnect(id, run) {
+    run.lost = true;
+    for (let attempts = 0; attempts < 30; attempts += 1) {
+        if (app.chat?.id === id) drawRun();
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (app.runs.get(id) !== run) return null;
+        try {
+            return await api.get(`/chats/${id}`);
+        } catch (error) {
+            if (error.status) return null;
+        }
+    }
+    return null;
+}
+
 /** Send a message. With *replaceFrom*, that message and all later ones are replaced. */
-async function send(text, replaceFrom) {
+async function send(text, replaceFrom, mode = app.mode) {
     if (app.chat && app.runs.has(app.chat.id)) return false;
     if (needsTerms(text) && !app.state.osint_accepted && !await panels.osintTerms(app)) return false;
     if (!app.chat) {
@@ -819,7 +939,7 @@ async function send(text, replaceFrom) {
     const {id, messages} = app.chat;
     if (replaceFrom) messages.splice(messages.findIndex(message => message.id === replaceFrom));
     messages.push({id: 'pending', role: 'user', content: text, pending: true});
-    const done = follow(id, 'POST', `/chats/${id}/messages`, {text, mode: app.mode, replace_from: replaceFrom ?? null});
+    const done = follow(id, 'POST', `/chats/${id}/messages`, {text, mode, replace_from: replaceFrom ?? null});
     const run = app.runs.get(id);
     drawThread();
     drawComposer();
@@ -859,8 +979,9 @@ function setMode(mode) {
     drawComposer();
 }
 
-function drawComposer() {
+function drawComposer({focus = true} = {}) {
     const {tool} = app;
+    const chosen = tool ? [] : chosenSources();
     const running = app.runs.get(app.chat?.id);
     if (!app.state.can_write) {
         $('composer').replaceChildren();
@@ -869,7 +990,7 @@ function drawComposer() {
     const current = input() && input().dataset.chat === (app.chat?.id ?? '') ? input().value : app.drafts.get(app.chat?.id ?? '') ?? '';
     const area = h('textarea', {
         id: 'input', rows: 1, maxlength: MAX_LENGTH, value: current, 'data-chat': app.chat?.id ?? '',
-        placeholder: tool ? t(tool.placeholder) : t('Ask a question'), 'aria-label': t('Message'),
+        placeholder: tool ? t(tool.placeholder) : chosen.length ? t('Ask about the chosen sources, or send to summarize') : t('Ask a question'), 'aria-label': t('Message'),
         oninput: () => { resize(); slashMenu(); },
         onkeydown: composerKeys,
     });
@@ -893,11 +1014,13 @@ function drawComposer() {
                 if (event.key === 'Enter') { event.preventDefault(); input().focus(); }
             }}),
             iconButton('close', t('Remove'), () => { app.tool = null; drawComposer(); })),
+        chosen.length > 0 && h('div', {class: 'tool-chip'}, icon('sources'), h('span', {}, sourceQuery(chosen)),
+            iconButton('close', t('Remove'), () => chooseSources([]))),
         area,
         h('div', {class: 'composer-row'}, plus, modeButton, h('div', {class: 'spacer'}), submit)),
     h('p', {class: 'disclaimer'}, t('Answers can be wrong. Check the sources.')));
     resize();
-    if (!isNarrow() || tool) focusInput();
+    if (focus && (!isNarrow() || tool)) focusInput();
 }
 
 function resize() {
@@ -962,9 +1085,11 @@ function composerKeys(event) {
             event.preventDefault();
             editMessage(last, message);
         }
-    } else if (event.key === 'Backspace' && app.tool && !input().value) {
-        app.tool = null;
-        drawComposer();
+    } else if (event.key === 'Backspace' && !input().value) {
+        if (app.tool) {
+            app.tool = null;
+            drawComposer();
+        } else if (chosenSources().length) chooseSources([]);
     }
 }
 
@@ -986,6 +1111,8 @@ async function submitInput() {
         }
         text = text.replace(/^\/\s*/, '');
     }
+    const chosen = tool ? [] : chosenSources();
+    if (chosen.length) text = sourceQuery(chosen, text);
     if (!text) return;
     if (text.length > MAX_LENGTH) return toast(t('The message is too long'), 'error');
     const key = app.chat?.id ?? '';
@@ -1064,20 +1191,24 @@ addEventListener('keydown', event => {
 });
 
 addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !document.querySelector('dialog[open], .menu')) toggleSidebarOnPhone();
+    if (event.key !== 'Escape' || document.querySelector('dialog[open], .menu')) return;
+    toggleSidebarOnPhone();
+    document.body.classList.remove('sources-drawer');
 });
 
 // Typing anywhere on the page writes into the message box.
 addEventListener('keydown', event => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.key.length !== 1 || event.key === ' ') return;
-    if (![document.body, $('thread')].includes(document.activeElement) || document.querySelector('dialog[open], .menu')) return;
+    // After choosing sources the question can be typed at once.
+    const choosing = sourcesBeside() && document.activeElement?.matches('#sources input[type="checkbox"]');
+    if ((!choosing && ![document.body, $('thread')].includes(document.activeElement)) || document.querySelector('dialog[open], .menu')) return;
     input()?.focus();
 });
 
 // Before the handlers of menus and dialogs, which close themselves with the same key.
 addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || !app.runs.has(app.chat?.id)) return;
-    if (!document.querySelector('dialog[open], .menu, #thread textarea, .drawer-open') && !input()?.value.startsWith('/')) stop();
+    if (!document.querySelector('dialog[open], .menu, #thread textarea, .drawer-open, .sources-drawer') && !input()?.value.startsWith('/')) stop();
 }, {capture: true});
 
 // Without these handlers the browser would leave the app and open a dropped file.
@@ -1120,7 +1251,7 @@ const chatFromUrl = () => /^#\/c\/([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? n
 addEventListener('hashchange', () => {
     if (chatFromUrl() !== (app.chat?.id ?? null)) openChat(chatFromUrl());
 });
-$('scrim').addEventListener('click', toggleSidebarOnPhone);
+$('scrim').addEventListener('click', () => { toggleSidebarOnPhone(); document.body.classList.remove('sources-drawer'); });
 
 let scrollFrame = 0;
 const watchScroll = () => { scrollFrame ||= requestAnimationFrame(updateJump); };
@@ -1134,6 +1265,7 @@ new MutationObserver(watchScroll).observe($('thread'), {childList: true, subtree
 
 async function start() {
     if (storage.get('sidebar') === 'hidden') document.body.classList.add('sidebar-hidden');
+    if (storage.get('sources') === 'hidden') document.body.classList.add('sources-hidden');
     const load = async () => { app.state = await api.get('/webui/state'); };
     try {
         await load();

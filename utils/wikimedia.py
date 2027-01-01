@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from utils.http_response import request_provider
+from utils.sanitize import redact_urls_in_text
 
 _LANGUAGE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
 _USER_AGENT = "CrawlLama/1.4.12 (https://github.com/arn-c0de/Crawllama)"
@@ -61,7 +62,10 @@ def _request(origin: str, timeout: float, params: dict) -> object:
 
 
 def wiki_search(subject: str, *, lang: str = "en", results: int = 3, timeout: float = 5) -> list[str]:
-    result = _query(_origin(lang), timeout, list="search", srsearch=subject, srlimit=results, srprop="")
+    result = _query(
+        _origin(lang), timeout, list="search", srlimit=results, srprop="",
+        srsearch=redact_urls_in_text(subject, for_sharing=True),
+    )
     return [
         row["title"] for row in result.get("search", [])
         if isinstance(row, dict) and isinstance(row.get("title"), str) and "|" not in row["title"]

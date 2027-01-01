@@ -63,6 +63,25 @@ def test_cache_entries_are_private(tmp_path):
     assert files and all(_mode(f) == 0o600 for f in files)
 
 
+def test_breach_source_audit_log_is_private(tmp_path, monkeypatch):
+    from core.osint.sources import manager
+
+    log_dir = tmp_path / "osint"
+    monkeypatch.setattr(manager, "OSINT_LOG_DIR", log_dir)
+    breach_manager = manager.BreachManager(config={})
+    breach_manager._log_source_query("fixture", "person@example.com", 0, True)
+
+    path, = log_dir.glob("breach_queries_*.jsonl")
+    assert _mode(log_dir) == 0o700
+    assert _mode(path) == 0o600
+
+    path.chmod(0o644)
+    breach_manager._log_source_query("fixture", "person@example.com", 0, False)
+    assert _mode(path) == 0o600
+    assert len(path.read_text().splitlines()) == 2
+    assert "person@example.com" not in path.read_text()
+
+
 def test_secure_rotating_handler_is_private(tmp_path):
     from utils.logger import SecureRotatingFileHandler
 

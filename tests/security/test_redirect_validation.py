@@ -14,6 +14,7 @@ Test Categories:
 4. HTTP Status Code Handling
 5. Relative vs Absolute Redirects
 """
+import logging
 import socket
 from unittest.mock import Mock, patch
 
@@ -100,6 +101,19 @@ def test_robots_refusals_do_not_grant_crawl_permission(status, allowed):
     response = Mock(status_code=status)
     checker = RobotsChecker(fetch=Mock(return_value=response))
     assert checker.can_fetch("https://example.com/profile") is allowed
+
+
+def test_robots_lookup_omits_page_credentials_and_reuses_site_rules(caplog):
+    from utils.rate_limiter import RobotsChecker
+
+    fetch = Mock(return_value=Mock(status_code=404))
+    checker = RobotsChecker(fetch=fetch)
+    with caplog.at_level(logging.INFO):
+        assert checker.can_fetch("https://account:sample-secret@example.com:8443/page")
+        assert checker.can_fetch("https://example.com:8443/other")
+
+    fetch.assert_called_once_with("https://example.com:8443/robots.txt")
+    assert "sample-secret" not in caplog.text
 
 
 def test_robots_redirect_uses_the_crawlers_network_policy(monkeypatch):

@@ -8,8 +8,8 @@ from weakref import WeakValueDictionary
 
 import requests
 
+from utils.http_response import response_text
 from utils.logger import Logger
-from utils.validators import sanitize_exception_message
 
 logger = Logger.get(__name__)
 
@@ -114,7 +114,8 @@ class RobotsChecker:
             robots.txt URL
         """
         parsed = urlparse(url)
-        return f"{parsed.scheme}://{parsed.netloc}/robots.txt"
+        authority = parsed.netloc.rsplit("@", 1)[-1]
+        return f"{parsed.scheme}://{authority}/robots.txt"
 
     def _fetch_robots(self, robots_url: str) -> RobotFileParser:
         """
@@ -137,14 +138,13 @@ class RobotsChecker:
             if response.status_code in (404, 410):
                 parser.allow_all = True
             elif response.status_code == 200:
-                parser.parse(response.text.splitlines())
+                parser.parse(response_text(response).splitlines())
             else:
                 parser.disallow_all = True
-            logger.info(f"✓ Fetched robots.txt for {robots_url}")
+            logger.info("Fetched robots.txt (HTTP %d)", response.status_code)
 
         except Exception as e:
-            sanitized = sanitize_exception_message(str(e))
-            logger.warning(f"Failed to fetch robots.txt for {robots_url}: {sanitized}")
+            logger.warning("Failed to fetch robots.txt (%s)", type(e).__name__)
             # RobotFileParser exposes disallow_all as a boolean attribute, not a callable.
             parser.disallow_all = True
             parser.allow_all = False

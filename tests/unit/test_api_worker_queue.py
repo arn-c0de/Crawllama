@@ -128,6 +128,41 @@ async def test_queue_rejects_excess_waiters_and_recovers_after_cancellation(monk
     called.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_agent_admission_keeps_capacity_for_other_principals(stores, monkeypatch):
+    monkeypatch.setattr(runtime, "_MAX_PRINCIPAL_OPERATIONS", 1)
+    monkeypatch.setattr(runtime, "_MAX_DIAGNOSTIC_OPERATIONS", 1)
+    monkeypatch.setattr(worker_queue, "_MAX_OPERATIONS_PER_RESOURCE", 3)
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+
+    def hold():
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    first = asyncio.create_task(runtime.run_agent_operation(hold, principal_id="alice"))
+    await asyncio.wait_for(entered.wait(), 2)
+    pending = [first]
+    try:
+        with pytest.raises(WorkerQueueFull):
+            await runtime.run_agent_operation(lambda: None, principal_id="alice")
+        diagnostic = asyncio.create_task(runtime.run_agent_diagnostic(lambda: "stats"))
+        pending.append(diagnostic)
+        await asyncio.sleep(0)
+        with pytest.raises(WorkerQueueFull):
+            await runtime.run_agent_diagnostic(lambda: None)
+        other = asyncio.create_task(runtime.run_agent_operation(lambda: "answer", principal_id="bob"))
+        pending.append(other)
+        await asyncio.sleep(0)
+        assert not other.done()
+    finally:
+        release.set()
+        await asyncio.gather(*pending)
+    assert diagnostic.result() == "stats"
+    assert other.result() == "answer"
+    assert await runtime.run_agent_operation(lambda: "ready", principal_id="alice") == "ready"
+
+
 def test_cancellation_before_thread_assignment_skips_mutation():
     mutation = Mock()
 

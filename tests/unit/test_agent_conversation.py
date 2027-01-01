@@ -79,3 +79,20 @@ def test_cache_failures_do_not_drop_a_successful_turn(agent):
     restored = SessionManager(agent.session.session_file)
     assert restored.load()
     assert restored.conversation_history == [{"query": "hello", "response": "fresh"}]
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("Wie viele Haustiere habe ich insgesamt?", True),
+    ("Weißt du noch, wie viele Katzen ich habe?", True),
+    ("In welcher Stadt wohne ich eigentlich gerade?", True),
+    ("Wann genau startet denn mein neues Projekt?", True),
+    ("How many pets do I have in total?", True),
+    ("What did I say about the project?", True),
+    ("Wie installiere ich Python unter Ubuntu Linux?", False),
+    ("How do I install Python on Ubuntu?", False),
+    ("Wie viele Kontinente gibt es insgesamt auf Erden?", False),
+    ("Wann wurde das Brandenburger Tor in Berlin gebaut?", False),
+    ("Kannst du das bitte noch einmal genauer erklären?", True),
+])
+def test_questions_about_the_user_need_the_conversation(question, expected):
+    assert is_likely_followup(question) is expected

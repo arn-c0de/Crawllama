@@ -127,6 +127,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .notice.error { background: var(--danger-soft); color: var(--danger); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
 .notice .button { color: var(--text); }
+.notice + .prose { margin-top: .9rem; }
 .loading { display: flex; align-items: center; gap: .6rem; }
 kbd { padding: .1rem .4rem; border: 1px solid var(--line); border-radius: 6px; font: .75rem ui-monospace, monospace; color: var(--muted); white-space: nowrap; }
 
@@ -169,6 +170,49 @@ kbd { padding: .1rem .4rem; border: 1px solid var(--line); border-radius: 6px; f
 .sidebar-hidden .sidebar { display: none; }
 .sidebar-hidden .show-sidebar { display: inline-grid; }
 .scrim { display: none; }
+
+/* ---------- sources of an answer ---------- */
+.source-panel, .show-sources { display: none; }
+.has-sources .show-sources { display: inline-grid; }
+.source-panel { min-height: 0; overflow: hidden; border-left: 1px solid var(--line); background: var(--side); }
+@media (min-width: 1181px) {
+    .has-sources:not(.sources-hidden) #app { grid-template-columns: 272px minmax(0, 1fr) 22rem; }
+    .has-sources.sidebar-hidden:not(.sources-hidden) #app { grid-template-columns: minmax(0, 1fr) 22rem; }
+    .has-sources:not(.sources-hidden) .source-panel { display: block; }
+}
+@media (max-width: 1180px) {
+    .has-sources .source-panel { display: block; position: fixed; z-index: 40; inset: 0 0 0 auto; width: min(24rem, 92vw); visibility: hidden; transform: translateX(100%); transition: transform .2s, visibility .2s; }
+    .sources-drawer .source-panel { visibility: visible; transform: none; }
+    .sources-drawer .scrim { display: block; position: fixed; z-index: 30; inset: 0; background: rgb(8 16 28 / 50%); }
+}
+.source-panel-body { display: flex; flex-direction: column; gap: .6rem; height: 100%; padding-inline: .8rem; }
+.source-panel header { display: flex; align-items: center; gap: .5rem; min-height: 56px; margin-right: -.3rem; }
+.source-panel h2 { font-size: 1rem; }
+.source-panel h3 { padding: .5rem 0 .35rem; color: var(--muted); font-size: .75rem; font-weight: 600; }
+.source-queries { display: flex; gap: .45rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.source-queries .icon { width: 16px; height: 16px; margin-top: .1rem; }
+.source-queries span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.source-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.source-panel-body > .source-list { margin-inline: -.3rem; padding-inline: .3rem; }
+.source-list ol { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.source-card { position: relative; display: flex; align-items: flex-start; gap: .5rem; padding: .6rem; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); font-size: .875rem; }
+.source-card.selectable { cursor: pointer; }
+.source-card.selectable:hover { border-color: var(--accent); }
+.source-card.chosen { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--raised)); }
+.source-card > input { margin: .1rem 0 0; }
+.source-card .source-number { min-width: 1.1rem; }
+.source-card > div:not(.source-tools) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.source-card a { font-weight: 550; text-decoration: none; }
+.source-card a:hover { text-decoration: underline; }
+.source-card small { display: block; color: var(--muted); }
+.source-card p { display: -webkit-box; margin-top: .2rem; color: var(--muted); font-size: .8125rem; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.source-tools { display: grid; margin: -.3rem -.35rem -.3rem 0; }
+.source-tools .icon-button { width: 30px; height: 30px; }
+.source-tools .icon { width: 16px; height: 16px; }
+.source-panel footer { display: grid; gap: .5rem; padding: .7rem 0; border-top: 1px solid var(--line); font-size: .875rem; }
+.source-panel footer .button { flex: 1 1 auto; padding-inline: .6rem; }
+.source-panel footer .button.primary { flex-basis: 100%; }
+.source-panel footer .icon { width: 17px; height: 17px; }
 
 /* ---------- conversation ---------- */
 /* Only a chat that takes a moment to load fades. */
@@ -221,16 +265,13 @@ table { border-collapse: collapse; }
 .citation { display: inline-block; min-width: 1.35em; margin: 0 .12em; padding: 0 .35em; border-radius: 6px; background: var(--soft); font-size: .75em; line-height: 1.5; text-align: center; text-decoration: none; vertical-align: .15em; }
 .citation:hover { background: var(--hover); }
 .hosts { max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
-.sources .button { padding-inline: .7rem; }
 .sources { display: grid; gap: .75rem; margin-top: .5rem; padding: .9rem; border: 1px solid var(--line); border-radius: var(--radius); }
 .sources ol { display: grid; gap: .8rem; max-height: 24rem; overflow-y: auto; padding: 0; list-style: none; }
 .sources li { display: flex; gap: .6rem; align-items: flex-start; }
-.sources li > input { margin: .2rem 0 0; }
 .sources li > div { min-width: 0; overflow-wrap: anywhere; }
 .sources li small { display: block; color: var(--muted); }
 .sources li p { margin-top: .15rem; font-size: .875rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .source-number { min-width: 1.5rem; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; }
-.sources > .row small { flex: 1 1 14rem; }
 .facts { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); gap: .4rem 1.25rem; }
 .facts dt { color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
@@ -380,7 +421,6 @@ body.dropping::after { content: ''; position: fixed; inset: .5rem; z-index: 50; 
     .chat-list a { padding-right: 2.9rem; }
     .hosts { display: none; }
     .sources ol { max-height: none; }
-    .sources > .row small { flex-basis: 100%; }
     .suggestions { grid-template-columns: 1fr 1fr; }
     .suggestion { flex-direction: column; align-items: flex-start; gap: .4rem; }
     .dialog-body.split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

@@ -1,6 +1,9 @@
 """Atomic persistence and version checks for memory stores."""
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +21,23 @@ from .constants import CATEGORIES, now_iso
 from .validation import validate_memory_data
 
 logger = Logger.get(__name__)
+
+MEMORY_WRITE_DENIED = "Changing memory requires write access and a valid CSRF token for API queries."
+_memory_writes = ContextVar("memory_writes", default=True)
+
+
+@contextmanager
+def memory_write_policy(allowed: bool) -> Iterator[None]:
+    """Constrain writes for the current request and its worker threads."""
+    token = _memory_writes.set(_memory_writes.get() and allowed)
+    try:
+        yield
+    finally:
+        _memory_writes.reset(token)
+
+
+def memory_writes_allowed() -> bool:
+    return _memory_writes.get()
 
 
 def serialized_update(method):
@@ -56,9 +76,13 @@ class PersistenceMixin:
                 self.data, self._file_revision = self._read_data()
                 return
             except (ValueError, RevisionConflict, FileNotFoundError):
+                if not memory_writes_allowed():
+                    raise OSError("Could not load memory store") from None
                 # The writer may have completed a repair since the first read.
                 pass
 
+        if not memory_writes_allowed():
+            return
         Path(self.memory_file).parent.mkdir(parents=True, exist_ok=True)
         with self._commit_lock:
             self._initialize_or_recover()
@@ -115,7 +139,7 @@ class PersistenceMixin:
 
     def _commit_data(self, candidate: dict) -> bool:
         """Publish the new in-memory state only after the atomic write succeeded."""
-        if not self._save(candidate):
+        if not memory_writes_allowed() or not self._save(candidate):
             return False
         self.data = candidate
         return True

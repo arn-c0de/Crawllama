@@ -6,7 +6,17 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from core.agent.answers import is_usable_answer, multihop_failure
-from core.agent.multihop_search import followup_query, numbered_evidence, search_evidence, web_search_refusal
+from core.agent.followups import has_reference
+from core.agent.multihop_search import (
+    followup_query,
+    is_same_question,
+    numbered_evidence,
+    question_with_topic,
+    search_evidence,
+    standalone_prompt,
+    standalone_question,
+    web_search_refusal,
+)
 from core.agent.result_formatting import format_source_urls
 from core.agent_runtime import close_clients
 from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
@@ -27,6 +37,7 @@ _PROMPT_OVERHEAD_TOKENS = 200
 # Output budgets of the short helper calls (analysis/critique, follow-up query)
 _DECISION_MAX_TOKENS = 200
 _FOLLOWUP_QUERY_MAX_TOKENS = 48
+_STANDALONE_MAX_TOKENS = 160
 
 
 def _require_generation(value: object) -> str:
@@ -127,7 +138,17 @@ class MultiHopReasoningAgent:
         return max(1, min(int(max_hops), cls.MAX_HOPS_CEILING))
 
     def _generate(self, prompt: str, **kwargs: Any) -> str:
-        return _require_generation(self.llm.generate(prompt, **kwargs))
+        """Generate text; only a helper decision may be empty.
+
+        Thinking models can spend the whole budget of a decision and return
+        nothing. Every caller treats "" as "stop searching". Failing the whole
+        graph instead would throw away the evidence already collected.
+        """
+        reply = self.llm.generate(prompt, **kwargs)
+        if kwargs.get("purpose") == "decision" and isinstance(reply, str) and not reply.strip():
+            logger.warning("The model returned an empty decision")
+            return ""
+        return _require_generation(reply)
 
     def _web_search_tool(self):
         """The registry's web search tool, or None if web search is unavailable."""
@@ -375,9 +396,7 @@ Previous information:
 Generate a specific follow-up search query to find missing information.
 Respond only with the search query."""
 
-        reply = self._generate(
-            followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS
-        )
+        reply = self._generate(followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS)
         query = followup_query(reply, state["search_queries"])
         if not query or not self._search_into_state(state, query, "Follow-up search"):
             state["search_exhausted"] = True
@@ -427,6 +446,7 @@ Collected information from {len(state['search_queries'])} searches:
 
 Synthesize a comprehensive, precise answer to the original question.
 Use all available information and structure the answer clearly.
+Answer in the language of the question.
 {citing}"""
 
         answer = self._generate(synthesis_prompt)
@@ -493,7 +513,21 @@ IMPROVEMENT: [what's missing]"""
             return "improve"
         return "end"
 
-    def query(self, user_query: str, max_hops: int | None = None) -> dict[str, Any]:
+    def _resolve_references(self, query: str, previous_turn: dict[str, Any]) -> str:
+        """Fill in what "he" or "it" means; the graph only ever sees one question."""
+        try:
+            reply = self._generate(standalone_prompt(query, previous_turn), purpose="decision", max_tokens=_STANDALONE_MAX_TOKENS)
+        except Exception as exc:
+            logger.warning("Could not resolve the follow-up question (%s)", type(exc).__name__)
+            reply = ""
+        # Small models sometimes leave the "he" in, or repeat the previous question.
+        if not reply or has_reference(reply) or is_same_question(reply, previous_turn.get("query")):
+            reply = question_with_topic(query, previous_turn)
+        return standalone_question(reply, query)
+
+    def query(
+        self, user_query: str, max_hops: int | None = None, *, previous_turn: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """
         Process query with multi-hop reasoning.
 
@@ -501,6 +535,8 @@ IMPROVEMENT: [what's missing]"""
             user_query: User's question
             max_hops: Hop limit for this query (default: the agent's
                 configured limit; clamped to 1..MAX_HOPS_CEILING)
+            previous_turn: Last question and answer ("query", "response") if
+                this question refers to them
 
         Returns:
             Dictionary with answer, reasoning path, and metadata
@@ -511,6 +547,13 @@ IMPROVEMENT: [what's missing]"""
         if not user_query:
             return multihop_failure("EmptyQuery")
         refusal = web_search_refusal(user_query)
+        reasoning_path = []
+        if previous_turn and not refusal:
+            question = self._resolve_references(user_query, previous_turn)
+            if question != user_query:
+                user_query = question
+                reasoning_path.append(f"Question with its references filled in: {question}")
+                refusal = web_search_refusal(question)
         if refusal:
             reason, message = refusal
             return {
@@ -534,7 +577,7 @@ IMPROVEMENT: [what's missing]"""
             "search_queries": [],
             "sources": [],
             "confidence": 0.0,
-            "reasoning_path": []
+            "reasoning_path": reasoning_path
         }
 
         # Run graph

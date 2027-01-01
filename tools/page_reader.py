@@ -17,6 +17,7 @@ from utils.http_response import response_text
 from utils.parallel_search import parallel_map
 from utils.patterns import digits_only
 from utils.safe_fetch import safe_get
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.text_cleaner import get_text_cleaner, parse_html
 
 logger = logging.getLogger("crawllama")
@@ -319,7 +320,7 @@ def _link_list_block(title: str, links: list[str], limit: int, show_remaining: b
     """
     block = f"\n--- {title} ({len(links)}) ---\n"
     # Sanitize URLs to prevent XSS in links
-    block += "\n".join(f"- {sanitize_for_output(link)}" for link in links[:limit])
+    block += "\n".join(f"- {sanitize_for_output(sanitize_url_for_reference(link))}" for link in links[:limit])
     if show_remaining and len(links) > limit:
         block += f"\n... and {len(links) - limit} more"
     return block
@@ -399,7 +400,10 @@ def read_page(
             contact_block = _extract_contact_block(base_url, soup, smart_contact_search, links)
 
         # Extract text last: clean_html strips navigation (and its links) from the document
-        text = get_text_cleaner().clean_html(soup, max_length=max_length)
+        text = get_text_cleaner().clean_html(soup, max_length=None)
+        text = redact_urls_in_text(text, for_sharing=True)
+        if len(text) > max_length:
+            text = text[:max_length] + "..."
 
         # Sanitize content to prevent prompt injection attacks
         text = sanitize_crawled_content_for_llm(text, max_length=max_length)

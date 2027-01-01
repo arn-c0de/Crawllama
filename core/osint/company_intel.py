@@ -13,6 +13,7 @@ from tools.search_ranking import resolve_region_from_preferences
 from tools.web_search import search_with_fallback
 from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.validators import host_matches_domain, url_host
 
 CORPORATE_SUFFIXES = {
@@ -548,9 +549,10 @@ class CompanyIntelligence:
             return []
         lines = ["\n### Sources"]
         for idx, src in enumerate(sources, 1):
-            snippet = src.get("snippet", "").strip()
-            lines.append(f"{idx}. **[{src.get('category', '')}] {src.get('title', 'No title')}**")
-            lines.append(f"   {src.get('url', '')}")
+            snippet = redact_urls_in_text(src.get("snippet", "").strip(), for_sharing=True)
+            title = redact_urls_in_text(str(src.get("title") or "No title"), for_sharing=True)
+            lines.append(f"{idx}. **[{src.get('category', '')}] {title}**")
+            lines.append(f"   {sanitize_url_for_reference(src.get('url', ''))}")
             if snippet:
                 lines.append(f"   {snippet[:_REPORT_SNIPPET_CHARS]}")
         return lines

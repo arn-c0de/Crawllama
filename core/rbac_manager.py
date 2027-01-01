@@ -24,6 +24,7 @@ Example Usage:
 """
 from collections import Counter
 from enum import Enum
+from threading import Lock
 from typing import Any
 
 from utils.datetime_utils import utcnow
@@ -121,6 +122,7 @@ class RBACManager:
             fallback_to_memory: Allow memory storage when Redis is unavailable at initialization
         """
         self.memory_roles: dict[str, Role] = {}  # {api_key_hash: Role}
+        self._memory_lock = Lock()
 
         # Initialize Redis connection (None -> in-memory fallback)
         self.redis_client = connect_redis(
@@ -154,14 +156,16 @@ class RBACManager:
                 transaction.execute()
             logger.info("Role assigned: %s", role.value)
         else:
-            self.memory_roles[api_key_hash] = role
+            with self._memory_lock:
+                self.memory_roles[api_key_hash] = role
             logger.info("Role assigned (memory): %s", role.value)
         return True
 
     def get_role(self, api_key_hash: str) -> Role:
         """Return the assigned role, defaulting to read-only for unknown principals."""
         if self.redis_client is None:
-            return self.memory_roles.get(api_key_hash, DEFAULT_ROLE)
+            with self._memory_lock:
+                return self.memory_roles.get(api_key_hash, DEFAULT_ROLE)
 
         with security_store_errors(_ROLE_STORE_DOWN):
             role_str = self.redis_client.get(f"rbac:role:{api_key_hash}")
@@ -203,7 +207,8 @@ class RBACManager:
             with security_store_errors(_ROLE_STORE_DOWN):
                 revoked = self.redis_client.delete(f"rbac:role:{api_key_hash}", f"rbac:meta:{api_key_hash}") > 0
         else:
-            revoked = self.memory_roles.pop(api_key_hash, None) is not None
+            with self._memory_lock:
+                revoked = self.memory_roles.pop(api_key_hash, None) is not None
 
         if revoked:
             logger.info("Role revoked")
@@ -212,7 +217,9 @@ class RBACManager:
     def list_roles(self) -> dict[str, str]:
         """List assignments from the current role store."""
         if self.redis_client is None:
-            return {principal: role.value for principal, role in self.memory_roles.items()}
+            with self._memory_lock:
+                roles = self.memory_roles.copy()
+            return {principal: role.value for principal, role in roles.items()}
 
         with security_store_errors(_ROLE_STORE_DOWN):
             return self._redis_roles()
@@ -262,10 +269,12 @@ class RBACManager:
         Returns:
             Dictionary with role counts and configuration
         """
+        with self._memory_lock:
+            memory_role_count = len(self.memory_roles)
         stats = {
             "backend": "redis" if self.using_redis else "memory",
             "default_role": DEFAULT_ROLE.value,
-            "memory_role_count": len(self.memory_roles),
+            "memory_role_count": memory_role_count,
         }
 
         if self.redis_client and self.using_redis:

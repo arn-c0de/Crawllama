@@ -4,7 +4,7 @@
 
 if ! command -v uv &> /dev/null; then
     echo "ERROR: uv is not installed!"
-    echo "Install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "Installation guide: https://docs.astral.sh/uv/getting-started/installation/"
     echo "Then run ./setup.sh to provision the environment."
     echo ""
     exit 1

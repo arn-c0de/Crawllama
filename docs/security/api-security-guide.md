@@ -44,6 +44,8 @@ Endpoints that require a token:
 - `/admin/roles/assign`, `/admin/roles/revoke`
 - `/admin/api-keys/generate`, `/rotate` and `/revoke/{key_id}`
 
+Queries through `/query`, `/query-adaptive`, `/osint/query` and `/osint/company` can change long-term memory only with a valid token and a `user` or `admin` role. Ordinary queries and memory reads are available to all authenticated callers.
+
 ## Roles (RBAC)
 
 | Role | Access |
@@ -62,7 +64,7 @@ Higher roles inherit the permissions of lower ones. Every role can read its own 
 | `GET /admin/roles/stats` | admin | – |
 | `DELETE /admin/roles/revoke` | admin | `{"api_key_to_revoke": "user-api-key"}` |
 
-When Redis holds roles or CSRF tokens, an outage returns HTTP 503 for operations that require that store. Deployments initialized in memory mode keep their roles and tokens local to each process, so they are lost on restart.
+When Redis holds roles or CSRF tokens, an outage returns HTTP 503 for operations that require that store. In strict mode, an explicit `REDIS_URL` must be reachable at startup. With `REDIS_URL` empty or unset, strict mode uses local storage for new installations. Existing key stores that were migrated to Redis still require an explicit Redis URL. Local roles and tokens are lost on restart.
 
 ## Sessions and Memory per Principal
 
@@ -75,17 +77,22 @@ Every principal has its own conversation session (history, search results, loade
 - `RATE_LIMIT` (default 60 requests per minute) applies per principal, across all of its keys. It is counted in memory, separately in each process.
 - When Redis is reachable at startup, a shared token bucket adds limits per endpoint: `/query` 10, `/osint/query` and `/osint/company` 5, `/memory/remember` 30, all others 60 requests per minute. Responses then carry `X-RateLimit-*` headers.
 - Request bodies over 128 KiB are rejected with `413`.
-- Reading a request body has a 15-second total deadline. At most 64
-  requests per API process may occupy body-reading slots until their
-  responses start. Slow bodies receive `408`; overload returns `503`
-  with `Retry-After`.
+- Reading a request body has a 15-second total deadline. Until their responses
+  start, up to 64 requests per API process can hold body-reading slots, with
+  up to eight per client IP as reported by the ASGI server. Slow bodies receive
+  `408`, the per-client limit returns `429`, and process overload returns
+  `503`. Capacity responses include `Retry-After`.
 - Managed API-key checks run off the event loop. Up to four checks run at
   once and up to 32 can be admitted per process, including waiting checks.
   In-flight checks temporarily count against the source IP's failed-login
   budget. Checks that finish successfully release that reservation.
 - Serialized agent, memory, configuration and plugin operations share a
   budget of 128 admitted operations per API event loop, with up to 32 for
-  any one shared resource. Overload returns `503` with `Retry-After`.
+  any one shared resource. Each principal gets up to 12 agent and memory
+  operations in flight. Agent and cache statistics share four places in the
+  agent queue. Overload returns `503` with `Retry-After`.
+- Chat streams are limited to four per chat, eight per principal and 64 per
+  process. At capacity, new streams receive `429` with `Retry-After`.
 - A dispatched worker keeps its slot until it exits, even if the request
   has disconnected. Cancellation releases the slot immediately while an
   operation is still waiting for its resource lock.
@@ -160,6 +167,7 @@ Secrets in `error` and `metadata` are redacted. Admin endpoints:
   final 1 MiB for updates to existing records. The API checks the current
   key status on every request and records `last_used` at most once per minute.
 - Rotation creates a new key and leaves the old one active until you revoke it. The new key never outlives the expiry date of the old one. The bootstrap key cannot be rotated here; change `CRAWLLAMA_API_KEY` instead.
+- An administrator can identify a managed account for role changes using any of its issued keys, including revoked or expired keys. Only active and unexpired keys can authenticate.
 
 | Endpoint | Role | Result |
 |----------|------|--------|
@@ -189,9 +197,13 @@ A new key is shown only once.
 | Documented placeholder used as `CRAWLLAMA_API_KEY` or `RATE_LIMIT_SECRET` | Startup refused |
 | `ALLOWED_HOSTS` contains `*` | Startup refused |
 | Development mode with a non-loopback bind host in the environment | Startup refused |
-| `CRAWLLAMA_API_KEY` shorter than 32 characters | Error logged; startup refused with `SECURITY_STRICT_MODE=true` |
+| `CRAWLLAMA_API_KEY` or `RATE_LIMIT_SECRET` shorter than 32 characters, or both values identical | Error logged; startup refused with `SECURITY_STRICT_MODE=true` |
+| Development mode enabled with `SECURITY_STRICT_MODE=true` | Startup refused |
+| Remote Redis without verified TLS with `SECURITY_STRICT_MODE=true` | Configuration rejected before the API connects |
+| Configured Redis unavailable with `SECURITY_STRICT_MODE=true` | Startup refused |
+| Bootstrap admin role cannot be written with `SECURITY_STRICT_MODE=true` | Startup refused |
 | `ALLOWED_ORIGINS` contains `*` | Error logged, wildcard ignored |
-| `CRAWLLAMA_API_KEY` missing | Warning; a temporary key is generated that is never printed, so set your own |
+| `CRAWLLAMA_API_KEY` missing | Startup refused in strict mode; otherwise a temporary key is generated |
 | `ALLOWED_HOSTS`, `ALLOWED_ORIGINS` or `REDIS_URL` missing | Warning, defaults are used |
 
 ## Configuration
@@ -205,12 +217,14 @@ A new key is shown only once.
 | `RATE_LIMIT` | No | Requests per minute and principal (default 60) |
 | `AUTH_FAILURE_LIMIT` | No | Failed logins per minute and IP (default 20) |
 | `HMAC_KEY` | Recommended | Hashes personal data and session file names; falls back to `.encryption_key` |
-| `REDIS_URL` | Recommended | Shared state for several processes (default `redis://localhost:6379/0`) |
-| `SECURITY_STRICT_MODE` | Recommended | `true` blocks startup on a short API key |
+| `REDIS_URL` | Recommended for several processes | Shared security state. Set it empty for local storage. |
+| `SECURITY_STRICT_MODE` | Recommended | Enabled in the example environment and systemd service. Requires separate API and rate-limit secrets of at least 32 characters and verified TLS for remote Redis and Ollama. |
 | `CRAWLLAMA_CONFIG_READ_ONLY` | No | `true` rejects `PATCH /config` with `403` |
 | `CRAWLLAMA_DEV_MODE` | Never in production | See below |
 
-Use `rediss://` when Redis traffic crosses an untrusted network. The security stores and distributed rate limiter require certificate and hostname verification for TLS. For a private CA, supply the CA bundle with the `ssl_ca_certs` URL option.
+Use `rediss://` for remote Redis. The security stores and distributed rate limiter require certificate and hostname verification for TLS. For a private CA, supply the CA bundle with the `ssl_ca_certs` URL option. For local Redis in strict mode, a loopback address, `localhost` or a Unix socket can use an unencrypted connection.
+
+In strict mode, Ollama requests also require verified HTTPS when the configured URL points off the machine. Plain HTTP is supported for `localhost` and loopback addresses.
 
 Production example:
 
@@ -229,7 +243,7 @@ CRAWLLAMA_DEV_MODE=false
 
 ### Development Mode
 
-`CRAWLLAMA_DEV_MODE=true` turns off API key, CSRF and role checks for local requests. It grants these privileges only on a loopback host and connection, and never to requests with forwarding headers from a proxy. Browser requests must be same-origin. A frontend served on a different port can authenticate with an API key through the configured CORS policy.
+Set `CRAWLLAMA_DEV_MODE=true` and `SECURITY_STRICT_MODE=false` for local development. Development mode turns off API key, CSRF and role checks for direct loopback requests with a loopback host header. Browser requests using this mode must be same-origin. A frontend served on a different port can authenticate with an API key through the configured CORS policy.
 
 ### systemd Deployment
 

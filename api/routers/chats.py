@@ -47,6 +47,7 @@ T = TypeVar("T")
 AUTHENTICATED = [Depends(check_rate_limit)]
 _BUSY = "This chat is still being answered"
 _MAX_CHAT_STREAMS = 64
+_MAX_STREAMS_PER_PRINCIPAL = 8
 _MAX_STREAMS_PER_CHAT = 4
 _stream_lock = threading.Lock()
 _streams: Counter[tuple[str, str]] = Counter()
@@ -62,7 +63,13 @@ class _ChatEventsResponse(StreamingResponse):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         with _stream_lock:
-            if _streams[self._key] >= _MAX_STREAMS_PER_CHAT or _streams.total() >= _MAX_CHAT_STREAMS:
+            principal = self._key[0]
+            principal_streams = sum(count for (owner, _), count in _streams.items() if owner == principal)
+            if (
+                _streams[self._key] >= _MAX_STREAMS_PER_CHAT
+                or principal_streams >= _MAX_STREAMS_PER_PRINCIPAL
+                or _streams.total() >= _MAX_CHAT_STREAMS
+            ):
                 raise HTTPException(429, "Too many open chat streams.", headers={"Retry-After": "5"})
             _streams[self._key] += 1
         try:

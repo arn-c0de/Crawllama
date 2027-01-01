@@ -14,6 +14,7 @@ from core.agent.constants import (
     is_result_reference,
     is_source_list,
     mentions_local_documents,
+    source_question,
 )
 from core.agent.context_builder import ContextBuilder
 from core.agent.followups import DEFAULT_NAME_BLACKLIST, is_likely_followup, mentions_name, recent_names
@@ -38,6 +39,7 @@ from core.agent_runtime import release_agents
 from core.cache import CacheManager
 from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
 from core.context_manager import ContextManager
+from core.memory.persistence import MEMORY_WRITE_DENIED, memory_writes_allowed
 from core.memory_store import get_memory_store
 from core.model_registry import provider_name
 from core.robustness import (
@@ -66,7 +68,7 @@ I help you with web research, analysis, and answering OSINT-related questions.
 
 Always answer in the user's language, using clear and concise explanations.
 
-If a question refers to previous context (e.g. 'this', 'he', 'she'), use information from the conversation history.
+If a question refers to previous context (e.g. 'this', 'he', 'she'), use information from the conversation history. Facts the user stated about themselves in this conversation are not private from the user: use them to answer. If the user only tells you something, confirm it briefly.
 
 Answer the question that was asked. Never invent facts, people, works, studies, sources, URLs, email addresses or phone numbers. If something is unknown or does not seem to exist, say so plainly. If the question contains a false premise, correct it.
 
@@ -247,6 +249,8 @@ class SearchAgent:
         if not force_context_mode and (notice := unsupported_forget_notice(user_query)):
             return notice
         if is_store_command(user_query):
+            if not memory_writes_allowed():
+                return MEMORY_WRITE_DENIED
             self._auto_store_intel(user_query)
 
         cache_allowed, cache_key = self._cache_policy(user_query, use_tools, force_context_mode)
@@ -333,7 +337,7 @@ class SearchAgent:
 
     def _dispatch_query(self, user_query: str, use_tools: bool, force_context_mode: bool) -> str:
         """Route the query to the direct or tool-assisted pipeline."""
-        if is_memory_query(user_query):
+        if is_memory_query(user_query) and not source_question(user_query):
             return self._get_memory_store_context()
         tools_enabled = use_tools and self.enable_web
         if not force_context_mode and not tools_enabled:

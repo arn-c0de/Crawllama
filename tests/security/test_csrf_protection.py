@@ -461,3 +461,26 @@ def test_startup_rejects_template_key_and_unrestricted_hosts(monkeypatch):
     monkeypatch.setenv("ALLOWED_HOSTS", "localhost,*")
     with pytest.raises(ValueError, match="trusted hosts"):
         _load_allowed_hosts()
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("CRAWLLAMA_API_KEY", ""),
+    ("CRAWLLAMA_API_KEY", "short"),
+    ("RATE_LIMIT_SECRET", "short"),
+    ("RATE_LIMIT_SECRET", "test-bootstrap-key-0000000000000000"),
+    ("CRAWLLAMA_DEV_MODE", "true"),
+    (None, None),
+])
+def test_strict_mode_requires_separate_production_credentials(monkeypatch, name, value):
+    from api.startup import validate_security_configuration
+
+    monkeypatch.setenv("SECURITY_STRICT_MODE", "true")
+    monkeypatch.setenv("CRAWLLAMA_DEV_MODE", "false")
+    monkeypatch.setenv("CRAWLLAMA_API_KEY", "test-bootstrap-key-0000000000000000")
+    monkeypatch.setenv("RATE_LIMIT_SECRET", "test-rate-limit-secret-000000000000")
+    if name is None:
+        assert validate_security_configuration()
+    else:
+        monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match="strict mode"):
+            validate_security_configuration()

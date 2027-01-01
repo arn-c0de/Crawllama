@@ -66,6 +66,25 @@ def test_role_assigned_via_key_applies_to_owner(client):
     assert client.get("/admin/roles/me", headers={"X-API-Key": managed_key}).json()["role"] == "read_only"
 
 
+def test_admin_can_remove_account_role_using_a_retired_key(client):
+    manager = get_api_key_manager()
+    owner = uuid.uuid4().hex
+    retired, retired_id = manager.generate_key(owner)
+    remaining, _ = manager.generate_key(owner)
+    admin = _csrf_headers(client, API_KEY)
+
+    assigned = client.post(
+        "/admin/roles/assign", headers=admin, json={"api_key_to_manage": retired, "role": "admin"}
+    )
+    assert assigned.status_code == 200
+    assert client.delete(f"/admin/api-keys/revoke/{retired_id}", headers=admin).status_code == 200
+    assert client.get("/admin/roles/me", headers={"X-API-Key": retired}).status_code == 401
+    assert client.get("/admin/roles/me", headers={"X-API-Key": remaining}).json()["role"] == "admin"
+
+    revoked = client.request("DELETE", "/admin/roles/revoke", headers=admin, json={"api_key_to_revoke": retired})
+    assert revoked.json()["status"] == "success"
+    assert client.get("/admin/roles/me", headers={"X-API-Key": remaining}).json()["role"] == "read_only"
+
 
 def test_role_assignment_masks_key():
     key = "test-role-assignment-key"

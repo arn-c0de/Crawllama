@@ -73,6 +73,12 @@ test('markdown draws lists, tables, code and links only known citations', async 
     assert.deepEqual(report.map(node => [node.tagName, node.textContent]), [['H4', 'Domain Intelligence'], ['P', 'text']]);
 });
 
+test('cited numbers are found in text but not in code or links', async () => {
+    const {citedNumbers} = await load('markdown.js');
+    assert.deepEqual(citedNumbers('Yes [1], **bold [2, 3]** `list[4]` [5](https://e.example) [6].'), [1, 2, 3, 6]);
+    assert.deepEqual(citedNumbers(''), []);
+});
+
 test('hostile markdown is drawn in reasonable time', async t => {
     fakeDocument(t);
     const {markdown} = await load('markdown.js');
@@ -157,4 +163,19 @@ test('document parts fit the JSON body budget and oversized files are rejected b
     await assert.rejects(addDocument({
         name: 'large.txt', size: 10_000_000, arrayBuffer() { assert.fail('Unexpected file read'); },
     }), /too long/);
+});
+
+test('chosen sources become the syntax of the command line', async () => {
+    const {filterSources, sourceQuery, splitSources} = await load('sources.js');
+    assert.equal(sourceQuery([2]), 'Source 2');
+    assert.equal(sourceQuery([1, 3], 'Who runs it?'), 'Sources 1, 3: Who runs it?');
+    const sources = [
+        {number: 1, url: 'https://a.example/', title: 'Alpha', snippet: 'red fox'},
+        {number: 2, url: 'https://b.example/', title: 'Beta'},
+        {number: 3, url: 'javascript:alert(1)', title: 'Gamma'},
+    ];
+    const {cited, others} = splitSources(sources, 'See [2].');
+    assert.deepEqual([cited, others].map(list => list.map(source => source.number)), [[2], [1]]);
+    assert.deepEqual(filterSources(sources, 'FOX alpha').map(source => source.number), [1]);
+    assert.equal(filterSources(sources, '').length, 3);
 });

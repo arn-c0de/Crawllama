@@ -11,6 +11,7 @@ from urllib.parse import unquote, unquote_plus
 
 from utils.injection_detection import contains_obfuscated_injection
 from utils.patterns import strip_control_chars
+from utils.sanitize import redact_urls_in_text
 
 logger = logging.getLogger("crawllama")
 
@@ -202,8 +203,9 @@ def sanitize_crawled_content_for_llm(content: str, max_length: int = 8000) -> st
     if not content:
         return ""
 
-    # 1-2. Decode obfuscation and strip injection patterns (shared logic).
-    content = filter_prompt_injection(content)
+    # Redact before decoding so escaped delimiters in a secret cannot split it.
+    content = filter_prompt_injection(redact_urls_in_text(content, for_sharing=True))
+    content = redact_urls_in_text(content, for_sharing=True)
 
     # 3. Limit length to prevent token exhaustion
     if len(content) > max_length:

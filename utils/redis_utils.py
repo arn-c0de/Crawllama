@@ -90,22 +90,39 @@ def redis_tls_settings(url: str) -> dict[str, Any]:
     return {"ssl_cert_reqs": "required", "ssl_check_hostname": True}
 
 
-def require_local_redis(url: str, *, tor_required: bool = False) -> None:
-    """Reject Redis endpoints that could bypass Tor over the network."""
-    if not (tor_required or is_tor_enabled()):
-        return
+def _redis_endpoint_is_local(url: str) -> bool:
+    """Whether the URL guarantees a loopback or Unix-socket connection."""
     try:
         target = urlsplit(url)
         options = dict(parse_qsl(target.query, max_num_fields=64))
         if not options.keys() & {"host", "path", "connection_class"}:
             if target.scheme == "unix" and target.path.startswith("/"):
-                return
+                return True
             if target.scheme in {"redis", "rediss"} and target.hostname:
-                if target.hostname == "localhost" or ip_address(target.hostname).is_loopback:
-                    return
+                return target.hostname == "localhost" or ip_address(target.hostname).is_loopback
     except ValueError:
         pass
-    raise ValueError("Tor mode requires Redis on a loopback address or Unix socket")
+    return False
+
+
+def require_local_redis(url: str, *, tor_required: bool = False) -> None:
+    """Reject Redis endpoints that could bypass Tor over the network."""
+    if (tor_required or is_tor_enabled()) and not _redis_endpoint_is_local(url):
+        raise ValueError("Tor mode requires Redis on a loopback address or Unix socket")
+
+
+def require_secure_redis_transport(url: str) -> None:
+    """Require verified TLS when Redis traffic leaves the machine."""
+    try:
+        target = urlsplit(url)
+        if target.scheme == "rediss" and target.hostname:
+            redis_tls_settings(url)
+            return
+        if _redis_endpoint_is_local(url):
+            return
+    except ValueError:
+        raise ValueError("Strict mode requires valid Redis transport with TLS verification") from None
+    raise ValueError("Strict mode requires rediss:// for non-local Redis")
 
 
 def connect_redis(
@@ -122,7 +139,7 @@ def connect_redis(
         component: Name used in log messages (e.g. "RBAC Manager")
         redis_url: Redis URL (default: ``REDIS_URL`` env or localhost)
         max_connections: Connection pool size
-        allow_fallback: Return None instead of raising when Redis is unusable
+        allow_fallback: Permit local fallback, except for explicit Redis in strict mode
         fallback_description: What the caller falls back to, for the log
         verify_connection: Ping before returning the client
 
@@ -131,8 +148,18 @@ def connect_redis(
 
     Raises:
         ImportError: Redis library missing and fallback not allowed
-        Exception: Connection failure when fallback is not allowed
+        SecurityStoreUnavailable: Redis connection failure when fallback is not allowed
     """
+    configured_url = redis_url or os.getenv("REDIS_URL")
+    strict_mode = os.getenv("SECURITY_STRICT_MODE", "false").lower() == "true"
+    if not configured_url and (strict_mode or configured_url == ""):
+        if not allow_fallback:
+            raise SecurityStoreUnavailable(f"{component}: configure REDIS_URL for the required Redis store")
+        logger.info("%s: Using %s", component, fallback_description)
+        return None
+    if strict_mode:
+        allow_fallback = False
+
     if not REDIS_AVAILABLE:
         logger.warning(f"{component}: Redis library not available")
         if not allow_fallback:
@@ -140,7 +167,7 @@ def connect_redis(
         logger.info(f"{component}: Using {fallback_description}")
         return None
 
-    redis_url = redis_url or os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
+    redis_url = configured_url or DEFAULT_REDIS_URL
     require_local_redis(redis_url)
     # A bad security policy is a configuration error, not a network outage.
     tls_settings = redis_tls_settings(redis_url)
@@ -159,7 +186,7 @@ def connect_redis(
     except Exception as e:
         logger.warning("%s: Redis connection failed (%s)", component, type(e).__name__)
         if not allow_fallback:
-            raise
+            raise SecurityStoreUnavailable(f"{component}: configured Redis is unavailable") from None
         logger.info(f"{component}: Falling back to {fallback_description}")
         return None
 

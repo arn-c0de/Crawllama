@@ -1,22 +1,71 @@
 """HTTP behavior shared by Ollama startup, model management and generation."""
+import os
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from io import BytesIO
+from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
 
+from core.prompt_budget import redact_message_urls
 from utils import tor_mode
 from utils.http_response import NoRedirectSession, read_response_body
+from utils.sanitize import redact_urls_in_text
 from utils.units import BYTES_PER_MB
 
 _REPLY_LIMIT = 16 * BYTES_PER_MB
 _READ_CHUNK_SIZE = 8192
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _require_verified_transport(url: str, verify: bool | str | None) -> None:
+    if os.getenv("SECURITY_STRICT_MODE", "false").lower() != "true":
+        return
+    target = urlsplit(url)
+    if target.scheme == "https":
+        if not verify:
+            raise requests.exceptions.SSLError("Ollama HTTPS requires certificate verification in strict mode")
+        return
+    if target.scheme == "http" and _is_loopback(target.hostname or ""):
+        return
+    raise requests.exceptions.SSLError("Remote Ollama requires verified HTTPS in strict mode")
+
+
+def _redact_ollama_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    result = payload.copy()
+    for key in ("prompt", "system", "input"):
+        if isinstance(value := payload.get(key), str):
+            result[key] = redact_urls_in_text(value, for_sharing=True)
+    if isinstance(messages := payload.get("messages"), list):
+        result["messages"] = [redact_message_urls(message) for message in messages]
+    if isinstance(inputs := payload.get("input"), list):
+        result["input"] = [
+            redact_urls_in_text(value, for_sharing=True) if isinstance(value, str) else value for value in inputs
+        ]
+    return result
+
+
 class OllamaSession(NoRedirectSession):
     """Keep prompts and credentials at the configured Ollama endpoint."""
+
+    def request(self, method, url, *args, **kwargs):
+        payload = kwargs.get("json")
+        if isinstance(payload, dict) and (
+            not _is_loopback(urlsplit(url).hostname or "")
+            or str(payload.get("model", "")).lower().endswith((":cloud", "-cloud"))
+        ):
+            kwargs["json"] = _redact_ollama_payload(payload)
+        return super().request(method, url, *args, **kwargs)
 
     def merge_environment_settings(self, url, proxies, stream, verify, cert):
         settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
@@ -25,6 +74,7 @@ class OllamaSession(NoRedirectSession):
         return settings
 
     def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        _require_verified_transport(request.url or "", kwargs.get("verify", self.verify))
         streaming = kwargs.pop("stream", False)
         kwargs["allow_redirects"] = False
         response = super().send(request, stream=True, **kwargs)

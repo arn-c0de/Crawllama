@@ -60,6 +60,14 @@ export const DE = {
     'Save chat': 'Chat speichern', 'Happens automatically': 'Passiert automatisch', 'Chats are saved automatically': 'Chats werden automatisch gespeichert',
     'Reload chat': 'Chat neu laden', 'Read it from disk again': 'Liest ihn erneut von der Festplatte',
     'Search actions and chats': 'Aktionen und Chats durchsuchen',
+    'The computer was busy, so this is a quick search instead of a thorough one.':
+        'Der Rechner war ausgelastet, deshalb ist das eine einfache statt einer gründlichen Suche.',
+    'Search thoroughly again': 'Noch einmal gründlich suchen',
+    'Lookups in the last hour': 'Abfragen in der letzten Stunde', 'Email lookups left': 'E-Mail-Abfragen übrig',
+    'Phone lookups left': 'Telefon-Abfragen übrig', 'Other lookups left': 'Andere Abfragen übrig',
+    'Saving …': 'Speichert …',
+    'The connection to the server was lost': 'Die Verbindung zum Server wurde unterbrochen',
+    'Connection lost, reconnecting …': 'Verbindung unterbrochen, verbinde neu …',
     'The model is reading': 'Das Modell liest', 'Lookup limits': 'Abfragelimits',
     'Show more ({n})': 'Mehr anzeigen ({n})', 'Show all': 'Alles anzeigen', 'Show less': 'Weniger anzeigen', '{n} source': '{n} Quelle', 'This chat was deleted elsewhere': 'Dieser Chat wurde an anderer Stelle gelöscht',
     // conversation
@@ -92,7 +100,13 @@ export const DE = {
     'Researching the company': 'Recherchiere das Unternehmen',
     // sources and report
     'Sources': 'Quellen', '{n} sources': '{n} Quellen', 'Summarize': 'Zusammenfassen', 'Compare': 'Vergleichen', 'Select source {n}': 'Quelle {n} auswählen',
-    'Select one or more sources, or exactly two to compare.': 'Wähle eine oder mehrere Quellen, zum Vergleichen genau zwei.',
+    'Ask': 'Fragen', 'Source {numbers}': 'Quelle {numbers}', 'Sources {numbers}': 'Quellen {numbers}', 'compare source {first} and {second}': 'vergleiche Quelle {first} und {second}',
+    'Ask about the chosen sources, or send to summarize': 'Frage zu den gewählten Quellen, oder leer senden zum Zusammenfassen',
+    'Select results to ask about them': 'Wähle Ergebnisse für eine Frage', '{n} selected': '{n} ausgewählt', 'Select all': 'Alle auswählen', 'Select none': 'Keine auswählen',
+    'Select exactly two sources to compare them.': 'Wähle zum Vergleichen genau zwei Quellen.',
+    'Cited in the answer': 'In der Antwort zitiert', 'Also found': 'Außerdem gefunden', 'Filter results': 'Ergebnisse filtern',
+    'Copy link': 'Link kopieren', 'Search only {host}': 'Nur {host} durchsuchen', 'Show latest sources': 'Neueste Quellen zeigen',
+    'Show or hide sources': 'Quellen ein- oder ausblenden', 'Hide sources': 'Quellen ausblenden', 'Results of the latest search': 'Ergebnisse der letzten Suche',
     'Only the sources of the latest search can be opened in the chat.': 'Nur die Quellen der letzten Suche lassen sich im Chat verwenden.',
     'Complexity': 'Komplexität', 'Agent': 'Agent', 'Model': 'Modell', 'Confidence': 'Sicherheit', 'Duration': 'Dauer', 'from cache': 'aus dem Cache',
     'Attempts': 'Versuche', 'Search steps': 'Suchschritte', 'Reasoning': 'Begründung', 'Searched for': 'Gesucht nach', 'Fallback': 'Ausweichlösung', 'Escalation': 'Eskalation',
@@ -183,7 +197,7 @@ export const DE = {
     'Everything is available from the menus. Ctrl+K opens a search over all actions and chats. Typing / in the message box shows the same commands as the command line.': 'Alles ist über die Menüs erreichbar. Strg+K öffnet eine Suche über alle Aktionen und Chats. Wenn du / ins Nachrichtenfeld tippst, erscheinen dieselben Befehle wie auf der Kommandozeile.',
     'Rates the question and picks the matching effort. Tries harder when the first answer is uncertain.': 'Bewertet die Frage und wählt den passenden Aufwand. Sucht gründlicher, wenn die erste Antwort unsicher ist.', 'One pass, for simple questions.': 'Ein Durchgang, für einfache Fragen.', 'One pass with a web search.': 'Ein Durchgang mit Websuche.',
     'Several linked searches, for comparisons and complex questions.': 'Mehrere verknüpfte Suchen, für Vergleiche und komplexe Fragen.', 'Only the model and this chat. Nothing is searched.': 'Nur das Modell und dieser Chat. Es wird nichts gesucht.', 'Open with + next to the message box.': 'Öffne sie mit + im Nachrichtenfeld.',
-    'Open the source list below an answer to summarize single sources or compare two of them. Typing "source 2" or "compare source 1 and 2" does the same.': 'Öffne die Quellenliste unter einer Antwort, um einzelne Quellen zusammenzufassen oder zwei zu vergleichen. „quelle 2“ oder „compare source 1 and 2“ einzutippen bewirkt dasselbe.',
+    'The panel on the right lists the results of a search. Select some of them to ask a question about these pages, to summarize them or to compare two. Typing "sources 1, 3: your question", "source 2" or "compare source 1 and 2" does the same.': 'Die Leiste rechts zeigt die Ergebnisse einer Suche. Wähle einige davon aus, um eine Frage zu diesen Seiten zu stellen, sie zusammenzufassen oder zwei zu vergleichen. „Quellen 1, 3: deine Frage“, „Quelle 2“ oder „vergleiche Quelle 1 und 2“ einzutippen bewirkt dasselbe.',
 };
 
 const KEY = 'crawllama_language';

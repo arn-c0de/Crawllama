@@ -31,6 +31,7 @@ from utils.http_response import request_provider
 from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
 from utils.proxy_validator import ProxyValidator, remote_dns_proxy
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.text_cleaner import truncate_at_word
 from utils.validators import ALLOWED_SCHEMES, host_matches_domain, url_host
 
@@ -119,7 +120,7 @@ def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> s
     if not text:
         return ""
 
-    cleaned = html.unescape(str(text))
+    cleaned = redact_urls_in_text(html.unescape(str(text)), for_sharing=True)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)  # strip HTML tags
     cleaned = cleaned.replace("\x00", " ")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -128,7 +129,7 @@ def _sanitize_text_fragment(text: str, max_chars: int = _MAX_SNIPPET_CHARS) -> s
     cleaned = re.sub(r"(?:&lt;|&gt;|<|>){2,}", " ", cleaned).strip()
 
     # Strip prompt-injection payloads (decodes obfuscation, filters patterns).
-    cleaned = filter_prompt_injection(cleaned)
+    cleaned = redact_urls_in_text(filter_prompt_injection(cleaned), for_sharing=True)
 
     return truncate_at_word(cleaned, max_chars, rstrip=True)
 
@@ -333,7 +334,9 @@ def _resolve(
     """Keep local operators out of the request and resolve them only once across providers."""
     if isinstance(query, _ResolvedQuery):
         return query
-    return _ResolvedQuery(*resolve_query_settings(query, profile, default_region=region))
+    return _ResolvedQuery(*resolve_query_settings(
+        redact_urls_in_text(query or "", for_sharing=True), profile, default_region=region
+    ))
 
 
 def web_search(
@@ -425,9 +428,9 @@ def format_search_results(results: list[dict[str, str]]) -> str:
 
     formatted = []
     for i, result in enumerate(results, 1):
-        formatted.append(f"{i}. **{result['title']}**")
-        formatted.append(f"   URL: {result['url']}")
-        formatted.append(f"   {result['snippet']}\n")
+        formatted.append(f"{i}. **{redact_urls_in_text(result['title'], for_sharing=True)}**")
+        formatted.append(f"   URL: {sanitize_url_for_reference(result['url'])}")
+        formatted.append(f"   {redact_urls_in_text(result['snippet'], for_sharing=True)}\n")
 
     return "\n".join(formatted)
 

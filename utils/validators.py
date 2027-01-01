@@ -58,6 +58,11 @@ BLOCKED_IPV6_NETWORKS = (
     (ipaddress.IPv6Network("fc00::/7"), "Blocked unique local IPv6"),
     # fec0::/10 (deprecated site-local, still routed internally on some networks)
     (ipaddress.IPv6Network("fec0::/10"), "Blocked site-local IPv6"),
+    # Translation and tunneling can route to IPv4 addresses the crawler blocks.
+    (ipaddress.IPv6Network("64:ff9b::/96"), "Blocked NAT64 IPv6"),
+    (ipaddress.IPv6Network("64:ff9b:1::/48"), "Blocked local-use NAT64 IPv6"),
+    (ipaddress.IPv6Network("2001::/32"), "Blocked Teredo IPv6"),
+    (ipaddress.IPv6Network("2002::/16"), "Blocked 6to4 IPv6"),
 )
 
 # General address categories checked after the special networks above, in this
@@ -261,9 +266,9 @@ def _validate_url_ssrf_core(
 
         return True, None, pinned_ip
 
-    except Exception:
+    except Exception as error:
         # SECURITY: Avoid logging exception details that may contain sensitive URLs
-        logger.error("URL validation error", exc_info=True)
+        logger.error("URL validation error (%s)", type(error).__name__)
         return False, "Validation error: URL check failed", None
 
 
@@ -299,6 +304,10 @@ def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
     except ValueError as ve:
         logger.warning(f"Could not parse IP {ip_str}: {ve}")
         return f"Invalid IP address: {ip_str}"
+
+    # Apply the full IPv4 policy to mapped addresses on every Python version.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
 
     # Check specific ranges BEFORE general categories
     special_networks = (

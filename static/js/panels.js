@@ -338,6 +338,7 @@ export async function memory(app) {
     const value = h('input', {type: 'text', required: true, maxlength: 5000, placeholder: t('New entry'), 'aria-label': t('New entry')});
     category.value = 'note';
     const list = h('div', {class: 'memory-list'});
+    const add = h('button', {type: 'submit', class: 'button primary'}, t('Add'));
     const wait = app.runs.size > 0 && h('p', {class: 'muted'}, t('An answer is in progress. Memory opens when it is finished.'));
     let data = {};
 
@@ -372,13 +373,19 @@ export async function memory(app) {
     dialog.body.append(
         app.state.can_write && h('form', {class: 'inline-form', onsubmit: async event => {
             event.preventDefault();
+            // Saving can wait for an answer in progress: show it and accept the entry only once.
+            add.disabled = true;
+            add.textContent = t('Saving …');
             try {
                 const result = await api.post('/memory/remember', {category: category.value, value: value.value.trim()});
                 if (result.status !== 'success') throw new Error(t('Not saved: the entry already exists or could not be stored'));
                 value.value = '';
                 await load();
-            } catch (error) { toast(error.message, 'error'); }
-        }}, category, value, h('button', {type: 'submit', class: 'button primary'}, t('Add'))) || '',
+            } catch (error) { toast(error.message, 'error'); } finally {
+                add.disabled = false;
+                add.textContent = t('Add');
+            }
+        }}, category, value, add) || '',
         h('div', {class: 'toolbar'}, filter, button(t('Export'), exportMemory, {iconName: 'download'})),
         wait || '', list);
     await load();
@@ -595,6 +602,6 @@ export function help(app) {
             ['Esc', t('Stop the answer')], ['Ctrl+K', t('Search actions and chats')],
         ].map(([key, text]) => row(h('kbd', {}, key), text)))),
         h('h3', {}, t('Sources')),
-        h('p', {}, t('Open the source list below an answer to summarize single sources or compare two of them. Typing "source 2" or "compare source 1 and 2" does the same.')));
+        h('p', {}, t('The panel on the right lists the results of a search. Select some of them to ask a question about these pages, to summarize them or to compare two. Typing "sources 1, 3: your question", "source 2" or "compare source 1 and 2" does the same.')));
     return dialog.closed;
 }

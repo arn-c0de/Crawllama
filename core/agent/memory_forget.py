@@ -4,6 +4,7 @@ import re
 
 from core import memory
 from core.memory.constants import BY_NAME, CATEGORIES
+from core.memory.persistence import MEMORY_WRITE_DENIED, memory_writes_allowed
 
 logger = logging.getLogger("crawllama")
 
@@ -68,6 +69,9 @@ def _forget_item(forget_type: str, forget_value: str) -> list[str]:
 
 def process_forget_command(forget_type: str, forget_value: str) -> list[str]:
     """Run a ``forget:`` command and return the report lines."""
+    if not memory_writes_allowed():
+        return [MEMORY_WRITE_DENIED]
+
     response_parts = ["\n═══ Memory Store Forget ═══\n"]
 
     try:

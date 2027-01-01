@@ -35,6 +35,17 @@ def checked_multihop_result(result: object, *, allow_empty: bool = False) -> dic
     return result
 
 
+def conversation_args(agent: object, query: str) -> dict[str, Any]:
+    """Extra arguments for the multi-hop agent, which has no session of its own.
+
+    Only a question that depends on the conversation carries the previous turn.
+    """
+    depends = getattr(agent, "_depends_on_conversation", None)
+    if depends is None or depends(query) is not True:
+        return {}
+    return {"previous_turn": agent.session.conversation_history[-1]}
+
+
 def record_multihop_answer(
     session: SessionManager, query: str, result: dict[str, Any], context_limit: int
 ) -> None:

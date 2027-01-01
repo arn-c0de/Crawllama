@@ -17,7 +17,8 @@ from core.model_registry import (
     provider_name,
 )
 from core.ollama_response import retry_budget
-from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
+from core.prompt_budget import compute_token_budgets, fit_messages_to_budget, redact_message_urls
+from utils.sanitize import redact_urls_in_text
 
 logger = logging.getLogger("crawllama")
 
@@ -167,6 +168,7 @@ class _CloudSDKClient(BaseLLMClient):
         """Reserve the same number of output tokens that the SDK will request."""
         limit = options.get("max_tokens", self.max_tokens)
         reserve = self.max_tokens if limit is None else limit
+        messages = [redact_message_urls(message) for message in messages]
         return {
             "model": self.model,
             "max_tokens": limit,
@@ -249,6 +251,8 @@ class AnthropicClient(_CloudSDKClient):
         of a few tokens would be used up before the first word of the answer.
         """
         thinks = claude_thinks_by_default(self.model)
+        if system_prompt:
+            system_prompt = redact_urls_in_text(system_prompt, for_sharing=True)
         decision = thinks and kwargs.get("purpose") == "decision"
         if decision:
             kwargs.pop("max_tokens", None)

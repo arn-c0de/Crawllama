@@ -82,6 +82,42 @@ async def test_saturated_body_limit_keeps_health_available_and_recovers_on_cance
 
 
 @pytest.mark.asyncio
+async def test_body_capacity_is_shared_only_by_connections_from_the_same_peer(monkeypatch):
+    monkeypatch.setattr(middleware, "_MAX_BUFFERED_BODIES", 2)
+    monkeypatch.setattr(middleware, "_MAX_BUFFERED_BODIES_PER_CLIENT", 1)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        entered.set()
+        await finish.wait()
+        yield b'{"query":"example"}'
+
+    async def rejected():
+        pytest.fail("The server read a body when the client's capacity was full")
+        yield b""
+
+    async with (
+        AsyncClient(transport=ASGITransport(app=app, client=("192.0.2.1", 1)),
+                    base_url="http://testserver") as first,
+        AsyncClient(transport=ASGITransport(app=app, client=("::ffff:192.0.2.1", 2)),
+                    base_url="http://testserver") as same,
+        AsyncClient(transport=ASGITransport(app=app, client=("192.0.2.2", 1)),
+                    base_url="http://testserver") as other,
+    ):
+        active = asyncio.create_task(first.post("/query", content=slow(), headers=ORIGIN))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            response = await same.post("/query", content=rejected(), headers=ORIGIN)
+            assert response.status_code == 429
+            assert response.headers["Retry-After"] == "1"
+            assert (await other.post("/query", json={"query": "example"}, headers=ORIGIN)).status_code == 401
+        finally:
+            finish.set()
+            await active
+        assert (await same.post("/query", json={"query": "example"}, headers=ORIGIN)).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_declared_oversized_body_is_rejected_without_reading():
     async def content():
         pytest.fail("The server read a body already known to be oversized")

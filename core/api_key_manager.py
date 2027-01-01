@@ -337,6 +337,14 @@ class APIKeyManager:
         stored_key = self._get_key_by_id(key_id)
         return stored_key.user_id if stored_key else None
 
+    def get_issued_key_owner(self, api_key: str) -> str | None:
+        """Find the owner of an issued credential, including retired keys.
+
+        For account management only. A matching record grants no access.
+        """
+        stored_key = self._update_key(self._hash_key(api_key), lambda key: key)
+        return stored_key.user_id if stored_key else None
+
     def revoke_key(self, key_id: str) -> bool:
         """Revoke (deactivate) an API key.
 

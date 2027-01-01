@@ -68,7 +68,7 @@ There is no bug bounty program. Reporters are credited in the release notes and 
 
 ### Local Operation
 
-CrawlLama is designed for **local operation**, and with Ollama all LLM processing stays on your machine. Cloud providers (OpenAI, Anthropic, Groq) receive your prompts if you configure them. Web searches and page fetches always need internet access; use [Tor Mode](docs/guides/TOR_MODE.md) (`TOR_MODE=1`), a VPN or a proxy for more privacy.
+CrawlLama is designed for **local operation**. Use an Ollama server on your machine with a locally running model to keep LLM processing on the machine. A remote Ollama server or a cloud model receives the prompts and context needed to answer. Web searches and page fetches always need internet access; use [Tor Mode](docs/guides/TOR_MODE.md) (`TOR_MODE=1`), a VPN or a proxy for more privacy.
 
 The API binds to `127.0.0.1` by default. If you expose it, follow [Production Deployment](#production-deployment).
 
@@ -76,10 +76,11 @@ The API binds to `127.0.0.1` by default. If you expose it, follow [Production De
 
 Websites may contain harmful content, user-controlled URLs can be abused for server-side request forgery (SSRF), and redirects or large downloads can exhaust resources. Mitigations:
 
-- SSRF validation with DNS-rebinding protection, repeated for every redirect (`utils/validators.py`, `utils/safe_fetch.py`)
+- SSRF validation with DNS-rebinding protection, repeated for every redirect (`utils/validators.py`, `utils/safe_fetch.py`). The address policy blocks standard IPv6 translation and tunnel ranges and applies the IPv4 rules to mapped IPv4 addresses.
 - Domain blacklist (`data/blacklist.txt`)
 - Timeouts, redirect limits and response size limits
 - robots.txt is respected
+- Search queries, text sent to external models, displayed source links and exported reports redact URL user information and recognized credential parameters. Links used for direct page retrieval can still contain the original access parameters.
 
 ### LLM-specific Risks
 
@@ -129,7 +130,7 @@ The [API Security Hardening Guide](docs/security/api-security-guide.md) describe
 | Audit log | `logs/audit.json`, owner-only, readable through `GET /admin/audit/logs` (admin) |
 | API key rotation | Several active keys per user, expiry and revocation through `/admin/api-keys/*` |
 | Security headers | Content-Security-Policy, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `X-XSS-Protection`, `Referrer-Policy`, `Permissions-Policy`; `Strict-Transport-Security` over HTTPS |
-| Startup validation | Refuses insecure settings, warns about incomplete ones; `SECURITY_STRICT_MODE=true` also blocks on a short API key |
+| Startup validation | Strict mode requires separate API and rate-limit secrets of at least 32 characters, verified TLS for remote Redis, and development mode disabled |
 | Input validation | `is_safe_url()`, `validate_url_ssrf_safe()`, `validate_query()`, `sanitize_llm_output()` (importable from `utils/validators.py`) |
 | Domain blacklist | `data/blacklist.txt`, one regular expression per line |
 | Plugin verification | A plugin runs only if `config.json` lists it with `enabled: true` and a matching SHA-256; the hash is checked on the exact bytes executed, and plugin names are validated against path traversal |

@@ -72,6 +72,9 @@ RESULT_NUMBER_LIST = re.compile(
 # Leave the endpoint available as the start of the next range ("1-3-5").
 _RESULT_RANGE = re.compile(rf'(\d+)\s*[\])]?\s*{_RANGE_SEPARATOR}\s*(?:{_RESULT_PREFIX})?[\[(#]?\s*(?=(\d+))')
 _RESULT_NUMBER = re.compile(r'\d+')
+# "sources 1, 3: who runs the company?". The space after the colon keeps
+# scores such as "Ergebnis 3:1" out.
+_SOURCE_QUESTION = re.compile(rf'\s*(?:<\s*)?({RESULT_NUMBER_LIST.pattern})\s*:\s+(\S.*)', re.IGNORECASE | re.DOTALL)
 
 
 def is_source_list(query: str) -> bool:
@@ -80,8 +83,18 @@ def is_source_list(query: str) -> bool:
     return bool(RESULT_NUMBER_LIST.fullmatch(text) or RESULT_ORDINAL.fullmatch(text))
 
 
+def source_question(query: str) -> str | None:
+    """The question behind a leading source list ("quellen 1, 3: ..."), else None."""
+    match = _SOURCE_QUESTION.fullmatch(query)
+    return match.group(3).strip() if match else None
+
+
 def extract_result_numbers(query: str) -> list[int]:
     """Return unique sorted numbers, expanding ranges with a span of at most 20."""
+    chosen = _SOURCE_QUESTION.fullmatch(query)
+    if chosen:
+        # Numbers inside the question itself choose no further sources.
+        query = chosen.group(1)
     query_lower = query.lower()
     nums: set[int] = set()
     for match in RESULT_NUMBER_LIST.finditer(query_lower):

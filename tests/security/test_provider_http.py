@@ -1,3 +1,4 @@
+import json
 from functools import partial
 from unittest.mock import Mock
 
@@ -74,7 +75,10 @@ def test_real_cloud_sdks_do_not_follow_provider_redirects(monkeypatch, provider,
     model = getattr(cloud_llm_client, client_name)(api_key="fixture-token")
     try:
         with pytest.raises(sdk.APIStatusError) as error:
-            model.generate("sample prompt")
+            model.generate(
+                "sample https://account:fixture-secret@provider.example/page?sig=fixture-signature",
+                system_prompt="Read https://provider.example/docs?token=fixture-system",
+            )
     finally:
         model.close()
 
@@ -83,6 +87,10 @@ def test_real_cloud_sdks_do_not_follow_provider_redirects(monkeypatch, provider,
     request = handler.call_args.args[0]
     assert request.url.host == "provider.example"
     assert request.headers["Accept-Encoding"] == "identity"
+    assert b"fixture-secret" not in request.content
+    assert b"fixture-signature" not in request.content
+    assert b"fixture-system" not in request.content
+    assert b"https://provider.example/page" in request.content
     if provider == "anthropic":
         assert request.headers["X-API-Key"] == "fixture-token"
     else:
@@ -144,6 +152,96 @@ def test_cloud_sdk_setup_closes_transport_if_credentials_are_unusable():
     assert sdk.call_args.kwargs["http_client"].is_closed
 
 
+@pytest.mark.parametrize(("url", "verify", "allowed"), [
+    ("http://localhost:11434/api/tags", True, True),
+    ("http://127.0.0.1:11434/api/tags", True, True),
+    ("http://[::1]:11434/api/tags", True, True),
+    ("http://ollama.example/api/tags", True, False),
+    ("http://192.168.10.1:11434/api/tags", True, False),
+    ("https://ollama.example/api/tags", True, True),
+    ("https://ollama.example/api/tags", False, False),
+])
+def test_strict_ollama_transport_guards_requests_before_the_adapter(monkeypatch, url, verify, allowed):
+    from core.ollama_http import OllamaSession
+
+    monkeypatch.setenv("SECURITY_STRICT_MODE", "true")
+    response = requests.Response()
+    response.status_code = 204
+    response._content = b""
+    response._content_consumed = True
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    with OllamaSession() as session:
+        if allowed:
+            assert session.get(url, verify=verify).status_code == 204
+            send.assert_called_once()
+        else:
+            with pytest.raises(requests.exceptions.SSLError, match="strict mode"):
+                session.get(url, verify=verify)
+            send.assert_not_called()
+
+
+@pytest.mark.parametrize(("host", "model", "redacted"), [
+    ("localhost", "local-model", False),
+    ("localhost", "sample:cloud", True),
+    ("ollama.example", "remote-model", True),
+])
+def test_ollama_redacts_credentials_when_prompts_leave_the_machine(monkeypatch, host, model, redacted):
+    from core.ollama_http import OllamaSession
+
+    response = requests.Response()
+    response.status_code = 204
+    response._content = b""
+    response._content_consumed = True
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    payload = {"model": model, "prompt": "See https://account:fixture-secret@example.org/?sig=fixture-signature"}
+    with OllamaSession() as session:
+        session.post(f"https://{host}/api/generate", json=payload)
+
+    sent = json.loads(send.call_args.args[0].body)
+    assert ("fixture-secret" not in sent["prompt"]) is redacted
+    assert ("fixture-signature" not in sent["prompt"]) is redacted
+    assert "fixture-secret" in payload["prompt"]
+
+
+def test_search_provider_does_not_receive_credential_urls(monkeypatch):
+    from tools import web_search
+
+    response = Mock(status_code=200)
+    response.json.return_value = {"web": {"results": []}}
+    request = Mock(return_value=response)
+    monkeypatch.setattr(web_search, "request_provider", request)
+    web_search.brave_search(
+        "find https://account:fixture-secret@example.org/?lang=en&sig=fixture-signature",
+        api_key="fixture-provider-key",
+    )
+    query = request.call_args.kwargs["params"]["q"]
+    assert "https://example.org/" in query
+    assert "lang=en" in query
+    assert "fixture-secret" not in query
+    assert "fixture-signature" not in query
+
+
+def test_page_fetch_keeps_the_access_url_but_rendered_links_hide_credentials(monkeypatch):
+    from tools import page_reader
+
+    address = "https://account:fixture-secret@example.org/page?sig=fixture-signature"
+    response = requests.Response()
+    response.status_code = 200
+    response.url = address
+    response.headers["Content-Type"] = "text/html"
+    response._content = b'<main><p>Example page</p><a href="/contact?sig=child-fixture">Contact</a></main>'
+    fetch = Mock(return_value=response)
+    monkeypatch.setattr(page_reader, "safe_get", fetch)
+    monkeypatch.setattr(page_reader, "is_url_not_blacklisted", lambda url: True)
+
+    text = page_reader.read_page(address, include_contact_info=False)
+    assert fetch.call_args.args[0] == address
+    assert "https://example.org/contact?sig=***REDACTED***" in text
+    assert all(value not in text for value in ("fixture-secret", "fixture-signature", "child-fixture"))
+
+
 @pytest.mark.parametrize("status, limit, expected", [
     (302, 4, b""),
     (200, 4, b"data"),
@@ -171,6 +269,20 @@ def test_fixed_provider_bounds_decoded_response_and_disables_redirects(monkeypat
     send.assert_called_once()
     if status == 302:
         response.raw.stream.assert_not_called()
+
+
+@pytest.mark.parametrize(("charset", "body", "expected"), [
+    ("unicode_escape", rb"\u0041", r"\u0041"),
+    ("punycode", b"bcher-kva", "bcher-kva"),
+    ("windows-1252", b"\xdcber \x80", "Über €"),
+    ("utf-16", "Über €".encode("utf-16"), "Über €"),
+])
+def test_http_charset_uses_only_supported_web_encodings(charset, body, expected):
+    response = requests.Response()
+    response._content = body
+    response.headers["Content-Type"] = f'text/html; Charset = "{charset}"'
+    response.encoding = requests.utils.get_encoding_from_headers(response.headers)
+    assert http_response.response_text(response) == expected
 
 
 def test_wikimedia_targets_https_and_validates_language(monkeypatch):

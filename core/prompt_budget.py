@@ -9,11 +9,26 @@ import logging
 from typing import Any
 
 from core.model_registry import get_model_context_window
+from utils.sanitize import redact_urls_in_text
 from utils.tokens import CHARS_PER_TOKEN
 
 logger = logging.getLogger("crawllama")
 
 TRUNCATION_MARKER = "\n...[truncated]...\n"
+
+
+def redact_message_urls(message: dict) -> dict:
+    """Redact URL credentials from text parts without changing structured media inputs."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return {**message, "content": redact_urls_in_text(content, for_sharing=True)}
+    if isinstance(content, list):
+        return {**message, "content": [
+            {**block, "text": redact_urls_in_text(block["text"], for_sharing=True)}
+            if isinstance(block, dict) and isinstance(block.get("text"), str) else block
+            for block in content
+        ]}
+    return message
 
 
 def truncate_middle(text: str, max_chars: int) -> str:

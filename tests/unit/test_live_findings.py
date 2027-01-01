@@ -85,7 +85,7 @@ def test_old_posts_do_not_answer_questions_about_now():
 def test_empty_search_never_reaches_the_evidence_prompt(question, expected):
     agent = SimpleNamespace(
         _is_prompt_injection_attempt=lambda q: False, _is_connection_analysis=lambda q: False,
-        _query_direct=lambda q: "Hermann Hesse")
+        _query_direct=lambda q: "Hermann Hesse", session=SimpleNamespace(last_search_results=[]))
     flow = ToolsFlow(agent)
     flow.decide_which_tool = lambda q: "web_search"
     flow.check_company_osint_intent = lambda q: False

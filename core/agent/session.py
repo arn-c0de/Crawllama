@@ -18,6 +18,7 @@ from utils.private_files import (
     regular_file_revision,
     write_private_json,
 )
+from utils.sanitize import redact_urls_in_text
 
 logger = logging.getLogger("crawllama")
 
@@ -86,10 +87,11 @@ class SessionManager:
             self.last_full_response = previous.last_full_response
 
     def record_history(self, query: str, response: str, context_limit: int) -> None:
+        response = redact_urls_in_text(response, for_sharing=True)
         self.last_full_response = response
         if self.max_history > 0:
             self.conversation_history.append({
-                "query": query,
+                "query": redact_urls_in_text(query, for_sharing=True),
                 "response": response[:max(0, context_limit)],
             })
             del self.conversation_history[:-self.max_history]
@@ -108,7 +110,7 @@ class SessionManager:
         "Loaded page [2]" in the follow-up context was page 2 of the OLD list.
         """
         self.last_search_results = results
-        self.last_search_query = query
+        self.last_search_query = redact_urls_in_text(query, for_sharing=True)
         self.loaded_pages_cache = {}
 
     def snapshot(self) -> RestoredSession:

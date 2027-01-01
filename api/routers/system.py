@@ -94,7 +94,7 @@ async def security_info():
 
 
 @router.post("/csrf-token", dependencies=[Depends(check_rate_limit)])
-async def get_csrf_token(api_key: str = Depends(verify_api_key)):
+def get_csrf_token(api_key: str = Depends(verify_api_key)):
     """Generate a CSRF token for the authenticated user.
 
     CSRF tokens are required for all state-changing operations (POST/PUT/PATCH/DELETE).
@@ -174,7 +174,7 @@ def _collect_stats() -> tuple[dict, dict]:
 async def stats_endpoint(request: Request):
     """Get system statistics."""
     with http_errors("Failed to retrieve statistics"):
-        agent_stats, resource_stats = await runtime.run_agent_operation(_collect_stats)
+        agent_stats, resource_stats = await runtime.run_agent_diagnostic(_collect_stats)
 
         return StatsResponse(
             agent_stats=agent_stats,

@@ -14,9 +14,16 @@ from api.routers import osint, query, session
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("per_chat", "maximum", "other_chat"), [(1, 4, "chat"), (4, 1, "other")])
-async def test_chat_stream_limits_reject_before_starting_another_run(monkeypatch, per_chat, maximum, other_chat):
+@pytest.mark.parametrize(("per_chat", "per_principal", "maximum", "other_chat"), [
+    (1, 4, 4, "chat"),
+    (4, 1, 4, "other"),
+    (4, 4, 1, "other"),
+])
+async def test_chat_stream_limits_reject_before_starting_another_run(
+    monkeypatch, per_chat, per_principal, maximum, other_chat,
+):
     monkeypatch.setattr(chat_router, "_MAX_CHAT_STREAMS", maximum)
+    monkeypatch.setattr(chat_router, "_MAX_STREAMS_PER_PRINCIPAL", per_principal)
     monkeypatch.setattr(chat_router, "_MAX_STREAMS_PER_CHAT", per_chat)
     scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -242,6 +249,7 @@ async def test_osint_and_cache_operations_resolve_live_agent(monkeypatch):
         return operation(*args)
 
     monkeypatch.setattr(runtime, "run_agent_operation", queued)
+    monkeypatch.setattr(runtime, "run_agent_diagnostic", queued)
     monkeypatch.setattr(runtime, "agent", retired)
     assert await osint._ask_agent("question", "alice") == "local answer"
     live.query.assert_called_once_with("question", use_tools=False)

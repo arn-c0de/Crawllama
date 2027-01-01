@@ -193,7 +193,7 @@ class SafeFetcher:
 
     def _get_domain(self, url: str) -> str:
         """Extract domain from URL."""
-        return urlparse(url).netloc
+        return urlparse(url).netloc.rsplit("@", 1)[-1]
     
     def _is_domain_blocked(self, domain: str) -> bool:
         """Check if domain is currently blocked by circuit breaker."""

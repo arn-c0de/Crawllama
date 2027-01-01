@@ -13,6 +13,7 @@ WorkingDirectory=/opt/crawllama
 Environment="PATH=/opt/crawllama/.venv/bin"
 Environment="CRAWLLAMA_DEV_MODE=false"
 Environment="CRAWLLAMA_CONFIG_READ_ONLY=true"
+Environment="SECURITY_STRICT_MODE=true"
 EnvironmentFile=-/etc/crawllama/crawllama.env
 ExecStart=/opt/crawllama/.venv/bin/python /opt/crawllama/app.py
 Restart=always

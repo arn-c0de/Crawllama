@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New drivers `live_session` (multi-turn through one session) and `live_api` (REST API in-process).
   - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
 - **`--no-ui`**: `./run_api.sh --no-ui` (Windows: `run_api.bat --no-ui`) or `CRAWLLAMA_NO_UI=true` serves only the REST API, without the web UI.
+- **Source panel in the web UI**: search results are listed on the right, cited ones first, with a filter and the search terms used. Select results to ask about these pages only, summarize them or compare two; single websites can be searched from there. On small screens the panel slides in. `/sources` shows or hides it.
+- **Questions about chosen sources** (CLI, API and web UI): `sources 1, 3: who runs the company?` answers the question from these pages. Before, the question was ignored and the pages were only summarized.
 
 ### Changed
 - Questions about local documents find passages with the exact file name, setting or version in the question (`breach_index.db`, `TOR_MODE`, `3.14`).
@@ -47,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web UI: a question asked while another chat was being answered was lost. It now waits for its turn, and can be stopped while it waits. If the server does not accept a question, its text returns to the message box. Other chats can be deleted while an answer is written.
 - Web UI: *My documents* stays chosen after a question, so follow-up questions search the documents as well. The status dialog opens at once while an answer is in progress; values of the agent follow when it is finished.
 - Multi-hop answers (*Thorough* in the web UI) keep their sources: numbers are the same across all searches, can be opened, and follow-ups such as *read result 2* work.
+- Web UI: saving a memory entry shows that it is waiting for an answer in progress.
+- Web UI: sources and details opened below the last answer scroll into view.
+- Web UI: after a lost connection (standby, WLAN) the page reconnects to the answer in progress instead of calling the question unanswered. A chat that could not be opened can be clicked again.
+- Web UI: an answer says so when a busy computer turned *Thorough* into a quick search, and can repeat it.
 - Web UI: progress no longer repeats *Loading the model* for every step, and the remaining OSINT lookups are folded in below an answer.
 - Web UI: the context window can be changed under Settings > Model. A model that no longer fits into the graphics memory because of a large window answers several times slower.
 - Web search no longer looks for invented websites: a compound such as "Python-Version" started a second search on python-version.de, which could take half a minute. A domain guessed from a name is searched only if the first results contain a site of that name.
@@ -171,6 +177,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arena runs record a hash of uncommitted code, so two different uncommitted states of one commit no longer count as the same code. `arena compare` warns when profile parameters, overrides or seeds differ. Gate rules changed (scoring policy 2): comparing with older runs needs `--allow-mismatch scorer`.
 - The live `rag_search` scenario uses its own document instead of the user's index, and fails when the document is not found.
 - Arena runs: a missing judge or invalid profile is reported before the suite runs, not after. One failed judge request is repeated instead of ending the evaluation. `compare-sha` uses the same profile file for both commits. The worker survives invalid requests.
+- The private-person check also covers the search term the model writes. "Where does she live?" passed it, and the agent then searched for the home address of the person named before.
+- Follow-up questions such as "Wie alt ist er?" may use the web. They were rated as simple, and simple questions are answered without a search.
+- If Wikipedia has no article or cannot be reached, the agent searches the web. Before, the failure message was given to the model as if it were a source.
+- The multi-hop agent answers in the language of the question.
+- A follow-up question keeps its topic when the model returns no search term, and the final answer knows who "he" or "it" is.
+- The multi-hop agent answers from the pages it found when a thinking model returns an empty reply to one of its helper questions. Before, the whole run was thrown away and the question was asked again with a single search.
+- The multi-hop agent understands follow-up questions. "Vergleiche seine Politik mit der von Scholz" was searched word for word, because it never saw the conversation. Names from the previous turn are now filled in before the first search, and the private-person check runs again on the result.
+- "das Brandenburger Tor" and "gibt es" no longer mark a question as a follow-up. Such questions got the old conversation as context and were never answered from the cache.
+- Questions about what the user said before ("Wie viele Haustiere habe ich?", "What did I say?") see the conversation. Before, only pronouns such as "he" or "it" and very short questions did.
 - Ollama no longer reloads the model when a new client checks whether reasoning can be switched off. The check used the default context window, so the model was loaded twice more per client. OSINT tool calls use the configured window too.
 - With `llm.stream: true`, an answer whose token budget was used up by reasoning is requested once more with a larger one, as without streaming. Before, the user got "Sorry, an error occurred while generating the answer".
 - Arena: the agent's "could not generate an answer" notices count as a missing answer, and the progress line names the failed checks. The judge is told when a live agent called no tool.

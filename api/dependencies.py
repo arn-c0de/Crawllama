@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from collections import Counter
+from collections.abc import AsyncIterator
 
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 
@@ -28,9 +29,10 @@ from api.worker_queue import WorkerQueueFull
 from core.api_key_manager import get_api_key_manager
 from core.audit_logger import get_audit_logger
 from core.csrf_manager import get_csrf_manager
+from core.memory.persistence import memory_write_policy
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import get_rate_limit_for_endpoint
-from utils.redis_utils import SecurityStoreUnavailable
+from utils.redis_utils import SecurityStoreUnavailable, security_store_errors
 from utils.secure_hash import hmac_sha256_hex
 from utils.workers import WorkerLimit, run_worker
 
@@ -161,15 +163,15 @@ def _validate_managed_key(api_key: str) -> tuple[bool, str | None]:
 
 
 def principal_for_key(api_key: str) -> str:
-    """Return the principal (RBAC/ownership identity) an API key acts for.
+    """Resolve the RBAC identity for administration or an already authenticated key.
 
-    The bootstrap key and unknown keys map to their own keyed hash; an active
-    managed key maps to the ``user_id`` it was issued to.
+    Issued keys continue to identify their account after revocation or expiry.
+    Authentication separately checks whether the key can still be used.
     """
     if not _is_bootstrap_key(api_key):
-        is_valid, owner_id = _validate_managed_key(api_key)
-        if is_valid and owner_id:
-            return owner_id
+        with security_store_errors("API key ownership lookup temporarily unavailable"):
+            if owner_id := api_key_manager.get_issued_key_owner(api_key):
+                return owner_id
     return derive_key_identity(api_key)
 
 
@@ -373,9 +375,31 @@ def get_principal_id(request: Request, api_key: str = Depends(verify_api_key)) -
     return principal_id or principal_for_key(api_key)
 
 
+def _query_can_write_memory(
+    request: Request,
+    api_key: str = Depends(verify_api_key),
+    x_csrf_token: str | None = Header(None),
+) -> bool:
+    if _dev_bypass_allowed(request):
+        return True
+    return bool(
+        x_csrf_token
+        and rbac_manager.check_permission(get_principal_id(request, api_key), Role.USER)
+        and csrf_manager.validate_token(derive_key_identity(api_key), x_csrf_token)
+    )
+
+
+async def _apply_query_memory_policy(
+    allowed: bool = Depends(_query_can_write_memory),
+) -> AsyncIterator[None]:
+    with memory_write_policy(allowed):
+        yield
+
+
 # Route guard sets. The order is the order in which a client sees errors:
 # 429 (rate limit) before 403 (CSRF) before 403 (role).
 ADMIN_READ = [Depends(check_rate_limit), Depends(verify_role(Role.ADMIN))]
 ADMIN_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.ADMIN))]
 USER_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token), Depends(verify_role(Role.USER))]
 AUTHENTICATED_WRITE = [Depends(check_rate_limit), Depends(verify_csrf_token)]
+QUERY_ACCESS = [Depends(check_rate_limit), Depends(_apply_query_memory_policy)]

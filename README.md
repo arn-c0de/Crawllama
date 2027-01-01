@@ -156,7 +156,7 @@ TOR_MODE=1 ./run.sh "Check latest privacy news"
 
 - **Commands** start with `/`, for example `/help`, `/settings`, `/model [name]`, `/status`, `/clear`, `/export-report md|txt` and `/exit`. `/` lists all of them and Tab completes names. Text without a slash is always a query.
 - **Memory and OSINT** are typed without a slash: `remember email:...`, `recall`, `forget email:...`, and the operators `email:`, `phone:`, `ip:`, `domain:`, `username:`, `site:`.
-- **Search results** are picked by number after a web search: `source 2`, `sources 1, 3 and 5`, `compare source 1 and 2` (German: `quelle 2`). See [QUICKSTART.md](docs/getting-started/QUICKSTART.md#working-with-search-results-sources).
+- **Search results** are picked by number after a web search: `source 2`, `sources 1, 3 and 5`, `compare source 1 and 2` (German: `quelle 2`). `sources 1, 3: your question` answers a question from these pages only. In the web UI, select them in the panel on the right. See [QUICKSTART.md](docs/getting-started/QUICKSTART.md#working-with-search-results-sources).
 
 ### REST API (`FastAPI`)
 

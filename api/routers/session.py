@@ -51,7 +51,7 @@ async def clear_cache():
 async def cache_stats():
     """Get cache statistics."""
     with http_errors("Failed to get cache stats"):
-        stats = await runtime.run_agent_operation(_cache_operation, "get_stats")
+        stats = await runtime.run_agent_diagnostic(_cache_operation, "get_stats")
         if stats is not None:
             return {
                 "status": "success",

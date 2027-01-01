@@ -69,6 +69,16 @@ def test_followup_limits_refer_to_original_positions():
     assert context.splitlines()[-1] == "x" * 150
 
 
+def test_presentation_masks_credentials_without_changing_the_fetch_target():
+    url = "https://account:fixture-secret@example.org/?lang=en;sig=fixture-signature#contact"
+    results = compact_search_results([{**_HIT, "url": url}])
+    assert results[0]["url"] == url
+    visible = format_source_urls(results)
+    assert "https://example.org/?lang=en;sig=***REDACTED***#contact" in visible
+    assert "fixture-secret" not in visible
+    assert "fixture-signature" not in visible
+
+
 @pytest.mark.parametrize("directories_only", [True, False])
 def test_company_report_and_session_share_visible_numbering(make_agent, monkeypatch, directories_only):
     from core.osint import CompanyIntelligence

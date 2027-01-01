@@ -115,7 +115,7 @@ class StatsResponse(BaseModel):
 
 class RoleAssignmentRequest(BaseModel):
     """Role assignment request model."""
-    api_key_to_manage: SecretStr = Field(..., description="API key (or hash) to assign role to", min_length=8)
+    api_key_to_manage: SecretStr = Field(..., description="API key identifying the account, active or retired", min_length=8)
     role: str = Field(..., description="Role to assign: admin, user, or read_only")
 
     @field_validator('role')
@@ -129,7 +129,7 @@ class RoleAssignmentRequest(BaseModel):
 
 class RoleRevocationRequest(BaseModel):
     """Request the removal of the role assigned to a key's principal."""
-    api_key_to_revoke: SecretStr
+    api_key_to_revoke: SecretStr = Field(..., description="API key identifying the account, active or retired")
 
 
 class APIKeyGenerateRequest(BaseModel):

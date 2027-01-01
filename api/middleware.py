@@ -10,6 +10,8 @@ import os
 import sys
 import threading
 import time
+from collections import Counter
+from ipaddress import IPv6Address, ip_address
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -86,6 +88,7 @@ ALLOWED_ORIGINS = _load_cors_origins()
 PUBLIC_PATHS = frozenset({"/health", "/", "/docs", "/redoc", "/openapi.json"})
 _REQUEST_BODY_TIMEOUT = 15
 _MAX_BUFFERED_BODIES = 64
+_MAX_BUFFERED_BODIES_PER_CLIENT = 8
 _CHAT_STREAM_WRITE_TIMEOUT = 15
 
 
@@ -95,7 +98,21 @@ class RequestBodyLimitMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
         self._active = 0
+        self._active_clients: Counter[str] = Counter()
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _client_bucket(scope: Scope) -> str:
+        # Use the peer reported by the ASGI server and its trusted proxy policy.
+        client = scope.get("client")
+        host = client[0] if client else ""
+        try:
+            address = ip_address(host)
+        except ValueError:
+            return host
+        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        return str(address)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -130,12 +147,16 @@ class RequestBodyLimitMiddleware:
         finished = False
         aborted = False
         response_started = False
+        client_bucket = self._client_bucket(scope)
 
         def release() -> None:
             nonlocal reading
             if reading:
                 with self._lock:
                     self._active -= 1
+                    self._active_clients[client_bucket] -= 1
+                    if not self._active_clients[client_bucket]:
+                        del self._active_clients[client_bucket]
                 reading = False
 
         async def receive_with_limit() -> Message:
@@ -146,11 +167,16 @@ class RequestBodyLimitMiddleware:
                 return await receive()
             if deadline is None:
                 with self._lock:
+                    if self._active_clients[client_bucket] >= _MAX_BUFFERED_BODIES_PER_CLIENT:
+                        aborted = True
+                        raise HTTPException(429, "Too many concurrent request bodies from this client.",
+                                            headers={**close_headers, "Retry-After": "1"})
                     if self._active >= _MAX_BUFFERED_BODIES:
                         aborted = True
                         raise HTTPException(503, "Request body capacity reached. Try again.",
                                             headers={**close_headers, "Retry-After": "1"})
                     self._active += 1
+                    self._active_clients[client_bucket] += 1
                     reading = True
                 deadline = loop.time() + _REQUEST_BODY_TIMEOUT
             try:

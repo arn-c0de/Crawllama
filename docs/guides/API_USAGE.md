@@ -194,7 +194,7 @@ The [Adaptive Hopping System](ADAPTIVE_HOPS.md) selects the agent by query compl
 | `force_complexity` | string | `null` | `low`, `mid` or `high`; overrides the automatic detection |
 | `enable_escalation` | boolean | `true` | Allow escalation to a stronger agent |
 
-**Response:** `answer`, `confidence`, `strategy` (`complexity`, `agent_type`, `use_multihop`, `use_tools`, `max_hops`, `reasoning`) and `metadata` (`complexity_analysis`, `resource_status`, `attempts`, `escalation_history`, `elapsed_time`, optionally `fallback`). Multi-hop answers also fill `steps`, `search_queries` and `reasoning_path`.
+**Response:** `answer`, `confidence`, `strategy` (`complexity`, `agent_type`, `use_multihop`, `use_tools`, `max_hops`, `reasoning`) and `metadata` (`complexity_analysis`, `resource_status`, `attempts`, `escalation_history`, `elapsed_time`, optionally `fallback` and `degraded`: the computer was busy and a simpler strategy was used). Multi-hop answers also fill `steps`, `search_queries` and `reasoning_path`.
 
 ---
 

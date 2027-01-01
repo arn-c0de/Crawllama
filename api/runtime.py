@@ -8,6 +8,7 @@ set the relevant attributes directly, e.g. ``runtime.agent = mock_agent``.
 from __future__ import annotations
 
 import threading
+from collections.abc import Hashable
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,7 +17,7 @@ from filelock import FileLock
 
 from api.security_config import API_KEY, derive_key_identity
 from api.sessions import DEFAULT_SESSIONS_DIR, PrincipalSessions, principal_file_name
-from api.worker_queue import run_serialized, run_serialized_many
+from api.worker_queue import run_serialized_many
 from core.memory.store import MemoryStore, use_memory_store
 from core.osint.compliance import use_osint_principal
 
@@ -49,6 +50,9 @@ adaptive_query_processor: Any | None = None
 # api.sessions) so clients never share history or search results.
 agent_lock = threading.Lock()
 legacy_memory_lock = threading.Lock()
+_agent_diagnostics = object()
+_MAX_PRINCIPAL_OPERATIONS = 12
+_MAX_DIAGNOSTIC_OPERATIONS = 4
 
 # Per-principal sessions (set at startup; None -> the agent's own session)
 sessions: Any | None = None
@@ -68,14 +72,25 @@ async def run_memory_operation(func, *args, principal_id: str, **kwargs):
         with principal_memory(principal_id):
             return func(*args, **kwargs)
 
-    return await run_serialized(_memory_key(principal_id), operation)
+    return await run_serialized_many({_memory_key(principal_id): _MAX_PRINCIPAL_OPERATIONS}, operation)
 
 
 async def run_agent_operation(func, *args, principal_id: str | None = None, **kwargs):
     """Schedule a synchronous operation on the shared, session-bound agent."""
-    keys = (agent_lock,) if principal_id is None else (_memory_key(principal_id), agent_lock)
+    limits: dict[Hashable, int | None] = {}
+    if principal_id is not None:
+        limits[_memory_key(principal_id)] = _MAX_PRINCIPAL_OPERATIONS
+    limits[agent_lock] = None
     return await run_serialized_many(
-        keys, run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+        limits, run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+    )
+
+
+async def run_agent_diagnostic(func, *args):
+    """Keep stats polling from occupying the agent's whole queue."""
+    return await run_serialized_many(
+        {_agent_diagnostics: _MAX_DIAGNOSTIC_OPERATIONS, agent_lock: None},
+        run_with_agent_lock, func, *args,
     )
 
 
