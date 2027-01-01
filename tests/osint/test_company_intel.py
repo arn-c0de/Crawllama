@@ -1,3 +1,5 @@
+import pytest
+
 from core.osint.company_intel import CompanyIntelligence
 
 
@@ -142,3 +144,31 @@ import pytest as _pytest  # noqa: E402
 def test_extract_company_name_compound_labels(query, name):
     from core.osint.company_intel import CompanyIntelligence
     assert CompanyIntelligence.extract_company_name(query) == name
+
+
+@pytest.mark.parametrize(("name", "domains", "expected"), [
+    ("Siemens AG", ["en.wikipedia.org", "press.siemens.com", "siemens.com"], "siemens.com"),
+    ("Deutsche Bank", ["bank.de", "deutsche-bank.de"], "deutsche-bank.de"),
+    ("Robert Bosch GmbH", ["bosch-stiftung.de", "bosch.com"], "bosch.com"),
+    ("Siemens Energy", ["siemens-energy.com", "siemens.com"], "siemens-energy.com"),
+    ("Müller GmbH", ["golem.de", "mueller.de"], "mueller.de"),
+    ("Acme GmbH", ["acme-tools.com", "gmbh.de"], "acme-tools.com"),
+    ("GitHub", ["github.com", "golem.de"], "github.com"),
+    ("Kleinfirma GmbH", ["beispielzeitung.de", "golem.de"], ""),
+])
+def test_official_domain_needs_the_company_name(name, domains, expected):
+    assert CompanyIntelligence({})._pick_likely_company_domain(name, domains) == expected
+
+
+@pytest.mark.parametrize(("category", "text", "relevant"), [
+    ("risk", "Acme defines quality and refines processes", False),
+    ("risk", "Acme fined by regulator", True),
+    ("risk", "Kartellstrafe gegen Acme", True),
+    ("leadership", "Acme factory: director of cookies", False),
+    ("leadership", "Acme CTO speaks", True),
+    ("leadership", "Konzernvorstand von Acme", True),
+    ("structure", "Acme withholding tax", False),
+    ("structure", "Acme Finanzholding", True),
+])
+def test_category_terms_ignore_unrelated_words(category, text, relevant):
+    assert CompanyIntelligence({})._is_category_relevant(category, text) is relevant

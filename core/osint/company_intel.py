@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from functools import cached_property
 from urllib.parse import urlparse
@@ -142,6 +143,12 @@ _BUSINESS_TERMS = {
     "focuses", "delivers", "solutions", "products", "services", "herstellt",
     "bietet", "entwickelt", "spezialisiert", "produziert", "liefert",
 }
+# Terms that also occur inside unrelated words: define, factory, cookie, withholding
+_BOUNDED_TERMS = {
+    "fine": re.compile(r"\bfine[sd]?\b"),
+    "holding": re.compile(r"(?<!with)holding"),
+    **{role: re.compile(rf"\b{role}s?\b") for role in ("ceo", "cfo", "cto", "coo")},
+}
 _STRUCTURE_SIGNAL_TERMS = ("subsidiary", "holding", "group", "tochter", "beteiligung", "ownership")
 
 # A leadership role ("Name, Title" / "Title Name" snippets)
@@ -175,6 +182,24 @@ _MIN_NAME_PART_CHARS = 3
 def _alnum(text: str) -> str:
     """*text* without everything but lower-case ASCII letters and digits."""
     return re.sub(r"[^a-z0-9]", "", text)
+
+
+def _spellings(text: str) -> set[str]:
+    """*text* as it may appear in a domain: "müller" -> {"mueller", "muller"}."""
+    lower = text.lower().replace("ß", "ss")
+    written_out = lower.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    return {_alnum(unicodedata.normalize("NFKD", form)) for form in (written_out, lower)} - {""}
+
+
+def _mentions_any(lowered: str, terms: Iterable[str]) -> bool:
+    """True if the lower-cased text contains one of *terms*.
+
+    Substrings count, for compounds ("Kartellstrafe", "Konzernvorstand"), except
+    for the terms in ``_BOUNDED_TERMS``.
+    """
+    return any(
+        _BOUNDED_TERMS[term].search(lowered) if term in _BOUNDED_TERMS else term in lowered for term in terms
+    )
 
 
 def _registrable_label(parts: list[str]) -> str:
@@ -508,34 +533,39 @@ class CompanyIntelligence:
         if not domains:
             return ""
 
-        normalized_company = _alnum(company_name.lower())
-        best_domain = ""
-        best_score = -1
-
+        words = [
+            word for word in company_name.lower().split()
+            if word.strip(_NAME_PART_STRIP_CHARS) not in CORPORATE_SUFFIXES and word not in CORPORATE_SUFFIXES
+        ]
+        names = _spellings("".join(words))
+        # Single words also identify the company ("Robert Bosch" -> bosch.com)
+        name_words = {
+            spelling for word in words if word not in _GENERIC_NAME_WORDS
+            for spelling in _spellings(word) if len(spelling) >= _MIN_NAME_PART_CHARS
+        }
         all_generic = GENERIC_PLATFORM_DOMAINS | GENERIC_BUSINESS_DIRECTORIES
-        for domain in domains:
-            parts = domain.split(".")
-            base = _registrable_label(parts)
-            tld = parts[-1].lower()
-            score = 0
-            # host match, not a raw suffix test: "netflix.com" is not "x.com"
-            if self._host_in_set(domain, all_generic):
-                score -= 2
-            normalized_base = _alnum(base)
-            # Short labels ("en", "de") are contained in many names by accident
-            if normalized_company and len(normalized_base) >= 3 and normalized_base in normalized_company:
-                score += 4
-            if len(base) >= 4:
-                score += 1
-            # Prefer common official TLDs to break ties (.com > .de > others).
-            if tld in _PREFERRED_TLDS:
-                score += 1
-            if score > best_score:
-                best_domain = domain
-                best_score = score
 
-        # Only return a domain when there's a confident match (positive score).
-        return best_domain if best_score > 0 else ""
+        def match_rank(domain: str) -> tuple:
+            """Name match first, then a common TLD and the shortest host (no "press." etc.)."""
+            parts = domain.lower().split(".")
+            labels = _spellings(_registrable_label(parts))
+            if labels & names:
+                match = 3
+            elif self._host_in_set(domain, all_generic):
+                match = 0
+            elif any(len(name) >= 4 and label.startswith(name) for name in names for label in labels):
+                match = 2
+            elif labels & name_words or any(
+                len(label) >= _MIN_NAME_PART_CHARS and name.startswith(label) for name in names for label in labels
+            ):
+                match = 1
+            else:
+                match = 0
+            return match, parts[-1] in _PREFERRED_TLDS, -len(parts)
+
+        # Without the company name in it, a domain is just some page about the company
+        best = max(domains, key=match_rank)
+        return best if match_rank(best)[0] else ""
 
     def _extract_business_signals(self, sources: list[dict], company_name: str = "") -> list[str]:
         """Extract what the company does from profile/business category sources."""
@@ -586,7 +616,7 @@ class CompanyIntelligence:
         for source in sources:
             text = f"{source.get('title', '')} {source.get('snippet', '')}"
             lowered = text.lower()
-            if not any(term in lowered for term in terms):
+            if not _mentions_any(lowered, terms):
                 continue
             if name_parts and not self._text_contains_company(text, name_parts):
                 continue
@@ -616,8 +646,7 @@ class CompanyIntelligence:
         terms = _CATEGORY_RELEVANCE_TERMS.get(category)
         if terms is None:
             return True
-        lowered = text.lower()
-        return any(term in lowered for term in terms)
+        return _mentions_any(text.lower(), terms)
 
     def _is_low_value_source(self, url: str) -> bool:
         host = self._extract_host(url)
