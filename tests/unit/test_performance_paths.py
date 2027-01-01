@@ -365,3 +365,26 @@ def test_text_lists_match_the_whole_address(tmp_path, monkeypatch, line, found):
     checker = email_vuln.EmailVulnerabilityIntel()
     public, answered = checker._check_public_lists("DOE@x.com")
     assert answered and [hit["line"] for hit in public] == ([2] if found else [])
+
+
+@pytest.mark.parametrize(("phone", "region", "expected"), [
+    ("+49 30 90120000", None, ["030 90120000", "+49 30 90120000", "+493090120000"]),
+    ("0049 (30) 90120000", None, ["030 90120000", "+49 30 90120000", "+493090120000"]),
+    ("030/90120000", "de", ["030 90120000", "+49 30 90120000", "+493090120000"]),
+    ("06 4620 5002", "IT", ["06 4620 5002", "+39 06 4620 5002", "+390646205002"]),
+    ("+1 212 555 0123", None, ["(212) 555-0123", "+1 212-555-0123", "+12125550123"]),
+])
+def test_phone_spellings_are_common_ones_in_fixed_order(phone, region, expected):
+    pytest.importorskip("phonenumbers")
+    from core.osint.phone_intel import PhoneIntelligence
+
+    result = PhoneIntelligence().analyze_phone(phone, region)
+    assert result["valid"]
+    assert result["variations"][:3] == expected
+    assert len(result["variations"]) == len(set(result["variations"]))
+
+
+def test_unknown_phone_number_keeps_the_input_first():
+    from core.osint.phone_intel import PhoneIntelligence
+
+    assert PhoneIntelligence().generate_variations("+49 1")[:2] == ["+49 1", "+491"]

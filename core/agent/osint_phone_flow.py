@@ -62,7 +62,7 @@ class PhoneOSINTMixin:
         if carrier and formatted:
             queries.append(f"{carrier} {formatted}")
 
-        for var in (phone_result.get('variations') or [])[:2]:
+        for var in (phone_result.get('variations') or [])[:3]:
             if var != phone_result.get('input', '') and var != formatted:
                 queries.append(f'"{var}" contact')
                 break

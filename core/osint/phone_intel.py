@@ -150,6 +150,7 @@ class PhoneIntelligence:
             Analysis dict
         """
         results = self._empty_result(phone, region)
+        region = region.upper() if region else None  # phonenumbers rejects "de"
 
         try:
             # Loaded on first use: their lookup tables take about half a second
@@ -323,9 +324,11 @@ class PhoneIntelligence:
 
         Args:
             phone: Phone number
+            region: Country code for numbers in national format
 
         Returns:
-            List of format variations
+            List of format variations, the most common spellings first
+            (callers search the web for the first few only)
 
         Example:
             >>> intel = PhoneIntelligence()
@@ -334,6 +337,9 @@ class PhoneIntelligence:
             True
         """
         normalized = self._normalize_phone(phone)
+        variations = self._standard_variations(phone, normalized, region)
+        if variations:
+            return variations
         variations = [phone, normalized]
 
         # Remove country code variants
@@ -374,10 +380,41 @@ class PhoneIntelligence:
         elif normalized.startswith('+33'):
             variations.extend(self._french_variations(normalized))
 
-        variations = [v for v in list(set(variations)) if v]
+        variations = [v for v in dict.fromkeys(variations) if v]
 
         logger.debug(f"Generated {len(variations)} phone variations")
         return variations
+
+    def _standard_variations(self, phone: str, normalized: str, region: str | None) -> list[str]:
+        """Spellings of a valid number as phonenumbers formats them, else [].
+
+        Area codes differ in length, so only the library groups digits correctly.
+        """
+        if not self.has_phonenumbers:
+            return []
+        if not normalized.startswith('+'):
+            region = region.upper() if region else self._detect_region(normalized)
+        try:
+            parsed = phonenumbers.parse(normalized, region)
+        except phonenumbers.NumberParseException:
+            return []
+        if not phonenumbers.is_valid_number(parsed):
+            return []
+
+        formats = phonenumbers.PhoneNumberFormat
+        national = phonenumbers.format_number(parsed, formats.NATIONAL)
+        e164 = phonenumbers.format_number(parsed, formats.E164)
+        variations = [
+            national,
+            phonenumbers.format_number(parsed, formats.INTERNATIONAL),
+            e164,
+            phone,
+            re.sub(r'\D', '', national),
+            e164[1:],
+        ]
+        if parsed.country_code == 1:
+            variations.extend(self._us_variations(e164))
+        return list(dict.fromkeys(variations))
 
     @staticmethod
     def _german_variations(normalized: str) -> list[str]:
