@@ -14,6 +14,7 @@ from utils.content_sanitizer import sanitize_crawled_content_for_llm
 if TYPE_CHECKING:
     from langchain_core.tools import StructuredTool
 
+    from tools.ollama_embeddings import OllamaEncoder
     from tools.rag import RAGManager
 
 logger = logging.getLogger("crawllama")
@@ -64,7 +65,11 @@ class ToolRegistry:
                     from tools.rag import RAGManager
 
                     paths = self.config.get("paths", {})
-                    manager = RAGManager(persist_dir=paths.get("embeddings_dir", "data/embeddings"))
+                    encoder = self._configured_encoder()
+                    manager = RAGManager(
+                        persist_dir=paths.get("embeddings_dir", "data/embeddings"),
+                        **({"embedding_function": encoder} if encoder else {}),
+                    )
                     if manager.fallback_mode is True:
                         self.rag_enabled = False
                         return None
@@ -76,6 +81,20 @@ class ToolRegistry:
                     logger.warning("RAG initialization failed (%s)", type(e).__name__)
                     self.rag_enabled = False
             return self._rag_manager
+
+    def _configured_encoder(self) -> "OllamaEncoder | None":
+        """The Ollama model named in the config, or None for the built-in one."""
+        model = self.config.get("rag", {}).get("ollama_embedding_model")
+        if not isinstance(model, str) or not model.strip():
+            return None
+        from core.model_registry import DEFAULT_OLLAMA_BASE_URL
+        from tools.ollama_embeddings import OllamaEncoder
+
+        llm = self.config.get("llm", {})
+        # With a cloud provider, base_url is not an Ollama server
+        local = llm.get("provider", "ollama") == "ollama"
+        base_url = (llm.get("base_url") if local else None) or DEFAULT_OLLAMA_BASE_URL
+        return OllamaEncoder(base_url, model.strip())
 
     @rag_manager.setter
     def rag_manager(self, manager: "RAGManager | None") -> None:

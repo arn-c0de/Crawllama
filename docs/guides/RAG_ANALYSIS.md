@@ -100,3 +100,19 @@ The agent's `rag_search` tool uses `search` only. Multi-query and hybrid search 
 | `rag.top_k` | `10` in `config.json.example` | Documents per search, 1-20; missing or invalid values fall back to 5 |
 | `paths.embeddings_dir` | `data/embeddings` | Index location |
 | `rag.embedding_model`, `rag.chunk_size`, `rag.chunk_overlap` | - | Currently **not used** |
+
+## Search in other languages
+
+The built-in model `all-MiniLM-L6-v2` was trained on English. In a test with 32 questions about this documentation, it found the right document for 18 of 19 English questions, but only for 8 of 13 German ones. With `qwen3-embedding:0.6b` it was 18 of 19 and 13 of 13.
+
+```bash
+ollama pull qwen3-embedding:0.6b
+```
+
+```json
+"rag": { "ollama_embedding_model": "qwen3-embedding:0.6b" }
+```
+
+- The first search after a change encodes all stored documents again. This takes a few minutes for thousands of passages. The documents themselves are kept, and an empty value switches back.
+- The model needs about 1.4 GB of memory next to the language model. The search fails while Ollama is not running.
+- Passages and questions are sent to the Ollama server in `llm.base_url`. If that is another computer, your documents leave this one.

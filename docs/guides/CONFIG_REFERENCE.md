@@ -83,6 +83,7 @@ An unknown provider name in `provider` or `fallback_providers` disables web sear
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `enabled` | `bool` | `true` | Enable local SQLite RAG tool (`tools/rag.py`) |
+| `ollama_embedding_model` | `string` | `""` | Ollama model for the document search, e.g. `"qwen3-embedding:0.6b"`. Empty: the built-in, English `all-MiniLM-L6-v2`. See [RAG analysis](RAG_ANALYSIS.md#search-in-other-languages) |
 | `embedding_model` | `string` | `"nomic-embed-text"` | **Not used.** `tools/rag.py` runs the local `all-MiniLM-L6-v2` ONNX model |
 | `chunk_size` | `int` | `500` | **Not used.** The code uses its own chunk defaults |
 | `chunk_overlap` | `int` | `50` | **Not used**, see `chunk_size` |

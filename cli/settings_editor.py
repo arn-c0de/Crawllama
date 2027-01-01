@@ -154,7 +154,10 @@ def show_settings(config: dict):
         section = config.get(section_key, {})
         for index, (label, key) in enumerate(rows):
             field = (section_key, key)
-            value = _FIXED_VALUES.get(field) or section.get(key, _DISPLAY_DEFAULTS.get(field, _UNSET))
+            if field == ("rag", "embedding_model") and section.get("ollama_embedding_model"):
+                value = f"Ollama ({section['ollama_embedding_model']})"
+            else:
+                value = _FIXED_VALUES.get(field) or section.get(key, _DISPLAY_DEFAULTS.get(field, _UNSET))
             table.add_row(section_label if index == 0 else "", label, str(value))
 
     console.print("\n")
@@ -381,7 +384,8 @@ def _edit_rag_settings(config: dict) -> None:
     # rag.embedding_model is not used: tools/rag.py relies on the local
     # built-in embedding model, so asking for it would only mislead.
     console.print(
-        "[dim]Embeddings: local ONNX model (all-MiniLM-L6-v2), not configurable here.[/dim]"
+        "[dim]Embeddings: local ONNX model (all-MiniLM-L6-v2), or the Ollama model in "
+        "rag.ollama_embedding_model in config.json.[/dim]"
     )
 
     _prompt_number(

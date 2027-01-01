@@ -65,6 +65,8 @@ def _model_files(directory: Path) -> tuple[bytes, bytes]:
 class MiniLMEncoder:
     """Encode text locally with the same model and pooling used by the legacy index."""
 
+    name = _MODEL
+
     def __init__(self, directory: Path):
         self.directory = directory
         self._lock = Lock()

@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 
 from tools.documents import PASSAGE_CHARS, IndexFull, UploadConflict, UploadEmpty, UploadPart, split_text
 from tools.minilm import MiniLMEncoder
@@ -33,7 +34,7 @@ _MAX_UPLOAD_RECEIPTS = 128
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS collections (
-    name TEXT PRIMARY KEY, dimension INTEGER CHECK (dimension > 0)
+    name TEXT PRIMARY KEY, dimension INTEGER CHECK (dimension > 0), encoder TEXT
 );
 CREATE TABLE IF NOT EXISTS documents (
     collection TEXT NOT NULL REFERENCES collections(name),
@@ -138,6 +139,7 @@ class VectorIndex:
     def __init__(self, directory: Path, name: str, encoder: Callable | None):
         self.name = name
         self.path = directory / INDEX_NAME
+        self._encode_lock = Lock()
         self._encoder = encoder if encoder is not None else MiniLMEncoder(directory / ".models" / "all-MiniLM-L6-v2")
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(self.path, "ab", opener=open_private_regular):
@@ -145,6 +147,8 @@ class VectorIndex:
         with open_private_sqlite(self.path) as db:
             db.executescript(_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
+            if all(column[1] != "encoder" for column in db.execute("PRAGMA table_info(collections)")):
+                db.execute("ALTER TABLE collections ADD COLUMN encoder TEXT")
             inserted = db.execute("INSERT OR IGNORE INTO collections(name) VALUES (?)", (name,))
             legacy = directory / LEGACY_INDEX_NAME
             if inserted.rowcount and regular_file_revision(legacy) is not None:
@@ -159,6 +163,30 @@ class VectorIndex:
         norms = np.linalg.norm(vectors.astype(np.float64), axis=1, keepdims=True)
         vectors = vectors / np.where(norms > 0, norms, 1)
         return vectors.astype("<f4")
+
+    def _encoder_changed(self, db: sqlite3.Connection) -> bool:
+        """True if the stored vectors come from another model. Unnamed encoders are not checked."""
+        name = getattr(self._encoder, "name", None)
+        if not isinstance(name, str):
+            return False
+        stored, = db.execute("SELECT encoder FROM collections WHERE name=?", (self.name,)).fetchone()
+        # Indexes written before the column existed only know the built-in model
+        return (stored or MiniLMEncoder.name) != name
+
+    def _require_encoder(self, db: sqlite3.Connection) -> None:
+        # Adopting again instead would make two processes delete each other's vectors forever
+        if self._encoder_changed(db):
+            raise RuntimeError("Another process uses this index with a different embedding model")
+
+    def _adopt_encoder(self, db: sqlite3.Connection) -> None:
+        """Discard vectors of another model in a write transaction. The texts stay and are encoded again."""
+        if not self._encoder_changed(db):
+            return
+        db.execute("DELETE FROM document_uploads WHERE collection=? AND next_part < parts", (self.name,))
+        db.execute("UPDATE documents SET vector=NULL WHERE collection=?", (self.name,))
+        db.execute(
+            "UPDATE collections SET dimension=NULL, encoder=? WHERE name=?", (self._encoder.name, self.name)
+        )
 
     def _passages(self, text: str) -> list[str]:
         """Split a document so that the encoder reads every passage to its end.
@@ -197,6 +225,7 @@ class VectorIndex:
         vectors = self._encode([text for _, text, _ in rows])
         with open_private_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
+            self._adopt_encoder(db)
             self._require_dimension(db, vectors.shape[1])
             db.executemany(
                 "INSERT OR IGNORE INTO documents(collection, id, text, metadata, vector) VALUES (?, ?, ?, ?, ?)",
@@ -275,6 +304,7 @@ class VectorIndex:
         with open_private_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             now = time.time()
+            self._adopt_encoder(db)
             self._prune_uploads(db, now)
             upload, replay = self._upload_state(db, part, digest, now)
             if upload is not None and replay:
@@ -349,21 +379,31 @@ class VectorIndex:
             return count
 
     def _encode_migrated(self) -> None:
-        """Publish migrated vectors in small transactions, retrying any unfinished batch later."""
-        while True:
+        """Compute missing vectors of migrated documents or after a change of the model.
+
+        The model runs outside the write transactions, so other requests can use
+        the index meanwhile. A later call continues an interrupted run.
+        """
+        with self._encode_lock:
             with open_private_sqlite(self.path) as db:
                 db.execute("BEGIN IMMEDIATE")
-                rows = db.execute(
-                    "SELECT id, text FROM documents WHERE collection=? AND vector IS NULL LIMIT 32", (self.name,)
-                ).fetchall()
+                self._adopt_encoder(db)
+            while True:
+                with open_private_sqlite(self.path, read_only=True) as db:
+                    rows = db.execute(
+                        "SELECT id, text FROM documents WHERE collection=? AND vector IS NULL LIMIT 32", (self.name,)
+                    ).fetchall()
                 if not rows:
                     return
                 vectors = self._encode([text for _, text in rows])
-                self._require_dimension(db, vectors.shape[1])
-                db.executemany(
-                    "UPDATE documents SET vector=? WHERE collection=? AND id=?",
-                    ((vector.tobytes(), self.name, row[0]) for row, vector in zip(rows, vectors, strict=True)),
-                )
+                with open_private_sqlite(self.path) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self._require_encoder(db)
+                    self._require_dimension(db, vectors.shape[1])
+                    db.executemany(
+                        "UPDATE documents SET vector=? WHERE collection=? AND id=? AND text=? AND vector IS NULL",
+                        ((vector.tobytes(), self.name, *row) for row, vector in zip(rows, vectors, strict=True)),
+                    )
 
     def _distances(
         self, db: sqlite3.Connection, vector, matches: Callable[[dict], bool] | None, terms: list[str],
@@ -397,7 +437,7 @@ class VectorIndex:
             return {key: [[]] for key in _FIELDS}
         (vector,) = self._encode(query_texts)
         with open_private_sqlite(self.path, read_only=True) as db:
-            pending = db.execute(
+            pending = self._encoder_changed(db) or db.execute(
                 "SELECT 1 FROM documents WHERE collection=? AND vector IS NULL LIMIT 1", (self.name,)
             ).fetchone()
         if pending:
@@ -406,6 +446,7 @@ class VectorIndex:
         hits = []
         with open_private_sqlite(self.path, read_only=True) as db:
             db.execute("BEGIN")  # one snapshot for the ranking and the texts
+            self._require_encoder(db)
             best = heapq.nsmallest(n_results, self._distances(db, vector, matches, terms), key=operator.itemgetter(0))
             for _, distance, rowid in best:
                 doc_id, text, metadata = db.execute(

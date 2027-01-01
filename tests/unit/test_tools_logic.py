@@ -1,6 +1,7 @@
 """Regressions in the search, page, document index and OSINT tools."""
 import sqlite3
 from contextlib import closing
+from json import dumps
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,15 +10,18 @@ import numpy as np
 import pytest
 import requests
 
+from core.ollama_http import OllamaSession
 from tools import page_reader, wiki_lookup
 from tools import web_search as web
 from tools.documents import UploadPart
 from tools.import_breaches import import_file
+from tools.ollama_embeddings import OllamaEncoder
 from tools.osint_formatting import _format_intelligence_sections
 from tools.osint_tool import OSINTTool
 from tools.page_reader import extract_links, find_contact_pages
 from tools.search_options import search_options
 from tools.search_ranking import rerank_results, resolve_query_settings, resolve_ranking_profile
+from tools.tool_registry import ToolRegistry
 from tools.vector_index import VectorIndex
 from utils import wikimedia
 from utils.http_response import response_text
@@ -233,6 +237,124 @@ def test_exact_terms_lift_a_passage_without_changing_its_distance(tmp_path):
     hits = index.query(query_texts=["what is TOR_MODE?"], n_results=2)
     assert hits["ids"] == [["exact", "close"]]
     assert hits["distances"][0][0] == pytest.approx(0.2, abs=1e-6)
+
+
+def _named_encoder(name, dimension):
+    encode = Mock(side_effect=lambda texts: np.ones((len(texts), dimension)))
+    encode.name, encode.fits = name, lambda text: True
+    return encode
+
+
+def test_changing_the_model_encodes_stored_documents_again(tmp_path):
+    first, second = _named_encoder("all-MiniLM-L6-v2", 2), _named_encoder("ollama:other", 3)
+    index = VectorIndex(tmp_path, "docs", first)
+    index.add(documents=["one", "two"], metadatas=[None, None], ids=["1", "2"])
+    index.upload_part(UploadPart("open.txt", "me", "started", 0, 2, None), max_passages=10)
+
+    changed = VectorIndex(tmp_path, "docs", second)
+    second.side_effect = ConnectionError
+    with pytest.raises(ConnectionError):
+        changed.query(query_texts=["x"], n_results=5)
+    assert index.query(query_texts=["x"], n_results=5)["ids"] == [["1", "2"]]  # an outage loses nothing
+    assert first.call_count == 3
+
+    second.side_effect = lambda texts: np.ones((len(texts), 3))
+    assert changed.query(query_texts=["x"], n_results=5)["documents"] == [["one", "two"]]
+    calls = second.call_count
+    changed.query(query_texts=["x"], n_results=5)
+    assert second.call_count == calls + 1  # only the question
+    changed.add(documents=["three"], metadatas=[None], ids=["3"])
+    assert changed.count() == 3
+
+
+def test_index_stays_usable_while_documents_are_encoded_again(tmp_path):
+    VectorIndex(tmp_path, "docs", _named_encoder("all-MiniLM-L6-v2", 2)).add(
+        documents=["one"], metadatas=[None], ids=["1"],
+    )
+    encode = _named_encoder("ollama:other", 3)
+    index = VectorIndex(tmp_path, "docs", encode)
+
+    def write_meanwhile(texts):
+        with closing(sqlite3.connect(index.path, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+        return np.ones((len(texts), 3))
+
+    encode.side_effect = write_meanwhile
+    assert index.query(query_texts=["x"], n_results=1)["ids"] == [["1"]]
+
+
+def test_two_processes_with_different_models_do_not_undo_each_other(tmp_path):
+    VectorIndex(tmp_path, "docs", _named_encoder("all-MiniLM-L6-v2", 2)).add(
+        documents=["one"], metadatas=[None], ids=["1"],
+    )
+    first, second = _named_encoder("ollama:first", 3), _named_encoder("ollama:second", 3)
+    index, other = VectorIndex(tmp_path, "docs", first), VectorIndex(tmp_path, "docs", second)
+
+    def switch_meanwhile(texts):
+        if texts == ["one"]:
+            other.query(query_texts=["x"], n_results=1)
+        return np.ones((len(texts), 3))
+
+    first.side_effect = switch_meanwhile
+    with pytest.raises(RuntimeError, match="different embedding model"):
+        index.query(query_texts=["x"], n_results=1)
+    assert other.query(query_texts=["x"], n_results=1)["ids"] == [["1"]]
+
+
+def test_missing_ollama_model_is_named_in_the_log(monkeypatch, caplog):
+    missing = _page(b"{}", "application/json")
+    missing.status_code, missing.raw = 404, Mock()
+    monkeypatch.setattr(OllamaSession, "post", lambda *args, **kwargs: missing)
+    with pytest.raises(requests.HTTPError):
+        OllamaEncoder("http://127.0.0.1:11434", "multi")(["private question"])
+    assert "The model is not installed" in caplog.text
+    assert "private question" not in caplog.text
+
+
+def test_index_without_encoder_column_is_upgraded(tmp_path):
+    index = VectorIndex(tmp_path, "docs", _named_encoder("all-MiniLM-L6-v2", 2))
+    index.add(documents=["one"], metadatas=[None], ids=["1"])
+    with closing(sqlite3.connect(index.path)) as db:
+        db.execute("ALTER TABLE collections DROP COLUMN encoder")
+        db.commit()
+    encode = _named_encoder("all-MiniLM-L6-v2", 2)
+    assert VectorIndex(tmp_path, "docs", encode).query(query_texts=["x"], n_results=1)["ids"] == [["1"]]
+    assert encode.call_count == 1
+
+
+def test_ollama_encoder_batches_and_checks_replies(monkeypatch):
+    sent = []
+
+    def post(self, url, json, timeout):
+        sent.append((url, json["model"], len(json["input"])))
+        response = _page(dumps(reply(json["input"])).encode(), "application/json")
+        return response
+
+    monkeypatch.setattr(OllamaSession, "post", post)
+    encode = OllamaEncoder("http://127.0.0.1:11434/", "multi")
+
+    def reply(texts):
+        return {"embeddings": [[1.0, 0.0]] * len(texts)}
+
+    assert len(encode(["x"] * 20)) == 20
+    assert sent == [("http://127.0.0.1:11434/api/embed", "multi", 16), ("http://127.0.0.1:11434/api/embed", "multi", 4)]
+    for bad in ({"error": "x"}, {"embeddings": []}, {"embeddings": [["a"]]}, {"embeddings": [[]]}):
+        def reply(texts, bad=bad):
+            return bad
+        with pytest.raises(ValueError):
+            encode(["x"])
+
+
+@pytest.mark.parametrize(("config", "name", "url"), [
+    ({}, None, None),
+    ({"rag": {"embedding_model": "nomic-embed-text", "ollama_embedding_model": " "}}, None, None),
+    ({"rag": {"ollama_embedding_model": "m"}, "llm": {"base_url": "http://box:1"}}, "ollama:m", "http://box:1/api/embed"),
+    ({"rag": {"ollama_embedding_model": "m"}, "llm": {"provider": "openai", "base_url": "https://cloud.example"}},
+     "ollama:m", "http://127.0.0.1:11434/api/embed"),
+])
+def test_only_the_new_setting_selects_an_ollama_model(config, name, url):
+    encoder = ToolRegistry(config=config)._configured_encoder()
+    assert (getattr(encoder, "name", None), getattr(encoder, "_url", None)) == (name, url)
 
 
 def test_dense_passages_are_divided_until_the_encoder_reads_them(tmp_path):
