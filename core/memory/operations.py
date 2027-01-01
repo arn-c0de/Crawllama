@@ -98,6 +98,15 @@ class OperationsMixin:
             'metadata': deepcopy(metadata or {}),
         }
 
+    @staticmethod
+    def _merge_metadata(existing: dict, entry: dict) -> dict:
+        """*existing* with the metadata of the newer *entry* merged in."""
+        return {
+            **existing,
+            'metadata': {**(existing.get('metadata') or {}), **entry['metadata']},
+            'last_updated': now_iso(),
+        }
+
     def _replace_category(self, category: str, entries: list[dict]) -> bool:
         """Stage a replacement without modifying the currently committed lists."""
         return self._commit_data({**self.data, category: entries})
@@ -110,13 +119,22 @@ class OperationsMixin:
     def _store_if_new(self, category: str, entry: dict, user_id: str, is_duplicate=None) -> bool:
         """Store *entry* unless *category* already holds it; True if stored.
 
+        Metadata given for a known entry is merged into it: a repeated scan has
+        to replace the results of the earlier one.
+
         Duplicates are detected by ``is_duplicate(existing)`` (default: equal
         ``value``). Quotas are enforced only for new entries and may raise.
         """
         if is_duplicate is None:
             def is_duplicate(existing):
                 return existing['value'] == entry['value']
-        if any(is_duplicate(e) for e in self.data[category]):
+        entries = self.data[category]
+        index = next((i for i, existing in enumerate(entries) if is_duplicate(existing)), None)
+        if index is not None:
+            if entry['metadata']:
+                self._replace_category(
+                    category, [*entries[:index], self._merge_metadata(entries[index], entry), *entries[index + 1:]]
+                )
             return False
         self._enforce_quotas(category, user_id)
         return self._store_entry(category, entry)
@@ -153,11 +171,7 @@ class OperationsMixin:
             # Update metadata if provided
             if metadata:
                 emails = self.data['emails'].copy()
-                emails[emails.index(existing_entry)] = {
-                    **existing_entry,
-                    'metadata': {**existing_entry.get('metadata', {}), **entry['metadata']},
-                    'last_updated': now_iso(),
-                }
+                emails[emails.index(existing_entry)] = self._merge_metadata(existing_entry, entry)
                 if self._replace_category('emails', emails):
                     logger.info(f"Updated email metadata: {sanitized_email}")
             else:

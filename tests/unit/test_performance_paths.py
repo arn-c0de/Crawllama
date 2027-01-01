@@ -409,3 +409,21 @@ def test_contact_search_loads_distinct_pages_and_keeps_order(monkeypatch):
     assert loaded == ["https://x.example/impressum", "https://www.x.example/kontakt", "https://x.example/about"]
     assert found["phones"] == [*phones, "+49 40 5550100"]
     assert found["emails"] == ["Info@x.example"]
+
+
+@pytest.mark.parametrize(("kind", "value", "again"), [
+    ("email", "a@x.example", "A@x.example"), ("phone", "+49 30 90120000", "030 90120000"),
+    ("ip", "192.0.2.1", "192.0.2.1"), ("username", "bob", "bob"), ("domain", "x.example", "X.example"),
+])
+def test_repeated_scan_updates_the_stored_entry(tmp_path, kind, value, again):
+    from core.memory.store import MemoryStore
+
+    path = str(tmp_path / "memory.json")
+    store = MemoryStore(path, per_user_limit=1)
+    remember = getattr(store, f"remember_{kind}")
+    assert remember(value, metadata={"scan": 1, "kept": True})
+    assert remember(again, metadata={"scan": 2}) is False  # known, so no quota error either
+    assert remember(again) is False
+    entry, = MemoryStore(path).data[f"{kind}s"]
+    assert entry["metadata"] == {"scan": 2, "kept": True}
+    assert entry["last_updated"]
