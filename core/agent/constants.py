@@ -34,12 +34,16 @@ OSINT_OPERATORS = [
 
 # Same rules as OSINTQueryParser: the operator starts a word ("zip:", "ship:",
 # "website:" are not "ip:"/"site:") and a value follows directly ("site: in
-# Google" is prose about the operator, not a use of it). The parser's email
-# operator also accepts a space before the value ("email: max@firma.de"), so
-# that form routes too when an address follows.
+# Google" is prose about the operator, not a use of it). The parser also accepts
+# a space before a recognizable value ("email: max@firma.de", "ip: 192.0.2.1"),
+# so that form routes too.
 _OSINT_OPERATOR_RE = re.compile(
     r"(?<![\w-])(?:(?:" + "|".join(re.escape(op) for op in OSINT_OPERATORS) + r")\S"
-    r"|email:\s+[^\s@]+@[^\s@]+\.\w)"
+    r"|email:\s+[^\s@]+@[^\s@]+\.\w"
+    r"|(?:phone|phonenumber):\s+[+(]?\d(?:[\s/().-]*\d){5}"
+    r"|ip:\s+(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:]*:)"
+    r"|domain:\s+[^\s.]+\.\w)"
+    r"|^\s*username:\s+\S+\s*$"
 )
 
 

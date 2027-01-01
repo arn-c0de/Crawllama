@@ -20,6 +20,13 @@ from utils.patterns import EMAIL_RE
 logger = logging.getLogger("crawllama")
 _RECALL_CATEGORIES = "|".join(map(re.escape, BY_NAME))
 
+# One phone number, quoted or as digits and separators with an optional extension
+_PHONE_NUMBER = r'(?:"[^"]+"|[+(]?\d[\d\s/().-]*\d(?:\s*(?:ext(?:ension)?\.?|x|#)\s*\d+)?)'
+# Between two numbers; without comma only in front of an international prefix
+_PHONE_SEPARATOR = r'(?:\s*[,;]\s*|\s+(?=\+))'
+_IPV4_WITH_PORT = re.compile(r'(\d{1,3}(?:\.\d{1,3}){3}):\d+')
+_IP_LIKE = r'["\[]?(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:]*:[0-9a-f.:]*)[^\s,;]*'
+
 # Mail providers: an address there is never published on the provider's own
 # site, so "site:gmail.com" would only filter out every useful result.
 FREEMAIL_DOMAINS = frozenset({
@@ -114,23 +121,25 @@ class OSINTQueryParser:
             r'username:|country:|lang:|region:|phonenumber:|remember\s|recall\b|forget\s)|$)'
         ),  # Support multiple emails without swallowing following operators
         # Quoted, or digits/separators only so following operators are not swallowed
-        'phone': r'(?<![\w-])(?:phone|phonenumber):(?:"([^"]+)"|([+(]?\d[\d\s/().,;-]*\d(?:\s*(?:ext(?:ension)?\.?|x|#)\s*\d+)?))',
-        'domain': r'(?<![\w-])domain:([^\s]+)',
-        'ip': r'(?<![\w-])ip:([^\s]+)',
-        'username': r'(?<![\w-])username:([^\s]+)',
+        'phone': rf'(?<![\w-])(?:phone|phonenumber):\s*({_PHONE_NUMBER}(?:{_PHONE_SEPARATOR}{_PHONE_NUMBER})*)',
+        # A space may follow the colon if the value is recognizable (see has_osint_operators)
+        'domain': r'(?<![\w-])domain:(?:\s+(?=[^\s.]+\.\w))?([^\s]+)',
+        # Several addresses, or one value of any form that the lookup then rejects
+        'ip': rf'(?<![\w-])ip:(?:\s*({_IP_LIKE}(?:\s*[,;]\s*{_IP_LIKE})*)|([^\s]+))',
+        'username': r'(?<![\w-])username:(?:(?<=^username:)\s+(?=\S+$))?([^\s]+)',
         'country': r'(?<![\w-])country:([^\s]+)',
         'lang': r'(?<![\w-])lang:([^\s]+)',
         'region': r'(?<![\w-])region:([^\s]+)',
         'exclude': r'(?<!\S)-([^\s]+)',
         # Memory operators: notes take the rest of the query, other types one token
-        'remember': r'(?<!\S)remember\s+(\w+):(?:(?<=note:)(.+)$|(\S+))',
+        'remember': rf'(?<!\S)remember\s+(\w+):(?:(?<=note:)(.+)$|((?<=phone:){_PHONE_NUMBER}|"[^"]+"|\S+))',
         # Only a whole-query command with a known category: "toyota recalled
         # cars" and "Recall election results 2024" are searches, not commands
         'recall': (
             rf'^\s*recall(?:\s+({_RECALL_CATEGORIES}|all))?'
             r'(?:\s+search:(.+))?\s*$'
         ),
-        'forget': r'(?<!\S)forget\s+(\w+):(?:(?<=note:)(.+)$|(\S+))'
+        'forget': rf'(?<!\S)forget\s+(\w+):(?:(?<=note:)(.+)$|((?<=phone:){_PHONE_NUMBER}|"[^"]+"|\S+))'
     }
 
     # Compiled once, case-insensitive ("Site:", "EMAIL:" are operators too)
@@ -180,8 +189,13 @@ class OSINTQueryParser:
         remaining = self._extract_email_operator(parsed, remaining)
         remaining = self._extract_phone_operator(parsed, remaining)
         remaining = self._extract_plain_operator(parsed, 'domain', remaining)
-        remaining = self._extract_plain_operator(parsed, 'ip', remaining)
+        remaining = self._extract_ip_operator(parsed, remaining)
         remaining = self._extract_plain_operator(parsed, 'username', remaining)
+        # Quotes and list commas are not part of the value, "@" is not part of a username
+        if parsed.domain:
+            parsed.domain = parsed.domain.strip('"\',;') or None
+        if parsed.username:
+            parsed.username = parsed.username.strip('"\',;').removeprefix('@') or None
         remaining = self._extract_plain_operator(parsed, 'country', remaining)
         remaining = self._extract_plain_operator(parsed, 'lang', remaining)
         # Explicit DDGS region operator
@@ -206,7 +220,7 @@ class OSINTQueryParser:
         match = self._search_operator(name, remaining)
         if not match:
             return None, None, remaining
-        value = (match.group(2) or match.group(3)).strip()
+        value = match.group(2).strip() if match.group(2) else match.group(3).strip().strip('"')
         return match.group(1).lower(), value, _cut(remaining, match)
 
     def _extract_memory_operators(self, parsed: SearchQuery, remaining: str) -> str:
@@ -269,7 +283,8 @@ class OSINTQueryParser:
             # it ("email:a@b.com researcher -spam") still belong to the query.
             last = list(self.EMAIL_PATTERN.finditer(email_string))[-1]
             end = email_match.start(1) + last.end()
-            tail = remaining[end:].lstrip(" ,;")
+            # Closing quote or bracket and punctuation of the address itself
+            tail = re.sub(r'^["\'>,;.)\s]+(?=\s|$)', '', remaining[end:]).lstrip(" ,;")
             return f"{remaining[:email_match.start()]} {tail}"
         else:
             # Single email without proper format
@@ -283,14 +298,34 @@ class OSINTQueryParser:
         if not phone_match:
             return remaining
 
-        # Handle both quoted and unquoted phone
-        phone_string = phone_match.group(1) or phone_match.group(2)
         # Split by common separators for multiple phones
-        phones = [p.strip() for p in re.split(r'[,;]', phone_string) if p.strip()]
+        numbers = re.split(rf'[,;]|{_PHONE_SEPARATOR}', phone_match.group(1))
+        phones = [number for p in numbers if (number := p.strip(' "'))]
         if phones:
             parsed.phone = phones[0]  # Keep first for backward compatibility
             parsed.phones = phones
         return _cut(remaining, phone_match)
+
+    def _extract_ip_operator(self, parsed: SearchQuery, remaining: str) -> str:
+        """Extract the ip operator: one or several addresses, without quotes, brackets and port."""
+        match = self._search_operator('ip', remaining)
+        if not match:
+            return remaining
+
+        ips = []
+        for value in re.split(r'[,;]', match.group(1) or match.group(2)):
+            value = value.strip(' "\'')
+            if value.startswith('['):  # [2001:db8::1]:443
+                value = value[1:].partition(']')[0]
+            with_port = _IPV4_WITH_PORT.fullmatch(value)
+            if with_port:
+                value = with_port.group(1)
+            if value:
+                ips.append(value)
+        if ips:
+            parsed.ip = ips[0]  # Keep first for backward compatibility
+            parsed.ips = ips
+        return _cut(remaining, match)
 
     def _extract_exclusions(self, parsed: SearchQuery, remaining: str) -> str:
         """Extract exclusions (- operator) - ONLY if not part of phone/email operators."""
