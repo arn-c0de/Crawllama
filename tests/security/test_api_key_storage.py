@@ -1,5 +1,6 @@
 """Verify that storage changes and concurrent use preserve API key revocation."""
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -88,14 +89,14 @@ def test_failed_file_update_preserves_existing_key_records(backend, monkeypatch)
     manager = APIKeyManager(storage_file=path)
     _, key_id = manager.generate_key("owner")
     previous = path.read_bytes()
-    replace = Path.replace
+    replace = os.replace
 
     def fail_key_write(source, destination):
-        if destination == path:
+        if Path(destination) == path:
             raise OSError("replacement failed")
         return replace(source, destination)
 
-    monkeypatch.setattr(Path, "replace", fail_key_write)
+    monkeypatch.setattr(os, "replace", fail_key_write)
     with pytest.raises(OSError, match="replacement failed"):
         manager.revoke_key(key_id)
     assert path.read_bytes() == previous

@@ -9,7 +9,7 @@ from pathlib import Path
 from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from threading import Lock, RLock
-from typing import Any, Literal, NamedTuple, TextIO
+from typing import IO, Any, Literal, NamedTuple, TextIO
 from weakref import WeakValueDictionary
 
 _PATH_LOCKS = WeakValueDictionary()
@@ -24,10 +24,10 @@ def path_lock(path: str | Path):
 
 
 @contextmanager
-def private_file_writer(path: str | Path) -> Iterator[TextIO]:
-    """Publish the complete UTF-8 file only after the writer closes successfully."""
+def _replacing(path: str | Path, mode: str, encoding: str | None = None) -> Iterator[IO]:
+    """Write an owner-only temporary file that replaces *path* only on success."""
     stream = NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=Path(path).parent, suffix=".tmp", delete=False
+        mode=mode, encoding=encoding, dir=Path(path).parent, suffix=".tmp", delete=False
     )
     temporary = Path(stream.name)
     try:
@@ -37,6 +37,21 @@ def private_file_writer(path: str | Path) -> Iterator[TextIO]:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+@contextmanager
+def private_file_writer(path: str | Path) -> Iterator[TextIO]:
+    """Publish the complete UTF-8 file only after the writer closes successfully."""
+    with _replacing(path, "w", "utf-8") as stream:
+        yield stream
+
+
+def write_private_bytes(path: str | Path, content: bytes) -> None:
+    """Replace *path* atomically, flushed to disk first so a crash keeps the old or new file."""
+    with _replacing(path, "wb") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 @contextmanager

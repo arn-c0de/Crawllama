@@ -34,15 +34,14 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 from filelock import FileLock
-from redis.exceptions import WatchError
 
 from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger
-from utils.redis_utils import connect_redis
+from utils.private_files import write_private_bytes
+from utils.redis_utils import connect_redis, watched_transaction
 from utils.secure_hash import hmac_sha256_hex
 from utils.singleton import lazy_singleton
 
@@ -162,7 +161,7 @@ class APIKeyManager:
             if self.redis_client is not None and not ready:
                 marker.touch(mode=0o600, exist_ok=True)
                 self._migrate_file_keys()
-                self._write_file(marker, b"ready")
+                write_private_bytes(marker, b"ready")
 
     def _load_or_create_secret(self) -> bytes:
         """Return the HMAC secret used to hash API keys.
@@ -190,7 +189,7 @@ class APIKeyManager:
                     return secret
 
             secret = secrets.token_bytes(32)
-            self._write_file(secret_file, secret)
+            write_private_bytes(secret_file, secret)
             logger.warning("Generated and persisted the API key hashing secret")
             return secret
 
@@ -396,21 +395,6 @@ class APIKeyManager:
                 raise RuntimeError("API key storage has moved to Redis")
             yield self._load_file_keys()
 
-    @staticmethod
-    def _write_file(path: Path, content: bytes) -> None:
-        """Atomically replace a private file, keeping existing data on failure."""
-        temp_path = None
-        try:
-            with NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp", delete=False) as output:
-                temp_path = Path(output.name)
-                output.write(content)
-                output.flush()
-                os.fsync(output.fileno())
-            temp_path.replace(path)
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
-
     def _load_file_keys(self) -> dict[str, dict]:
         if not self.storage_file.exists():
             return {}
@@ -418,7 +402,7 @@ class APIKeyManager:
             return json.load(file)
 
     def _save_file_keys(self, keys: dict[str, dict]) -> None:
-        self._write_file(self.storage_file, json.dumps(keys, indent=2).encode("utf-8"))
+        write_private_bytes(self.storage_file, json.dumps(keys, indent=2).encode("utf-8"))
 
     @staticmethod
     def _queue_redis_key(pipe, key: APIKey) -> None:
@@ -439,18 +423,15 @@ class APIKeyManager:
             watched = [f"apikey:user:{key.user_id}"]
             if source_hash is not None:
                 watched.append(f"apikey:hash:{source_hash}")
-            for _ in range(5):
-                with self.redis_client.pipeline() as pipe:
-                    try:
-                        pipe.watch(*watched)
-                        self._check_issuance(self._redis_owner_keys(pipe, key.user_id), source_hash)
-                        pipe.multi()
-                        self._queue_redis_key(pipe, key)
-                        pipe.execute()
-                        return
-                    except WatchError:
-                        continue
-            raise RuntimeError("API keys were modified concurrently")
+
+            def issue(pipe) -> None:
+                self._check_issuance(self._redis_owner_keys(pipe, key.user_id), source_hash)
+                pipe.multi()
+                self._queue_redis_key(pipe, key)
+                pipe.execute()
+
+            watched_transaction(self.redis_client, watched, issue, "API keys were modified concurrently")
+            return
 
         with self._file_keys() as keys:
             owner_keys = (APIKey.from_dict(data) for data in keys.values() if data["user_id"] == key.user_id)
@@ -477,20 +458,17 @@ class APIKeyManager:
         """Read and update the current record without overwriting a concurrent revoke."""
         if self.redis_client is not None:
             redis_key = f"apikey:hash:{key_hash}"
-            for _ in range(5):
-                with self.redis_client.pipeline() as pipe:
-                    try:
-                        pipe.watch(redis_key)
-                        value = pipe.get(redis_key)
-                        key = update(APIKey.from_dict(json.loads(value))) if value is not None else None
-                        if key is not None:
-                            pipe.multi()
-                            pipe.set(redis_key, json.dumps(key.to_dict()))
-                            pipe.execute()
-                        return key
-                    except WatchError:
-                        continue
-            raise RuntimeError("API key was modified concurrently")
+
+            def apply(pipe) -> APIKey | None:
+                value = pipe.get(redis_key)
+                key = update(APIKey.from_dict(json.loads(value))) if value is not None else None
+                if key is not None:
+                    pipe.multi()
+                    pipe.set(redis_key, json.dumps(key.to_dict()))
+                    pipe.execute()
+                return key
+
+            return watched_transaction(self.redis_client, [redis_key], apply, "API key was modified concurrently")
 
         with self._file_keys() as keys:
             data = keys.get(key_hash)

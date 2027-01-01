@@ -6,9 +6,9 @@ Callers can verify connectivity at startup and select a fallback.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -24,6 +24,11 @@ logger = Logger.get(__name__)
 
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
 
+# Attempts of an optimistic transaction before reporting a conflict
+_WATCH_ATTEMPTS = 5
+
+T = TypeVar("T")
+
 
 class SecurityStoreUnavailable(RuntimeError):
     """A configured Redis security store could not complete an operation."""
@@ -36,6 +41,23 @@ def security_store_errors(message: str) -> Iterator[None]:
         yield
     except Exception as error:
         raise SecurityStoreUnavailable(message) from error
+
+
+def watched_transaction(client: Any, keys: list[str], attempt: Callable[[Any], T], conflict: str) -> T:
+    """Run *attempt* with a pipeline watching *keys*; retry when another client changes them.
+
+    ``attempt`` reads through the pipeline, then calls ``multi()`` and
+    ``execute()`` itself if it has something to write. Its own exceptions
+    propagate; repeated conflicts raise ``RuntimeError(conflict)``.
+    """
+    for _ in range(_WATCH_ATTEMPTS):
+        with client.pipeline() as pipe:
+            try:
+                pipe.watch(*keys)
+                return attempt(pipe)
+            except redis.WatchError:
+                continue
+    raise RuntimeError(conflict)
 
 
 def redact_url_credentials(url: str) -> str:
