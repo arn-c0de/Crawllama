@@ -21,6 +21,7 @@ from core.hallu.constants import (
     RISK_HIGH_SEVERITY_COUNT,
     RISK_MEDIUM_SCORE,
     RISK_MEDIUM_SEVERITY_COUNT,
+    SENTENCE_END_PATTERN,
     SEVERITY_WEIGHTS,
     SPECIFIC_INFO_PATTERNS,
     VAGUE_LANGUAGE_NORMALIZER,
@@ -236,7 +237,7 @@ class HallucinationDetector:
             metrics["repetition_score"] = 0.0
 
         # Coherence indicators
-        sentences = re.split(r'[.!?]+', response)
+        sentences = re.split(SENTENCE_END_PATTERN, response)
         metrics["sentence_count"] = len([s for s in sentences if s.strip()])
 
         # Vague language detection
@@ -248,7 +249,7 @@ class HallucinationDetector:
     def _extract_factual_claims(self, response: str) -> list[str]:
         """Extract potential factual claims for verification."""
         # Split into sentences
-        sentences = re.split(r'[.!?]+', response)
+        sentences = re.split(SENTENCE_END_PATTERN, response)
 
         factual_claims = []
 

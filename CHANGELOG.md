@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude 5 models (Opus, Sonnet, Haiku, Fable, Mythos) use their 1M-token context window instead of the 200K fallback, and requests no longer send `temperature` to Claude models that reject it (HTTP 400). Unknown Claude models are treated the same way.
 - Claude 5 models reason before answering, and that counts against `max_tokens`. Internal decisions (routing, tool choice, search terms) now run with low effort and the full token budget instead of 8-200 tokens, and an answer whose budget was used up by reasoning is requested once more with a larger one.
 - The Wikipedia fact check caches every page it compared, not only matching ones, finds search terms with umlauts and accents, and picks the same terms on every run.
+- The hallucination detector no longer splits sentences at decimal points, so "3.7 million" stays one claim.
 - Role lists and RBAC statistics read Redis in batches instead of once per role.
 - Username checks use the crawler's robots.txt rules: a platform whose `robots.txt` cannot be fetched (network error, 5xx) is skipped for an hour instead of being queried. A missing file (404) still allows access.
 - The phone lookup tables (`phonenumbers` geocoder and carrier) load with the first phone analysis instead of at startup.

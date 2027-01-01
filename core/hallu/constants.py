@@ -30,6 +30,9 @@ NEGATION_PATTERNS = [
     (r"\bweren't\s+(\w+)", r"were \1")
 ]
 
+# Sentence end. A mark between two digits belongs to a number (3.7 million).
+SENTENCE_END_PATTERN = r'[.!?]+(?!\d)|(?<!\d)[.!?]+'
+
 # Patterns indicating vague or hedging language.
 VAGUE_LANGUAGE_PATTERNS = [
     r'\b(maybe|perhaps|possibly|might|could be|seems like|appears to)\b',
