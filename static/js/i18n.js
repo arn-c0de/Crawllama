@@ -173,6 +173,7 @@ export const DE = {
     'Ask about the documents': 'Zu den Dokumenten fragen', 'Passages found: {n}': 'Fundstellen: {n}', 'Only administrators can add documents': 'Nur Administratoren können Dokumente hinzufügen',
     'No relevant documents found.': 'Keine passenden Dokumente gefunden.',
     'Local document search failed. Check the RAG configuration and local index.': 'Die lokale Dokumentsuche ist fehlgeschlagen. Prüfe die RAG-Einstellungen und den lokalen Index.',
+    'Local document search failed. The embedding model does not answer. Check that Ollama is running and the model is installed.': 'Die lokale Dokumentsuche ist fehlgeschlagen. Das Embedding-Modell antwortet nicht. Prüfe, ob Ollama läuft und das Modell installiert ist.',
     'Local document search is unavailable. Enable RAG and check the local index.': 'Die lokale Dokumentsuche ist nicht verfügbar. Schalte RAG in den Einstellungen ein und prüfe den lokalen Index.',
     // plugins
     'Plugins': 'Plugins', 'Plugin command': 'Plugin-Befehl', 'A plugin can only be loaded if config.json lists it with its checksum.': 'Ein Plugin lässt sich nur laden, wenn es mit seiner Prüfsumme in config.json steht.', 'No plugins found': 'Keine Plugins gefunden', 'Loaded': 'Geladen', 'Not loaded': 'Nicht geladen', 'Load': 'Laden',

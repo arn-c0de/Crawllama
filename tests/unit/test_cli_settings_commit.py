@@ -7,6 +7,8 @@ import pytest
 
 from cli import bootstrap, commands, ollama, settings_editor
 from cli import config as cli_config
+from tools.ollama_embeddings import OllamaEncoder
+from tools.rag_search import EmbeddingUnavailable
 
 
 @pytest.fixture
@@ -158,3 +160,21 @@ def test_override_preserves_a_missing_model_as_distinct_from_null(session):
     path.write_text(json.dumps({"llm": {"model": None}}))
     assert commands._cmd_model(agent, "model selected") is None
     assert json.loads(path.read_text())["llm"] == {"model": None}
+
+
+@pytest.mark.parametrize(("stored", "answer", "error", "expected", "tested"), [
+    ("", "multi", None, "multi", True),
+    ("", "missing", EmbeddingUnavailable, "", True),
+    ("old", "missing", EmbeddingUnavailable, "old", True),
+    ("old", "../model", None, "old", False),
+    ("old", "built-in", None, "", False),
+    ("old", "old", None, "old", False),
+])
+def test_embedding_model_is_tested_before_it_is_stored(stored, answer, error, expected, tested, monkeypatch):
+    encode = Mock(side_effect=error, return_value=[[1.0]])
+    monkeypatch.setattr(OllamaEncoder, "__call__", encode)
+    monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *args, **kwargs: answer)
+    config = {"rag": {"ollama_embedding_model": stored}}
+    settings_editor._edit_embedding_model(config)
+    assert config == {"rag": {"ollama_embedding_model": expected}}
+    assert encode.called == tested

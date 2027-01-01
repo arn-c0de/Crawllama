@@ -6,6 +6,7 @@ import uuid
 from urllib.parse import quote
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 
 from api import agent_reload, app_config, dependencies, runtime
@@ -86,7 +87,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "memory_store", MemoryStore(str(tmp_path / "memory.json")))
     dependencies.request_counts.clear()  # all tests share the bootstrap key's quota
     _grant_bootstrap_admin_role()
-    return TestClient(app)
+    client = TestClient(app)
+    # One event loop for all requests, as in the server. Otherwise a stop cannot wake the answer it ends.
+    with start_blocking_portal() as client.portal:
+        yield client
 
 
 @pytest.fixture

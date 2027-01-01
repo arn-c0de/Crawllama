@@ -535,6 +535,7 @@ function report(data) {
 const NOTICES = new Set([
     'No relevant documents found.', 'Local document search failed. Check the RAG configuration and local index.',
     'Local document search is unavailable. Enable RAG and check the local index.',
+    'Local document search failed. The embedding model does not answer. Check that Ollama is running and the model is installed.',
 ]);
 
 // Every OSINT answer ends with the remaining lookups: kept, but out of the way.

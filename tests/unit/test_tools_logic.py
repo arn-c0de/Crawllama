@@ -15,13 +15,13 @@ from tools import page_reader, wiki_lookup
 from tools import web_search as web
 from tools.documents import UploadPart
 from tools.import_breaches import import_file
-from tools.ollama_embeddings import OllamaEncoder
+from tools.ollama_embeddings import OllamaEncoder, configured_encoder
 from tools.osint_formatting import _format_intelligence_sections
 from tools.osint_tool import OSINTTool
 from tools.page_reader import extract_links, find_contact_pages
+from tools.rag_search import EmbeddingUnavailable
 from tools.search_options import search_options
 from tools.search_ranking import rerank_results, resolve_query_settings, resolve_ranking_profile
-from tools.tool_registry import ToolRegistry
 from tools.vector_index import VectorIndex
 from utils import wikimedia
 from utils.http_response import response_text
@@ -305,7 +305,7 @@ def test_missing_ollama_model_is_named_in_the_log(monkeypatch, caplog):
     missing = _page(b"{}", "application/json")
     missing.status_code, missing.raw = 404, Mock()
     monkeypatch.setattr(OllamaSession, "post", lambda *args, **kwargs: missing)
-    with pytest.raises(requests.HTTPError):
+    with pytest.raises(EmbeddingUnavailable):
         OllamaEncoder("http://127.0.0.1:11434", "multi")(["private question"])
     assert "The model is not installed" in caplog.text
     assert "private question" not in caplog.text
@@ -341,7 +341,7 @@ def test_ollama_encoder_batches_and_checks_replies(monkeypatch):
     for bad in ({"error": "x"}, {"embeddings": []}, {"embeddings": [["a"]]}, {"embeddings": [[]]}):
         def reply(texts, bad=bad):
             return bad
-        with pytest.raises(ValueError):
+        with pytest.raises(EmbeddingUnavailable):
             encode(["x"])
 
 
@@ -353,7 +353,7 @@ def test_ollama_encoder_batches_and_checks_replies(monkeypatch):
      "ollama:m", "http://127.0.0.1:11434/api/embed"),
 ])
 def test_only_the_new_setting_selects_an_ollama_model(config, name, url):
-    encoder = ToolRegistry(config=config)._configured_encoder()
+    encoder = configured_encoder(config)
     assert (getattr(encoder, "name", None), getattr(encoder, "_url", None)) == (name, url)
 
 

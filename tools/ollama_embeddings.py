@@ -5,7 +5,9 @@ from contextlib import closing
 
 import requests
 
+from core.model_registry import DEFAULT_OLLAMA_BASE_URL
 from core.ollama_http import OllamaSession, check_status, failure_message, json_object, normalize_base_url
+from tools.rag_search import EmbeddingUnavailable
 
 logger = logging.getLogger("crawllama")
 
@@ -35,7 +37,7 @@ class OllamaEncoder:
             status = getattr(getattr(error, "response", None), "status_code", None)
             reason = "The model is not installed" if status == 404 else failure_message(error)
             logger.error("Document search with the Ollama model in rag.ollama_embedding_model failed: %s", reason)
-            raise
+            raise EmbeddingUnavailable(reason) from error
         return vectors
 
     def _encode(self, session: OllamaSession, texts: list[str]) -> list[list[float]]:
@@ -52,3 +54,15 @@ class OllamaEncoder:
             ):
                 raise ValueError("Invalid Ollama embedding")
         return vectors
+
+
+def configured_encoder(config: dict) -> OllamaEncoder | None:
+    """The Ollama model named in the config, or None for the built-in one."""
+    model = config.get("rag", {}).get("ollama_embedding_model")
+    if not isinstance(model, str) or not model.strip():
+        return None
+    llm = config.get("llm", {})
+    # With a cloud provider, base_url is not an Ollama server
+    local = llm.get("provider", "ollama") == "ollama"
+    base_url = (llm.get("base_url") if local else None) or DEFAULT_OLLAMA_BASE_URL
+    return OllamaEncoder(base_url, model.strip())

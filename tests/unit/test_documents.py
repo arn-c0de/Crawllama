@@ -22,6 +22,7 @@ from core.agent.tools_flow import ToolsFlow
 from core.plugins import get_plugin_manager
 from tools.documents import IndexFull, UploadPart, collect_passages, note_passages, split_text
 from tools.rag import RAGManager
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, EmbeddingUnavailable
 from tools.tool_registry import ToolRegistry
 
 STATIC = Path(__file__).parents[2] / "static" / "js"
@@ -111,6 +112,18 @@ def test_a_failed_index_is_reported(client, manager, monkeypatch):
     assert send(client, "a.txt", "text").status_code == 503
     monkeypatch.setattr(runtime.agent.tool_registry, "rag_manager", None)
     assert client.get("/documents").status_code == 409
+
+
+def test_an_upload_names_the_embedding_model_as_the_cause(client, manager, monkeypatch):
+    monkeypatch.setattr(manager.collection, "_encoder", Mock(side_effect=EmbeddingUnavailable("private detail")))
+    response = send(client, "a.txt", "text")
+    assert (response.status_code, response.json()["detail"]) == (503, EMBEDDING_ERROR)
+
+
+@pytest.mark.parametrize("message", [EMBEDDING_ERROR, INDEX_ERROR])
+def test_the_web_ui_translates_search_failures(message):
+    for name in ("app.js", "i18n.js"):
+        assert f"'{message}'" in (STATIC / name).read_text(encoding="utf-8")
 
 
 def test_upload_requires_matching_name_part_count_owner_and_order(client, manager, monkeypatch):

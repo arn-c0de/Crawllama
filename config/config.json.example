@@ -30,6 +30,7 @@
   },
   "rag": {
     "enabled": true,
+    "ollama_embedding_model": "",
     "embedding_model": "nomic-embed-text",
     "chunk_size": 500,
     "chunk_overlap": 50,

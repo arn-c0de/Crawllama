@@ -25,7 +25,7 @@ from core.agent.search_query import with_current_year as _with_current_year
 from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
 from core.plugins.tools import PluginTool
 from core.robustness import safe_execute
-from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS, EmbeddingUnavailable
 from tools.search_options import search_options
 from utils.content_sanitizer import EXTERNAL_CONTENT_INSTRUCTION
 
@@ -184,6 +184,8 @@ class ToolsFlow:
     def _query_local_documents(self, user_query: str) -> str:
         """Only generate an answer when the local index returned evidence."""
         context = self.execute_rag_search(user_query)
+        if context == f"RAG search failed: {EmbeddingUnavailable.__name__}":
+            return EMBEDDING_ERROR
         if (
             not isinstance(context, str) or not context.strip()
             or context.startswith("RAG search failed:") or context == "RAG is not enabled."

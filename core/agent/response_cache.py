@@ -13,7 +13,7 @@ from core.agent.session import SessionManager
 from core.agent.session_restore import MAX_RESTORED_RESULTS
 from core.cache import CacheManager
 from core.robustness import safe_execute
-from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS
 from tools.search_options import search_options
 
 logger = logging.getLogger("crawllama")
@@ -61,7 +61,7 @@ def _copy_sources(rows: object) -> list[dict[str, str]] | None:
 
 def _cacheable_answer(answer: object) -> TypeGuard[str]:
     """Retry temporary index failures and empty lookups after an index update."""
-    return is_usable_answer(answer) and answer.strip() not in (INDEX_ERROR, NO_DOCUMENTS)
+    return is_usable_answer(answer) and answer.strip() not in (EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS)
 
 
 def cache_entry(answer: str, session: SessionManager, *, searched: bool) -> str | dict | None:

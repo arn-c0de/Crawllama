@@ -5,7 +5,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tools.documents import PASSAGE_CHARS
-from tools.rag_search import DEFAULT_TOP_K, NO_DOCUMENTS, index_hits, rank_hybrid, search_variants
+from tools.rag_search import (
+    DEFAULT_TOP_K,
+    NO_DOCUMENTS,
+    EmbeddingUnavailable,
+    index_hits,
+    rank_hybrid,
+    search_variants,
+)
 from tools.vector_index import VectorIndex, validate_metadatas
 from tools.vector_index import existing_document_count as _document_count
 from utils.secure_hash import hmac_sha256_hex
@@ -181,6 +188,10 @@ class RAGManager:
             if self.fallback_mode:
                 raise RuntimeError("Index unavailable")
             return self._query_index(query, top_k, filter_metadata, min_relevance)
+        except EmbeddingUnavailable:  # already logged with the reason
+            if raise_on_error:
+                raise
+            return []
         except Exception as exc:
             logger.error("RAG search failed (%s)", type(exc).__name__)
             if raise_on_error:

@@ -19,12 +19,15 @@ from cli.providers import (
     valid_model_name,
 )
 from cli.ui import confirm, console
-from tools.rag_search import DEFAULT_TOP_K, MAX_TOP_K
+from tools.rag_search import DEFAULT_TOP_K, MAX_TOP_K, EmbeddingUnavailable
 
 # Provider namespaces and Ollama registries can precede the model name.
 _MIN_MODEL_NAME_LENGTH = 2
 
 _UNSET = "N/A"
+
+# Answer that selects the English model shipped with the document search
+_BUILT_IN = "built-in"
 
 # Section defaults: written to config.json when the section is missing and
 # used as the per-key fallback of the prompts below.
@@ -374,6 +377,36 @@ def _edit_search_settings(config: dict) -> None:
     _prompt_choice(config, "search", "region", "de-de", "Search Region", "Region", _SEARCH_REGIONS)
 
 
+def _edit_embedding_model(config: dict) -> None:
+    """Prompt for the model of the document search. Only a model that answers is stored."""
+    current = config.get("rag", {}).get("ollama_embedding_model") or _BUILT_IN
+    console.print(
+        "[dim]Document search: the built-in model is trained on English. For other languages, "
+        "enter an installed Ollama model, e.g. qwen3-embedding:0.6b.[/dim]"
+    )
+    model = Prompt.ask("[cyan]Embedding Model[/cyan]", default=current).strip()
+    if not model or model == current:
+        return
+    if model != _BUILT_IN:
+        if not InputValidator.validate_model_name(model):
+            console.print(f"[red]Invalid model name, keeping {current}.[/red]")
+            return
+        from tools.ollama_embeddings import configured_encoder
+
+        console.print("[dim]Testing the model...[/dim]")
+        try:
+            configured_encoder({**config, "rag": {"ollama_embedding_model": model}})(["test"])
+        except EmbeddingUnavailable:
+            console.print(
+                f"[red]{model} did not answer, keeping {current}. Is Ollama running, "
+                f"and is the model installed (ollama pull {model})?[/red]"
+            )
+            return
+    config.setdefault("rag", {})["ollama_embedding_model"] = "" if model == _BUILT_IN else model
+    console.print(f"[green][OK] Embedding Model changed: {model}[/green]")
+    console.print("[dim]The next document search encodes stored documents again, which can take minutes.[/dim]")
+
+
 def _edit_rag_settings(config: dict) -> None:
     """Edit RAG settings interactively."""
     console.print("\n[bold cyan]=== RAG Settings ===[/bold cyan]")
@@ -381,12 +414,7 @@ def _edit_rag_settings(config: dict) -> None:
     rag = config.setdefault("rag", dict(_RAG_DEFAULTS))
     _ask_toggle(rag, "enabled", "Enable RAG? (y/n)", "RAG")
 
-    # rag.embedding_model is not used: tools/rag.py relies on the local
-    # built-in embedding model, so asking for it would only mislead.
-    console.print(
-        "[dim]Embeddings: local ONNX model (all-MiniLM-L6-v2), or the Ollama model in "
-        "rag.ollama_embedding_model in config.json.[/dim]"
-    )
+    _edit_embedding_model(config)
 
     _prompt_number(
         config, "rag", "top_k", _RAG_DEFAULTS["top_k"], f"Top K (Number of RAG documents, 1-{MAX_TOP_K})", "Top K",

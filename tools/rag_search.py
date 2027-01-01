@@ -13,12 +13,20 @@ DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
 NO_DOCUMENTS = "No relevant documents found."
 INDEX_ERROR = "Local document search failed. Check the RAG configuration and local index."
+EMBEDDING_ERROR = (
+    "Local document search failed. The embedding model does not answer. "
+    "Check that Ollama is running and the model is installed."
+)
 
 # Punctuation stripped from query tokens before keyword matching
 _TOKEN_PUNCTUATION = ".,!?;:\"'()[]{}"
 
 # Keyword-score bonus when the whole query occurs verbatim in a document
 _EXACT_PHRASE_BONUS = 0.15
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """The Ollama model in ``rag.ollama_embedding_model`` gave no usable answer. The index itself is fine."""
 
 
 def configured_top_k(config: dict) -> int:

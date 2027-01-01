@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Questions about local documents find passages with the exact file name, setting or version in the question (`breach_index.db`, `TOR_MODE`, `3.14`).
-- **Document search in other languages**: `rag.ollama_embedding_model` uses an installed Ollama model such as `qwen3-embedding:0.6b` instead of the built-in English one. See the [RAG guide](docs/guides/RAG_ANALYSIS.md#search-in-other-languages).
+- **Document search in other languages**: `rag.ollama_embedding_model` uses an installed Ollama model such as `qwen3-embedding:0.6b` instead of the built-in English one. `/settings` asks for it and tests it before storing it. If the model does not answer, searches and uploads say so instead of blaming the index. See the [RAG guide](docs/guides/RAG_ANALYSIS.md#search-in-other-languages).
 - Tables, code and link lists in newly uploaded documents are stored in smaller passages, because the model did not read the end of long ones. Documents uploaded earlier keep working; upload them again to benefit.
 - IP lookups no longer ask whois.net, which is offline and could delay each address by five seconds.
 - Reading an imprint or contact page with e-mail address and phone number no longer loads further contact pages.

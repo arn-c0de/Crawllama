@@ -10,6 +10,7 @@ from api.dependencies import ADMIN_READ, ADMIN_WRITE, get_principal_id
 from api.errors import http_errors, require_available
 from api.sessions import principal_file_name
 from tools.documents import IndexFull, UploadConflict, UploadEmpty, UploadPart
+from tools.rag_search import EMBEDDING_ERROR, EmbeddingUnavailable
 from tools.vector_index import VectorIndex
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -90,6 +91,8 @@ async def add_document(request: DocumentPart, principal_id: str = Depends(get_pr
             raise HTTPException(status.HTTP_409_CONFLICT, "The document upload is out of sync. Start it again.") from exc
         except UploadEmpty as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The file is empty") from exc
+        except EmbeddingUnavailable as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, EMBEDDING_ERROR) from exc
         except IndexFull as exc:
             raise HTTPException(
                 status.HTTP_507_INSUFFICIENT_STORAGE, "The document index is full. Delete documents first."
