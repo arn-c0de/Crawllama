@@ -21,9 +21,16 @@ _SPACE_BEFORE_PUNCT = re.compile(r"(?<!\s)\s+([.,;:!?])")
 # Dates ("15.01.2024", "2024-01-15") also match the loose phone patterns
 _DATE_LIKE = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}")
 
+# "0201/1234567", "+49 201 / 123 45 67": the area code must start with 0 or
+# follow a country code, so "2024/2025" is not a number
+_SLASH_PHONE = re.compile(
+    r"(?<![\d/])(?:\+\d{1,3}[ ]?(?:\(0\)[ ]?)?\d{2,5}|\(?0\d{2,5}\)?)[ ]?/[ ]?\d{3,}"
+    r"(?:[- ]\d{2,5}(?!\d|[.:/]\d)){0,4}"
+)
+
 _URL_RE = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
 
-# Default size limit for PDF/DOCX text extraction
+# Default size limit for DOCX text extraction
 _MAX_DOCUMENT_SIZE_MB = 20
 
 _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
@@ -282,8 +289,11 @@ class TextCleaner:
         ]
         # The patterns overlap; keep the longest match at each place, so that
         # "+49 30 12345678" does not also yield "12345678"
+        slash_matches = list(_SLASH_PHONE.finditer(text))
+        # Hidden from the loose patterns, which would join them with what follows
+        rest = _SLASH_PHONE.sub(lambda m: "|" * len(m.group(0)), text)
         matches = sorted(
-            (m for pattern in phone_patterns for m in re.finditer(pattern, text)),
+            [*slash_matches, *(m for pattern in phone_patterns for m in re.finditer(pattern, rest))],
             key=lambda m: (m.start(), -m.end()),
         )
         phones = []
@@ -354,36 +364,8 @@ def clean_whitespace(text: str) -> str:
 
 
 # ============================================================================
-# PDF and DOCX extraction (kept as standalone functions)
+# DOCX extraction (kept as a standalone function)
 # ============================================================================
-
-
-def extract_text_from_pdf(pdf_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB, max_pages: int | None = None) -> str:
-    """
-    Extract text from a PDF file using PyPDF2.
-    
-    Args:
-        pdf_path: Path to PDF file
-        max_size_mb: Maximum file size in MB
-        max_pages: Optional page limit
-        
-    Returns:
-        Extracted text content
-    """
-    if os.path.getsize(pdf_path) > mb_to_bytes(max_size_mb):
-        raise RuntimeError(f"PDF too large (>{max_size_mb}MB).")
-    try:
-        from PyPDF2 import PdfReader  # type: ignore
-    except ImportError:
-        raise RuntimeError("PyPDF2 not installed. Please add to requirements.txt.") from None
-    reader = PdfReader(pdf_path)
-    text = ""
-    pages = reader.pages
-    if max_pages is not None:
-        pages = pages[:max_pages]
-    for page in pages:
-        text += page.extract_text() or ""
-    return text
 
 
 def extract_text_from_docx(docx_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB) -> str:

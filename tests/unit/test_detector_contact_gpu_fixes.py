@@ -38,6 +38,17 @@ def test_contacts_keep_page_order_without_fragments():
     assert [phone.strip() for phone in info["phones"]] == ["+49 30 12345678", "(212) 555-0199"]
 
 
+@pytest.mark.parametrize(("text", "phones"), [
+    ("Tel. 0201/1234567.", ["0201/1234567"]),
+    ("Tel. 0201 / 123 45 67, Fax (0201) / 1234568", ["0201 / 123 45 67", "(0201) / 1234568"]),
+    ("Tel. +49 (0)201/1234567 12.05.2024", ["+49 (0)201/1234567"]),
+    ("Season 2024/2025, due 01/02/2024, page 10/1234567x", ["1234567"]),
+    ("https://x.de/0201/12345", []),
+])
+def test_area_code_before_a_slash_is_kept(text, phones):
+    assert [phone.strip() for phone in get_text_cleaner().extract_contact_info(text)["phones"]] == phones
+
+
 def test_missing_gpu_value_keeps_the_other_values(monkeypatch):
     output = "RTX 4090, 50, 1024, 24576, 60\nMX150, [N/A], 512, 2048, [Not Supported]\n"
     monkeypatch.setattr(system_monitor.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0, stdout=output))
