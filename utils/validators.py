@@ -18,14 +18,20 @@ from utils.singleton import lazy_singleton
 
 logger = logging.getLogger("crawllama")
 
+# The system resolver repeats a lost packet after 5 s. A shorter limit reports
+# healthy hosts as blocked.
+DNS_TIMEOUT = 6.0
+
 # Shared worker pool for DNS lookups with timeout. A per-call pool would not
 # only be wasteful (URL validation runs on every fetch, twice with the
 # rebinding re-check) — its `with` block also joins the worker on exit, so a
 # hung getaddrinfo would block the caller despite the future timeout.
+# A hung lookup keeps its worker for seconds after the caller gave up, so the
+# pool needs spare workers or lookups of healthy hosts time out in the queue.
 @lazy_singleton
 def _get_dns_executor() -> ThreadPoolExecutor:
     """Lazily create the shared DNS resolution worker pool."""
-    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="ssrf-dns")
+    return ThreadPoolExecutor(max_workers=16, thread_name_prefix="ssrf-dns")
 
 # Allowed URL schemes
 ALLOWED_SCHEMES = ["http", "https"]
@@ -129,7 +135,7 @@ def validate_url_ssrf_safe(
     url: str, 
     allowed_domains: list[str] | None = None,
     check_dns_rebinding: bool = True,
-    dns_timeout: float = 2.0
+    dns_timeout: float = DNS_TIMEOUT
 ) -> tuple[bool, str | None]:
     """
     Enhanced SSRF protection with DNS rebinding detection.
@@ -165,7 +171,7 @@ def validate_url_ssrf_safe_pinned(
     url: str,
     allowed_domains: list[str] | None = None,
     check_dns_rebinding: bool = True,
-    dns_timeout: float = 2.0,
+    dns_timeout: float = DNS_TIMEOUT,
 ) -> tuple[bool, str | None, str | None]:
     """
     Like :func:`validate_url_ssrf_safe`, but also returns the validated IP to
@@ -261,7 +267,10 @@ def _resolve_hostname_with_timeout(hostname: str, dns_timeout: float) -> list:
     future = _get_dns_executor().submit(
         socket.getaddrinfo, hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM
     )
-    return future.result(timeout=dns_timeout)
+    try:
+        return future.result(timeout=dns_timeout)
+    finally:
+        future.cancel()  # drops a lookup that is still queued
 
 
 def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
@@ -298,7 +307,7 @@ def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
     return None
 
 
-def resolve_public_addresses(hostname: str, dns_timeout: float = 2.0) -> list[str] | None:
+def resolve_public_addresses(hostname: str, dns_timeout: float = DNS_TIMEOUT) -> list[str] | None:
     """Resolve *hostname* for callers that only report on public hosts.
 
     Returns the addresses when every one is public, ``[]`` when the name does
@@ -353,7 +362,7 @@ def _validate_without_local_dns(hostname: str) -> tuple[bool, str | None]:
 
 
 def _validate_hostname_ips(
-    hostname: str, url: str, dns_timeout: float = 2.0
+    hostname: str, url: str, dns_timeout: float = DNS_TIMEOUT
 ) -> tuple[bool, str | None, str | None]:
     """
     Internal helper: Resolve hostname and validate all IPs are safe.

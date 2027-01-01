@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 
 import requests
 from ddgs import DDGS
-from ddgs.exceptions import DDGSException
 
 from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
 from tools.search_ranking import (
@@ -200,16 +199,13 @@ def _promote_domain_matches(
     return promoted + remaining
 
 
-def _is_empty_search(exc: Exception) -> bool:
-    """ddgs reports a successful search without hits as an exception."""
-    return type(exc) is DDGSException and str(exc) == "No results found."
-
-
 def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float = 1.0):
     """Run a DDGS operation with exponential-backoff retries.
 
     ``work`` is a zero-arg callable that performs the search and returns a list
     of result dicts. Returns that list, or ``None`` if every attempt failed.
+    Empty searches are repeated too: ddgs raises "No results found." when the
+    engines it asked refused the request (HTTP 202/403/429), and picks others next time.
     """
     delay = retry_delay
     for attempt in range(max_retries + 1):
@@ -218,9 +214,6 @@ def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float 
         except (ConnectionError, TimeoutError, OSError) as e:
             logger.warning(f"DDGS {label} connection error on attempt {attempt + 1}/{max_retries + 1}: {_describe_error(e)}")
         except Exception as e:
-            if _is_empty_search(e):
-                logger.info("DDGS %s returned no results", label)
-                return []
             logger.error(f"DDGS {label} failed with unexpected error: {_describe_error(e)}")
         if attempt < max_retries:
             logger.info(f"Retrying {label} in {delay}s...")

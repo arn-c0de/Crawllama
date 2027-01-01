@@ -1,18 +1,20 @@
 """Work that must not be repeated or serialized: searches, parsing, scans and probes."""
 import asyncio
+import socket
 import subprocess
 import sys
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
-from ddgs.exceptions import DDGSException, TimeoutException
+from ddgs.exceptions import DDGSException
 
 import tools.page_reader as page_reader
 import tools.web_search as web_search
 import utils.text_cleaner as text_cleaner
+import utils.validators as validators
 from core.cache import CacheManager
 from core.osint.company_intel import CompanyIntelligence
 from core.osint.domain_intel import DomainIntelligence
@@ -22,21 +24,47 @@ from core.osint.sources.manager import BreachManager
 from tools.search_options import search_workers
 
 
-@pytest.mark.parametrize("error,attempts,expected", [
-    (DDGSException("No results found."), 1, []),
-    (DDGSException("engine broke"), 3, None),
-    (TimeoutException("No results found."), 3, None),
-])
-def test_only_failed_searches_are_retried(monkeypatch, error, attempts, expected):
-    calls = []
+def test_hits_after_a_refused_search_are_kept(monkeypatch):
     monkeypatch.setattr(web_search.time, "sleep", lambda _: None)
+    search = Mock(side_effect=[DDGSException("No results found.")] * 2 + [[{"title": "hit"}]])
+    assert web_search._ddgs_with_retry(search, "search") == [{"title": "hit"}]
 
-    def search():
-        calls.append(1)
-        raise error
 
-    assert web_search._ddgs_with_retry(search, "search") == expected
-    assert len(calls) == attempts
+def _public_address(*args):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+
+def test_stalled_dns_lookups_do_not_block_other_hosts(monkeypatch):
+    release = threading.Event()
+
+    def lookup(host, *args):
+        if host.startswith("stalled"):
+            release.wait(5)
+        return _public_address()
+
+    monkeypatch.setattr(validators.socket, "getaddrinfo", lookup)
+    try:
+        for index in range(5):  # their workers stay busy after the timeout
+            assert validators._validate_hostname_ips(f"stalled{index}.example", "", dns_timeout=0.01)[0] is False
+        assert validators._validate_hostname_ips("a.example", "", dns_timeout=1) == (True, None, "93.184.216.34")
+    finally:
+        release.set()
+
+
+def test_dns_timeout_and_private_addresses_still_block(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(validators.socket, "getaddrinfo", lambda *args: release.wait(5))
+    started = time.monotonic()
+    try:
+        safe, error, address = validators._validate_hostname_ips("a.example", "", dns_timeout=0.2)
+    finally:
+        release.set()
+    assert (safe, address) == (False, None) and "timed out" in error
+    assert time.monotonic() - started < 2
+
+    private = [*_public_address(), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 0))]
+    monkeypatch.setattr(validators.socket, "getaddrinfo", lambda *args: private)
+    assert validators._validate_hostname_ips("a.example", "", dns_timeout=0.2)[0] is False
 
 
 PAGE = """<html><body>
