@@ -235,28 +235,6 @@ def test_failing_plugin_cleanup_still_unloads():
     assert module.__name__ not in sys.modules
 
 
-def test_registry_and_plugin_manager_stay_in_sync():
-    from core.plugins import get_plugin_manager as shared
-    from core.registry import GlobalRegistry
-    from core.registry import get_plugin_manager as registry_manager
-
-    before = registry_manager()
-    shared.cache_clear()
-    assert registry_manager() is shared() and registry_manager() is not before
-    current = registry_manager()
-    GlobalRegistry.clear("plugin_manager")
-    assert registry_manager() is shared() and registry_manager() is not current
-
-
-def test_registry_honors_explicit_plugin_manager_override(monkeypatch):
-    from core.registry import GlobalRegistry
-
-    monkeypatch.setattr(GlobalRegistry, "_instances", {})
-    manager = object()
-    GlobalRegistry.set("plugin_manager", manager)
-    assert GlobalRegistry.get("plugin_manager") is manager
-
-
 @pytest.mark.parametrize(("exception", "url_port", "use_proxy"), [
     ("8080", ":8080", False), ("8080", ":8443", True),
     ("443", "", False), ("8080", "", True),
@@ -448,25 +426,6 @@ def test_memory_phone_search_needs_a_phone_shaped_query(tmp_path):
     assert store.search("user12024@x.de")["phones"] == []
     assert store.search("bericht 12024")["phones"] == []
     assert len(store.search("030 1202 4123")["phones"]) == 1
-
-
-def test_registry_clear_shuts_plugins_down():
-    from core.plugins import get_plugin_manager as shared
-    from core.registry import GlobalRegistry
-
-    calls = []
-    shared.cache_clear()
-    assert not GlobalRegistry.has("plugin_manager")
-    assert "plugin_manager" not in GlobalRegistry.list_instances()
-    assert GlobalRegistry.get("plugin_manager") is shared()
-    assert GlobalRegistry.has("plugin_manager")
-    assert GlobalRegistry.list_instances().count("plugin_manager") == 1
-    shared().shutdown_all = lambda: calls.append("shutdown")
-    GlobalRegistry.clear("plugin_manager")
-    assert calls == ["shutdown"]
-    assert shared.peek() is None
-    assert not GlobalRegistry.has("plugin_manager")
-    assert "plugin_manager" not in GlobalRegistry.list_instances()
 
 
 @pytest.mark.parametrize("query,expected", [

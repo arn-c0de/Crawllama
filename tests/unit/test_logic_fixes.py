@@ -639,18 +639,6 @@ def test_email_discovery_skips_freemail_domain_and_subaddress():
     assert seen["domain"] == "siemens.com"
 
 
-def test_social_robots_403_disallows(monkeypatch):
-    import asyncio
-
-    from core.osint.social_intel import SocialIntelligence
-
-    intel = SocialIntelligence.__new__(SocialIntelligence)
-    intel._robots_cache, intel._robots_cache_ttl = {}, 3600
-    intel.user_agents, intel.session_timeout = ["UA"], 5
-    intel._fetcher = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=403, text=""))
-    assert asyncio.run(intel._check_robots_permission("https://x.example/u/max")) is False
-
-
 @pytest.mark.parametrize("raw, clean", [
     ("HTTPS://Example.com/path", "example.com"),
     ("example.com.", "example.com"),

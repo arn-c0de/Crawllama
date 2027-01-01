@@ -181,8 +181,6 @@ core/
 ├── fallback_manager.py        # Provider/model fallback orchestration
 ├── robustness.py              # Retry decorators & circuit-breaker helpers
 ├── plugin_manager.py          # Allowlisted, SHA-256-verified plugin manager
-├── lazy_loader.py             # Compatibility wrappers for UnifiedLoader
-├── registry.py                # Shared services and named factories
 ├── unified_loader.py          # Unified module & plugin loader
 ├── report_exporter.py         # Fernet-encrypted MD/TXT report export
 ├── telemetry.py               # OpenTelemetry-aligned no-op-by-default event sink
@@ -276,8 +274,6 @@ core/
 #### Lazy initialization
 
 Use `get_unified_loader()` to share tool instances and resources within the process.
-The registry delegates to the same loader, plugin manager and health accessors as the API.
-Calling `GlobalRegistry.clear("system_monitor")` detaches and stops the current monitor.
 
 Concurrent requests for the same tool or resource share one initialization attempt.
 The first caller supplies its arguments. Choose distinct resource names for different

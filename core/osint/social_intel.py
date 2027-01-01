@@ -16,7 +16,6 @@ import logging
 import re
 import time
 from urllib.parse import urlparse
-from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
 
@@ -24,6 +23,7 @@ from core.osint._common import DEFAULT_BROWSER_HEADERS, DEFAULT_USER_AGENTS, run
 from core.osint.query_parser import FREEMAIL_DOMAINS
 from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
 from utils.patterns import HTML_PARSER
+from utils.rate_limiter import ROBOTS_MAX_SIZE_MB, RobotsChecker
 from utils.safe_fetch import SafeFetcher
 from utils.sanitize import sanitize_for_logging
 from utils.workers import bounded_map
@@ -67,9 +67,8 @@ _CORPORATE_PLATFORMS = ('twitter', 'linkedin', 'facebook')
 _MAX_BIO_CHARS = 200
 _MAX_TITLE_CHARS = 50
 _REPORT_BIO_CHARS = 80
-# Response size limits (MB) for profile pages and robots.txt
+# Response size limit (MB) for profile pages
 _PROFILE_MAX_SIZE_MB = 5
-_ROBOTS_MAX_SIZE_MB = 0.5
 # Platforms probed at the same time. Platforms share no hosts, and the requests
 # to one platform stay sequential, so no host sees more load than before.
 _MAX_PARALLEL_PLATFORMS = 5
@@ -96,9 +95,7 @@ class SocialIntelligence:
         self.user_agents = DEFAULT_USER_AGENTS
         self.headers = dict(DEFAULT_BROWSER_HEADERS)  # copy: instances may extend it
         self._fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False)
-        # robots.txt cache: robots_url -> (fetched_at, parser or None on failure)
-        self._robots_cache: dict[str, tuple[float, RobotFileParser | None]] = {}
-        self._robots_cache_ttl = 3600  # seconds
+        self._robots = RobotsChecker(self.user_agents[0], fetch=self._fetch_robots)
         # Check LinkedIn API availability
         self.linkedin_api_ready = (
             _LINKEDIN_API_MODULE
@@ -548,49 +545,19 @@ class SocialIntelligence:
         return risk_indicators
 
     async def _check_robots_permission(self, url: str) -> bool:
-        """Check if robots.txt allows access to the URL (cached per host)."""
-        try:
-            parsed_url = urlparse(url)
-            robots_url = f"{parsed_url.scheme}://{parsed_url.netloc}/robots.txt"
+        """Check if robots.txt allows access to the URL (cached per host).
 
-            parser = await self._get_robots_parser(robots_url)
-            if parser is None:
-                return True  # No readable robots.txt: default to allowed
-            return parser.can_fetch(self.user_agents[0], url)
-
-        except Exception as e:
-            logger.debug(f"Robots.txt check failed for {url}: {e}")
-            return True  # Default to allowed if check fails
-
-    async def _get_robots_parser(self, robots_url: str) -> RobotFileParser | None:
-        """Fetch and cache the parsed robots.txt for a host (None = unavailable).
-
-        The shared transport validates redirects, limits the response size
-        and respects Tor mode. Failures are cached too.
+        An unavailable robots.txt forbids access, as for the crawler; only a
+        4xx answer such as 404 means that there are no rules.
         """
-        cached = self._robots_cache.get(robots_url)
-        if cached and time.time() - cached[0] < self._robots_cache_ttl:
-            return cached[1]
+        return await asyncio.to_thread(self._robots.can_fetch, url)
 
-        parser: RobotFileParser | None = None
-        try:
-            response = await asyncio.to_thread(
-                self._fetcher.get, robots_url, headers={'User-Agent': self.user_agents[0]},
-                timeout=self.session_timeout, max_size_mb=_ROBOTS_MAX_SIZE_MB, allow_client_errors=True,
-            )
-            if response is not None and response.status_code == 200:
-                parser = RobotFileParser()
-                parser.parse(response.text.splitlines())
-            elif response is not None and response.status_code in (401, 403):
-                # Same as urllib.robotparser / utils.rate_limiter.RobotsChecker:
-                # a protected robots.txt forbids everything
-                parser = RobotFileParser()
-                parser.disallow_all = True
-        except Exception as e:
-            logger.debug(f"robots.txt fetch failed for {robots_url}: {e}")
-
-        self._robots_cache[robots_url] = (time.time(), parser)
-        return parser
+    def _fetch_robots(self, robots_url: str):
+        """Download robots.txt through the shared transport (redirect checks, size limit, Tor)."""
+        return self._fetcher.get(
+            robots_url, headers={'User-Agent': self.user_agents[0]},
+            timeout=self.session_timeout, max_size_mb=ROBOTS_MAX_SIZE_MB, allow_client_errors=True,
+        )
 
     def _clean_title(self, title: str) -> str:
         """Clean and extract username from page title."""

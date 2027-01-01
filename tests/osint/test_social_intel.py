@@ -1,6 +1,7 @@
 """Tests for SocialIntelligence networking behavior (robots.txt caching)."""
 import time
-from types import SimpleNamespace
+
+import requests
 
 from core.osint.social_intel import SocialIntelligence
 
@@ -20,7 +21,10 @@ class _FakeFetcher:
         self.calls += 1
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(status_code=self.status, text=self.body)
+        response = requests.Response()
+        response.status_code = self.status
+        response._content = self.body.encode()
+        return response
 
 
 class TestRobotsCache:
@@ -40,17 +44,23 @@ class TestRobotsCache:
         assert await intel._check_robots_permission("https://example.com/private/y") is False
         assert intel._fetcher.calls == 1
 
-    async def test_fetch_failure_is_cached_and_allows(self):
+    async def test_fetch_failure_is_cached_and_forbids(self):
         intel = SocialIntelligence()
         intel._fetcher = _FakeFetcher(error=ConnectionError("unreachable"))
 
-        assert await intel._check_robots_permission("https://down.example/alice") is True
-        assert await intel._check_robots_permission("https://down.example/bob") is True
+        assert await intel._check_robots_permission("https://down.example/alice") is False
+        assert await intel._check_robots_permission("https://down.example/bob") is False
         assert intel._fetcher.calls == 1
+
+    async def test_missing_robots_txt_allows_and_server_error_forbids(self):
+        for status, allowed in ((404, True), (403, False), (503, False)):
+            intel = SocialIntelligence()
+            intel._fetcher = _FakeFetcher(status=status, body="")
+            assert await intel._check_robots_permission("https://example.com/alice") is allowed
 
     async def test_cache_expires_after_ttl(self):
         intel = SocialIntelligence()
-        intel._robots_cache_ttl = 0.01
+        intel._robots.cache_ttl = 0.01
         intel._fetcher = _FakeFetcher()
 
         await intel._check_robots_permission("https://example.com/alice")

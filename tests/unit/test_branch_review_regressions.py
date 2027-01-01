@@ -194,20 +194,6 @@ def test_latest_model_use_replaces_exit_policy(monkeypatch, keep_alive, unload_o
     assert post.call_args.kwargs["json"] == {"model": "other", "keep_alive": 0}
 
 
-def test_registered_plugin_manager_factory_provides_singleton(monkeypatch):
-    from core.registry import GlobalRegistry
-
-    monkeypatch.setattr(GlobalRegistry, "_factories", GlobalRegistry._factories.copy())
-    monkeypatch.setattr(GlobalRegistry, "_delegated", GlobalRegistry._delegated.copy())
-    monkeypatch.setattr(GlobalRegistry, "_instances", {})
-    GlobalRegistry.register_factory("plugin_manager", object)
-    manager = GlobalRegistry.get("plugin_manager")
-    assert GlobalRegistry.get("plugin_manager") is manager
-    assert GlobalRegistry.has("plugin_manager")
-    GlobalRegistry.clear("plugin_manager")
-    assert GlobalRegistry.get("plugin_manager") is not manager
-
-
 @pytest.mark.parametrize("name", ["local_web_search", "local_wiki", "local_rag"])
 def test_missing_plugin_never_dispatches_builtin(monkeypatch, name):
     from core.agent.tools_flow import ToolsFlow

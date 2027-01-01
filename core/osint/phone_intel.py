@@ -20,7 +20,6 @@ logger = logging.getLogger("crawllama")
 # Try to import phonenumbers library (optional)
 try:
     import phonenumbers
-    from phonenumbers import carrier, geocoder
     PHONENUMBERS_AVAILABLE = True
     logger.info("phonenumbers library available")
 except ImportError:
@@ -153,6 +152,9 @@ class PhoneIntelligence:
         results = self._empty_result(phone, region)
 
         try:
+            # Loaded on first use: their lookup tables take about half a second
+            from phonenumbers import carrier, geocoder
+
             # Auto-detect region for national format numbers
             parse_region = region
             normalized = self._normalize_phone(phone)

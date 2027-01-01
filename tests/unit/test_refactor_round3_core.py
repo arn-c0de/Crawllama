@@ -1,7 +1,6 @@
 """Tests for the helpers introduced in the third core-services refactoring round."""
 import importlib.util
 import json
-import warnings
 from pathlib import Path
 
 import pytest
@@ -135,30 +134,6 @@ def test_cache_locate_reports_memory_hit_and_missing_file(tmp_path):
     cache._mem_cache.clear()
     assert cache._locate("present", emit_miss=False)[0] is False
     assert cache.get("present") == {"a": 1}
-
-
-def test_lazy_loader_wrappers_keep_warning_texts():
-    from core import lazy_loader
-
-    expected = {
-        lazy_loader.LazyLoader: "LazyLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-        lazy_loader.ToolLoader: "ToolLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-        lazy_loader.PluginLoader: "PluginLoader is deprecated. Use UnifiedLoader from core.unified_loader instead.",
-    }
-    for factory, message in expected.items():
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            factory()
-        assert [str(w.message) for w in caught] == [message]
-        assert caught[0].filename == __file__
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        lazy_loader.get_tool_loader()
-    assert str(caught[0].message) == (
-        "get_tool_loader() is deprecated. Use get_unified_loader() from core.unified_loader instead."
-    )
-    assert caught[0].filename == __file__
 
 
 def test_health_dashboard_script_dashboard_table():

@@ -37,33 +37,6 @@ def test_unified_loader():
     print("\n🎉 All UnifiedLoader tests passed!")
 
 
-def test_backwards_compatibility():
-    """Test backwards compatibility with old APIs."""
-    print("\n🧪 Testing Backwards Compatibility...")
-    
-    import warnings
-    
-    # Suppress deprecation warnings for this test
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        
-        from core.lazy_loader import get_plugin_loader, get_tool_loader
-        
-        # Test old tool loader
-        tool_loader = get_tool_loader()
-        if tool_loader is None:
-            raise AssertionError("❌ get_tool_loader() failed")
-        print("✅ get_tool_loader() works (deprecated)")
-
-        # Test old plugin loader
-        plugin_loader = get_plugin_loader()
-        if plugin_loader is None:
-            raise AssertionError("❌ get_plugin_loader() failed")
-        print("✅ get_plugin_loader() works (deprecated)")
-    
-    print("✅ Backwards compatibility maintained!")
-
-
 def test_plugin_manager_integration():
     """Test PluginManager integration with UnifiedLoader."""
     print("\n🧪 Testing PluginManager Integration...")
@@ -89,7 +62,6 @@ def test_plugin_manager_integration():
 if __name__ == "__main__":
     try:
         test_unified_loader()
-        test_backwards_compatibility()
         test_plugin_manager_integration()
         
         print("\n" + "="*50)
