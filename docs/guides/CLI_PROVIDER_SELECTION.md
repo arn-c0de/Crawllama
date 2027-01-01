@@ -1,213 +1,47 @@
 # Cloud LLM Provider Selection in CLI Settings
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-29 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-## Overview
+Switch between Ollama and the cloud providers from the interactive CLI. SDK installation, API keys, model overview and Python usage are described in [CLOUD_LLM_INTEGRATION.md](CLOUD_LLM_INTEGRATION.md).
 
-You can switch between local (Ollama) and cloud LLM providers directly from the interactive CLI `/settings` menu (`cli/settings_editor.py`).
+## Switch the Provider
 
-## Usage
+1. Install the provider's extra and set its API key in `.env` (not needed for Ollama).
+2. Start interactive mode with `./run.sh` and enter `/settings`.
+3. Confirm that you want to change the settings and choose the category `llm`.
+4. Answer the prompts:
 
-### 1. Open the settings menu
+   ```text
+   LLM Provider [ollama/openai/anthropic/groq] (ollama): groq
+   LLM Model (llama-3.3-70b-versatile):
+   Temperature (0.0-1.0) (0.7):
+   Max Tokens / Context Size (1000-32000) (16000): 4096
+   ```
 
-```bash
-python main.py
-```
+5. Confirm "Save settings?" and "Restart agent to apply changes?".
 
-Running `main.py` without a query starts interactive mode. In interactive mode:
+After a provider change, the CLI proposes the default model of the new provider. Namespaced names such as `openai/gpt-oss-20b` are accepted. For Ollama it also lists the installed models.
 
-```text
- /settings
-```
+To change only the model, use `/model <name>`. It saves the choice and restarts the agent. With Ollama, `/model` without a name lists the installed models, and models that are not installed are refused.
 
-### 2. Select the LLM category
+## Prompts in Detail
 
-```text
-Which category do you want to change?
-> llm
-```
+- **Temperature:** 0.0–0.3 for factual answers (OSINT, research), 0.4–0.7 balanced, 0.8–1.0 creative. Claude models that reject this parameter do not receive it.
+- **Max Tokens / Context Size:** This sets `llm.max_tokens`, the maximum length of an answer. The context window is a separate setting, `llm.context_window`. The CLI recommends 10k–16k for an RTX 3080 or better, 6k–8k for an RTX 3060/3070 and 2k–4k on a CPU.
+- **Automatic limits:** If `max_tokens` still has the default of the other provider type, CrawlLama adjusts it together with the context limits. See [Automatic token limits](CONFIG_REFERENCE.md#automatic-token-limits).
 
-### 3. Select a provider
+## Saving and Restarting
 
-```text
-=== LLM Settings ===
-
-Available providers:
- • ollama - Local models (no API key required)
- • openai - OpenAI GPT models (API key required)
- • anthropic - Anthropic Claude models (API key required)
- • groq - Groq fast inference (API key required, free tier available)
-
-LLM Provider [ollama]: groq
-[OK] Provider changed: groq
-Warning: Groq requires an API key.
-Set GROQ_API_KEY in your .env file.
-```
-
-### 4. Select a model
-
-When you switch providers, the CLI proposes the new provider’s default model. You can also enter a namespaced model such as `openai/gpt-oss-20b`.
-
-Ollama:
-
-```text
-Ollama models: qwen3:8b, qwen3:4b, deepseek-r1:8b, llama3.1:8b
-LLM Model [qwen3:8b]: deepseek-r1:8b
-```
-
-OpenAI:
-
-```text
-OpenAI Models: gpt-4o-mini (fast, cheap), gpt-4o, gpt-4.1, gpt-4.1-mini
-LLM Model [gpt-4o-mini]: gpt-4o
-```
-
-Anthropic:
-
-```text
-Anthropic Models: claude-opus-4-8 (most capable), claude-sonnet-4-6 (balanced), claude-haiku-4-5 (fast, cheap)
-LLM Model [claude-opus-4-8]: claude-sonnet-4-6
-```
-
-Groq:
-
-```text
-Groq Models: llama-3.3-70b-versatile, llama-3.1-8b-instant, openai/gpt-oss-20b
-LLM Model [llama-3.3-70b-versatile]: llama-3.1-8b-instant
-```
-
-### 5. Save settings
-
-```text
-Save settings? (y/n) [y]: y
-[OK] Configuration saved: config.json
-
-Restart agent to apply changes? (y/n) [y]: y
-[cyan]Reloading configuration...[/cyan]
-[cyan]Reinitializing agents...[/cyan]
-```
-
-Declining the save prompt discards your edits. If saving fails, the current session keeps its settings and the CLI skips the restart.
-If new agents cannot start after a successful save, the running clients keep
-their previous configuration. The new settings remain on disk. Correct the
-configuration and run `/restart` to try again. If you request a session save
-before `/restart` and it fails, the CLI keeps the conversation open.
-
-The CLI applies your edits to the latest contents of the file selected with `--config`. A temporary `--model` selection stays local to the session when you save unrelated settings. Saving a different model through `/model` or `/settings` ends that override.
-
-## API Key Setup
-
-### Method 1: `.env` file
-
-Edit `.env` in the project root:
-
-```bash
-# OpenAI
-OPENAI_API_KEY=sk-proj-your_key_here
-
-# Anthropic
-ANTHROPIC_API_KEY=sk-ant-your_key_here
-
-# Groq
-GROQ_API_KEY=gsk_your_key_here
-```
-
-### Method 2: Interactive setup
-
-```bash
-python main.py --setup-keys
-```
-
-Then follow the prompts for secure API key setup.
-
-## Provider Comparison
-
-| Provider | Speed | Cost | Setup | Recommended For |
-|----------|-------|------|-------|-----------------|
-| Ollama | Fast (local) | Free | Simple | Development, privacy-focused workflows |
-| Groq | Very fast | Free tier available | API key | Production workloads focused on latency |
-| Anthropic (Claude) | Fast | Paid | API key | Production workloads focused on output quality |
-| OpenAI (GPT) | Fast–Medium | Paid | API key | General & complex reasoning tasks |
-
-## Best Practices
-
-### Choose provider by use case
-
-- Development and testing: Ollama (`qwen3:8b`, `qwen3:4b`)
-- Production with speed priority: Groq (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`)
-- Production with quality priority: Anthropic (`claude-sonnet-4-6`, `claude-opus-4-8`)
-- Complex tasks: OpenAI (`gpt-4o`, `gpt-4.1`) or Anthropic (`claude-opus-4-8`)
-
-### Temperature settings
-
-```text
-Temperature (0.0-1.0) [0.7]:
-```
-
-- 0.0-0.3: Deterministic, factual responses (useful for OSINT and research)
-- 0.4-0.7: Balanced output (recommended default)
-- 0.8-1.0: Creative output (brainstorming and ideation)
-
-### Context size
-
-```text
-Max Tokens / Context Size (1000-32000) [16000]:
-```
-
-- Larger context enables broader multi-source synthesis
-- Cloud provider usage costs can increase with larger context windows
-- RTX 3080-class hardware: 16K-32K is typically practical
-- Smaller GPUs: 4K-8K is typically more stable
+- Declining the save prompt discards your edits. If saving fails, the session keeps its settings and the CLI skips the restart.
+- If the new agents cannot start after a successful save, the running clients keep their previous configuration. The new settings remain on disk: correct them and run `/restart`.
+- If you ask `/restart` to save the session and that fails, the restart is cancelled and the conversation stays open.
+- Edits are applied to the latest contents of the file selected with `--config`.
+- A model set with `--model` is temporary and is not written when you save unrelated settings. Saving a different model through `/model` or `/settings` ends the override.
 
 ## Troubleshooting
 
-### "API key not found"
-
-1. Check `.env`:
-
-```bash
-cat .env | grep API_KEY
-```
-
-2. Verify dotenv loading:
-
-```bash
-python -c "from dotenv import load_dotenv; load_dotenv(); import os; print(os.getenv('GROQ_API_KEY'))"
-```
-
-### "Invalid API key"
-
-1. Verify key format:
-- OpenAI: `sk-proj-...`
-- Anthropic: `sk-ant-...`
-- Groq: `gsk_...`
-
-2. Validate the key in the provider dashboard.
-
-3. Do not wrap keys in quotes in `.env`:
-
-```bash
-# Incorrect
-GROQ_API_KEY="gsk_..."
-
-# Correct
-GROQ_API_KEY=gsk_...
-```
-
-### Provider switch does not apply
-
-1. Restart the agent after changing provider.
-2. For cloud providers, install required SDK extras with `uv`:
-
-```bash
-uv sync --extra openai --extra anthropic --extra groq
-```
-
-## Additional Resources
-
-- Cloud LLM integration guide: [CLOUD_LLM_INTEGRATION.md](CLOUD_LLM_INTEGRATION.md)
-- API key setup and security policies: [SECURITY.md](../../SECURITY.md)
-- Provider dashboards:
- - [OpenAI Platform](https://platform.openai.com/)
- - [Anthropic Console](https://console.anthropic.com/)
- - [Groq Console](https://console.groq.com/)
+| Problem | Solution |
+|---------|----------|
+| API key not found or invalid | See [Cloud LLM troubleshooting](CLOUD_LLM_INTEGRATION.md#troubleshooting) |
+| Agent does not restart after switching | Install the SDK: `uv sync --extra openai` (or `anthropic`, `groq`). Name every extra you use in the same command |
+| Provider change has no effect | Run `/restart` |

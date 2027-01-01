@@ -1,38 +1,23 @@
-# CodeQL Pre-commit Hook Installation
+# CodeQL Git Hooks
 
-## Automatic Installation
+The `pre-commit` and `pre-push` hooks run a CodeQL security scan of the Python code before each commit and each push. They abort on findings of level `error`, when CodeQL fails, or when there is no readable report (`scripts/check_sarif.py`, needs Python), and write the details to `codeql-results.sarif` in the repository root.
 
-### Windows:
-```powershell
-.\scripts\install-hooks.bat
-```
+If the CodeQL CLI is not on your PATH, the hooks print a warning and let the commit or push through. Download it from the [CodeQL releases](https://github.com/github/codeql-cli-binaries/releases).
 
-### Linux/Mac:
+## Installation
+
+- **Linux/macOS:** `./scripts/install-hooks.sh`
+- **Windows:** `.\scripts\install-hooks.bat`
+
+The scripts overwrite existing `pre-commit` and `pre-push` hooks in `.git/hooks/`. To install manually:
+
 ```bash
-./scripts/install-hooks.sh
+cp .git-hooks/pre-commit .git-hooks/pre-push .git/hooks/
+chmod +x .git/hooks/pre-commit .git/hooks/pre-push
 ```
 
-## Manual Installation
+On Windows, run the `cp` command in Git Bash. The `.bat` files are native variants that the install scripts copy alongside.
 
-### Windows:
-```powershell
-copy .git-hooks\pre-commit.bat .git\hooks\pre-commit
-```
+## Bypassing
 
-### Linux/Mac:
-```bash
-cp .git-hooks/pre-commit .git/hooks/pre-commit
-chmod +x .git/hooks/pre-commit
-```
-
-## Features
-
-- Automatic CodeQL security scanning before each commit and before each push
-- Blocks commits/pushes with high severity security issues
-- Can be bypassed with `git commit --no-verify` or `git push --no-verify` if needed
-- Provides SARIF output for detailed analysis
-
-## Requirements
-
-- CodeQL CLI must be installed and in PATH
-- Download from: https://github.com/github/codeql-cli-binaries/releases
+Use `git commit --no-verify` or `git push --no-verify` to skip the scan.

@@ -1,215 +1,114 @@
 # Company History Intelligence — Implementation Plan
 
-> **Status:** Planned (Not Implemented) | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Planned (Not Implemented) | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Target module:** `core/osint/company_history.py`
-**Related:** [`COMPANY_INTELLIGENCE.md`](COMPANY_INTELLIGENCE.md)
+**Target module:** `core/osint/company_history.py` | **Related:** [Company Intelligence](COMPANY_INTELLIGENCE.md)
 
----
+## Goal
 
-## Context
-
-CrawlLama already has a **Company Intelligence** module (`core/osint/company_intel.py`) that
-builds a *present-day* OSINT report for a firm (business signals, leadership, structure, risk)
-and enriches the likely official domain via `DomainIntelligence`. It has no **temporal**
-dimension: it cannot see previous websites, past leadership, discontinued products, rebrandings,
-or old legal/contact info.
-
-This feature adds a **historical** counterpart: retrieve archived snapshots of a company's site
-from the Internet Archive (Wayback Machine), diff them across time, and produce a structured,
-sourced, confidence-scored **change timeline** — with verified facts (directly observed in a
-snapshot) kept separate from inferred changes (interpreted, e.g. "likely rebranding").
-
-**Proposed usage**
+[Company Intelligence](COMPANY_INTELLIGENCE.md) reports only the present state. This feature adds history: load archived snapshots of a company website from the Wayback Machine, compare them and produce a timeline of changes such as rebranding, leadership, products, and contact or legal details. Every event has a date, sources and a confidence value.
 
 ```text
-company-history:"Example Corp" from:2015 to:2026
+archive-coverage:"Example Corp"                     # which years have snapshots
+company-history:"Example Corp" from:2015 to:2026    # timeline
 ```
 
-**Design decisions (confirmed):**
-- **Archive source:** Wayback only *now*, behind a small pluggable `ArchiveProvider` interface
-  so archive.today / Common Crawl can be added later without touching diff/timeline logic.
-- **Inference:** deterministic heuristics produce *verified facts*; an **optional, off-by-default**
-  LLM pass labels *inferred changes*. Tests stay fully network-free and it works with no LLM backend.
+**Decisions**
 
-The design mirrors the existing company-intel feature so it slots into the same routing, caching,
-rate-limiting, REST, CLI, test, and docs conventions.
+- **Archive:** only Wayback at first, behind an `ArchiveProvider` interface so that archive.today or Common Crawl can follow without changes to the comparison.
+- **Inference:** fixed rules produce *verified facts* (seen directly in a snapshot). An optional language model pass, off by default, adds *inferred changes* (such as "likely rebranding"). The two are always kept apart.
+- The feature works without a language model, needs no API key, and its tests need no network.
 
----
+## Existing Code to Reuse
 
-## Architecture & reuse
-
-Layering already in the repo (reuse, don't reinvent):
-
-| Concern | Reuse |
+| Concern | Code |
 | --- | --- |
-| HTTP (SSRF-safe, rate-limited, robots, circuit breaker) | `utils/safe_fetch.py` → `SafeFetcher` / `safe_get`, pinned via `allowed_domains={"web.archive.org"}` + `requests_per_second` |
-| Caching (TTL + LRU, JSON) | `core/cache.py` → `CacheManager` — cache CDX listings + parsed extractions, **never raw HTML** |
-| Safe HTML parsing | `beautifulsoup4` (already a core dep) + `utils/text_cleaner.py` |
-| Company/domain helpers | `core/osint/company_intel.py`: `_pick_likely_company_domain`, `_extract_leadership`, `_extract_host`, `_url_matches_domain`, `extract_company_name`, `_extract_inline_operator` |
-| Operator parsing | `core/osint/query_parser.py` → `SearchQuery` + `OSINTQueryParser` |
-| Routing seam | `core/agent/tools_flow.py` (`check_company_osint_intent` → `handle_company_query`), `core/agent/osint_flow.py` (`handle_company_query`, `_save_company_session`) |
-| REST pattern | `api/models.py` (`CompanyOSINTRequest`) + `api/routers/osint.py` (`/osint/company`) (validators, `sanitize_query`, `asyncio.to_thread`, sanitized errors) |
-| Test pattern | `tests/osint/test_company_intel.py` (monkeypatch search/fetch — no live net) |
+| HTTP with SSRF protection, rate limit, robots and circuit breaker | `SafeFetcher` in `utils/safe_fetch.py` with `allowed_domains={"web.archive.org"}` and `requests_per_second` |
+| Cache | `CacheManager` in `core/cache.py`: cache snapshot lists and extracted data, **never raw HTML** |
+| HTML parsing | `beautifulsoup4` and `utils/text_cleaner.py` |
+| Parallel work | `parallel_map` in `utils/parallel_search.py` |
+| Company and domain helpers | `core/osint/company_intel.py`: `_pick_likely_company_domain`, `_extract_leadership`, `_extract_host`, `_url_matches_domain`, `extract_company_name`, `_extract_inline_operator` |
+| Operators | `SearchQuery` and `OSINTQueryParser` in `core/osint/query_parser.py` |
+| Routing | `check_company_osint_intent` in `core/agent/tools_flow.py`; `handle_company_query` and `_save_company_session` in `core/agent/osint_flow.py` |
+| REST | `CompanyOSINTRequest` in `api/models.py` and `/osint/company` in `api/routers/osint.py` |
+| Tests | `tests/osint/test_company_intel.py` (mocked search) |
 
----
+## New Files
 
-## New files
+### `core/osint/archive_provider.py`
 
-### 1. `core/osint/archive_provider.py`
-- `class ArchiveProvider` (interface): `list_snapshots(url, from_year, to_year) -> list[Snapshot]`,
-  `fetch_snapshot(snapshot) -> str | None`.
-- `@dataclass Snapshot`: `timestamp` (YYYYMMDDhhmmss), `original_url`, `mimetype`, `statuscode`,
-  `digest`, `archive_url` (permalink), `provider` name.
-- `class WaybackProvider(ArchiveProvider)`:
-  - **CDX listing:** `GET http://web.archive.org/cdx/search/cdx` with
-    `output=json`, `fl=timestamp,original,mimetype,statuscode,digest`,
-    `filter=statuscode:200`, `filter=mimetype:text/html`, `collapse=timestamp:6`
-    (≈one snapshot per year), `from=`/`to=` (YYYY), bounded `limit`.
-  - **Snapshot fetch:** `http://web.archive.org/web/<timestamp>id_/<original_url>` — the `id_`
-    suffix returns raw archived bytes without Wayback's rewriting/toolbar (cleaner + safer to diff).
-  - **Coverage listing (cheap, no snapshot fetch):** `coverage(url) -> ArchiveCoverage` — a single
-    lightweight CDX call over the *full* range (no `from`/`to`) returning **which years have
-    snapshots and how many**, plus first/last capture. Uses CDX aggregation params so no HTML is
-    downloaded: `fl=timestamp`, `collapse=timestamp:4` for the year buckets, and a separate
-    `showNumPages`/count pass (or client-side count of the collapsed rows) for per-year totals.
-  - Uses a **dedicated `SafeFetcher(allowed_domains={"web.archive.org"}, requests_per_second=…)`**.
-  - Bounds: max snapshots per run, max response bytes, per-run wall-clock cap (all config-driven).
-  - CDX/JSON parsing is pure + unit-testable (first row is the header).
+- `Snapshot`: `timestamp` (YYYYMMDDhhmmss), `original_url`, `mimetype`, `statuscode`, `digest`, `archive_url`, `provider`.
+- `ArchiveCoverage`: `domain`, `first_snapshot`, `last_snapshot`, `total_snapshots`, `years: dict[int, int]`, `provider`. JSON-serializable.
+- `ArchiveProvider`: `list_snapshots(url, from_year, to_year) -> list[Snapshot]`, `fetch_snapshot(snapshot) -> str | None`, `coverage(url) -> ArchiveCoverage`.
+- `WaybackProvider`:
+  - **List:** `https://web.archive.org/cdx/search/cdx` with `output=json`, `fl=timestamp,original,mimetype,statuscode,digest`, `filter=statuscode:200`, `filter=mimetype:text/html`, `from=`, `to=`, a bounded `limit`, and `collapse=timestamp:4` for about one snapshot per year (`timestamp:6` gives one per month). The first JSON row is the header.
+  - **Fetch:** `https://web.archive.org/web/<timestamp>id_/<original_url>`. The `id_` suffix returns the original content without Wayback's toolbar and rewriting.
+  - **Coverage:** queries the full range without downloading HTML. `collapse=timestamp:4` shows which years exist but keeps only one row per year, so real per-year counts need a less collapsed or paginated query.
+  - **Bounds from the configuration:** snapshots per run, response bytes, total run time.
 
-- `@dataclass ArchiveCoverage`: `domain`, `first_snapshot` (date), `last_snapshot` (date),
-  `total_snapshots`, `years: dict[int, int]` (year → snapshot count), `provider`. JSON-serializable.
+### `core/osint/company_history.py`
 
-### 2. `core/osint/company_history.py`
-- `class CompanyHistoryIntelligence` (config dict like `CompanyIntelligence`):
-  - `is_history_intent(query) -> bool` — true on `company-history:` operator or natural phrases
-    ("history of", "historical", "previous website", "rebranding", "über die Jahre", "im laufe der jahre").
-  - `is_coverage_intent(query) -> bool` — true on `archive-coverage:` operator or phrases like
-    "which years", "welche jahre", "available snapshots", "verfügbare snapshots", "wann archiviert".
-  - `list_coverage(company_name, domain=None) -> dict` — resolve the domain, call
-    `provider.coverage()`, and return the `ArchiveCoverage` payload. **Discovery step**: run this
-    first when the available date range is unknown, then pick a `from:`/`to:` window for the full diff.
-  - `format_coverage(coverage) -> str` — compact markdown: first/last capture, total, and a
-    per-year table/sparkline of snapshot counts (e.g. `2004 ▏3   2005 ▍12   …`).
-  - `analyze(company_name, domain=None, from_year=None, to_year=None, ...) -> dict` — resolve domain
-    (reuse company-intel domain pick / memory), list snapshots, fetch+extract, diff, build timeline.
-    If `from_year`/`to_year` are omitted, auto-discover the full available range via `coverage()`
-    first (then clamp to the configured max snapshot budget).
-  - `_extract_snapshot(html, snapshot) -> dict` — BeautifulSoup: title, meta description, visible
-    text (scripts/styles stripped), headings, outbound domains, emails/phones (regex), imprint/legal
-    block, leadership names (reuse `_extract_leadership`), product/service tokens. Size-capped.
-  - `_build_timeline(extractions, current) -> list[TimelineEvent]` — diff consecutive snapshots
-    (+ current live page via existing DomainIntelligence/page reader) into events:
-    `rebrand | domain-change | leadership | product | contact | legal`. Each event:
-    `date, category, description, sources[archive permalinks], confidence, kind: verified|inferred`.
-  - `_score_confidence(...)` — factors: statuscode 200, digest actually changed (not identical),
-    number of corroborating snapshots, direct-observation vs pattern-match.
-  - `_infer_changes(...)` — **optional** LLM pass (guarded by `history.use_llm`, default False),
-    reusing `core.llm_client`; produces `kind="inferred"` events only. Off ⇒ heuristic-only.
-  - `format_report(data) -> str` — markdown like company-intel, with **explicit** "✅ Verified facts"
-    and "≈ Inferred changes" sections, each event showing date, source permalink(s), confidence.
-- `@dataclass TimelineEvent` (JSON-serializable via `asdict`).
+`CompanyHistoryIntelligence(config)`; add it to `_EXPORTS` in `core/osint/__init__.py`.
 
-### 3. `tests/osint/test_company_history.py`
-Network-free (monkeypatch provider `list_snapshots`/`fetch_snapshot`):
-- intent detection (history + coverage); operator parse (`company-history:"Example Corp" from:2015 to:2026`,
-  `archive-coverage:"Example Corp"`);
-- CDX JSON → `Snapshot` parsing (incl. header row, bad rows);
-- CDX JSON → `ArchiveCoverage` (per-year counts, first/last, empty-domain case);
-- HTML → extraction (fixture HTML); two-snapshot diff → expected events;
-- confidence scoring + verified/inferred separation; report formatting;
-- year clamping (Wayback starts 1996; upper bound = current year).
-
-### 4. `docs/osint/COMPANY_HISTORY.md`
-Mirror `docs/osint/COMPANY_INTELLIGENCE.md`: quick-start prompts, integration flow, public API,
-operators, config keys, safety notes.
-
----
-
-## Modified files
-
-### `core/osint/query_parser.py`
-- Add fields to `SearchQuery`: `company_history: str | None`, `year_from: int | None`,
-  `year_to: int | None`.
-- Add operators: `company-history:(?:"([^"]+)"|([^\s]+))`, `archive-coverage:(?:"([^"]+)"|([^\s]+))`,
-  `from:(\d{4})`, `to:(\d{4})`. (`from`/`to` map to `year_from`/`year_to`; only meaningful
-  alongside a history query.) Add `archive_coverage: str | None` field for the coverage/discovery mode.
-- Wire into `parse()` next to the existing `_extract_*_operator` calls.
-
-### `core/agent/tools_flow.py`
-- `check_company_history_intent(query)` → `CompanyHistoryIntelligence.is_history_intent(query)`.
-- `check_archive_coverage_intent(query)` → `CompanyHistoryIntelligence.is_coverage_intent(query)`.
-- In `query_with_tools`, route **coverage intent first** (cheapest, discovery), then history intent,
-  then the plain company check — most-specific → least-specific.
-
-### `core/agent/osint_flow.py`
-- `handle_company_history_query(query)` — parse operator/inline hints, run analysis, format,
-  persist likely domain + a `type: "company_history"` session entry (mirror
-  `handle_company_query` / `_save_company_session`). Guard imports with the existing
-  `safe_execute` pattern.
-- Add the thin `agent._handle_company_history_query` delegator where `_handle_company_osint_query`
-  lives (grep `_handle_company_osint_query` in `core/agent/agent.py`).
-
-### `api/models.py` & `api/routers/osint.py`
-- `class CompanyHistoryRequest(BaseModel)` (in `api/models.py`): `company_name`, optional `domain`, `from_year`,
-  `to_year`, `region`, `lang` — reuse the `CompanyOSINTRequest` validators; add year validators
-  (int, 1996 ≤ y ≤ current year).
-- `POST /osint/company/history` (in `api/routers/osint.py`, with `Depends(check_rate_limit)`): synthesize a
-  `company-history:"…" from:… to:…` query, run via `asyncio.to_thread(...)`, return
-  `{status, company_name, domain, timeline:[…structured…], report, elapsed_time}`. Sanitized error
-  handling identical to `osint_company`.
-- `GET /osint/company/history/coverage` (query params `company_name`, optional `domain`): the
-  **discovery** endpoint — returns the `ArchiveCoverage` payload
-  `{status, domain, first_snapshot, last_snapshot, total_snapshots, years:{…}, report}` so a
-  client can see which years exist before requesting the full diff. Cheap (one CDX call, no HTML).
-
-### `cli/commands.py` & `main.py`
-- History + coverage natural-language queries already flow through `_is_osint_query` → agent routing
-  once `tools_flow` handles them; add help/usage lines in `cli/commands.py` for the `company-history:` and
-  `archive-coverage:` operators next to the existing OSINT operator help (show that
-  `archive-coverage:"X"` lists which years have snapshots).
-
-### `README.md` / `CHANGELOG.md` / `_version.py`
-- Add feature bullet under OSINT features; changelog entry; version bump per repo convention.
-
----
-
-## Safety (aligns with the repo's recent CodeQL/Bandit hardening)
-- **SSRF:** archive fetches restricted to `web.archive.org` via a domain-pinned `SafeFetcher`.
-- **Safe HTML:** BeautifulSoup only (no eval/exec), scripts/styles stripped, response byte cap,
-  snapshot-count cap, per-run time cap.
-- **Input:** reuse `sanitize_query` + regex validators for company/domain/year; years clamped.
-- **Politeness:** dedicated rate limiter (default ~1 rps) + `CacheManager` so re-runs don't re-hit IA.
-- No secrets / no API key required.
-
----
-
-## Acceptance criteria mapping
-
-| Issue requirement | Covered by |
+| Method | Purpose |
 | --- | --- |
-| Wayback Machine integration | `WaybackProvider` (CDX + snapshot fetch) |
-| **Discover available snapshot years for a domain** | `WaybackProvider.coverage()` → `ArchiveCoverage`; `archive-coverage:` operator + `GET /osint/company/history/coverage` |
-| Historical snapshot comparison | `_extract_snapshot` + `_build_timeline` diffing |
-| Company change timeline | `TimelineEvent[]` (rebrand/domain/leadership/product/contact/legal) |
-| Sources, dates, confidence | Each event carries archive permalinks, date, `_score_confidence` |
-| Verified vs inferred separation | `kind: verified\|inferred`; explicit report sections |
-| Caching, rate limiting, safe HTML | `CacheManager`, dedicated `SafeFetcher`, BeautifulSoup bounds |
-| CLI + REST support | `company-history:` operator + `POST /osint/company/history` |
-| Tests + documentation | `tests/osint/test_company_history.py`, `docs/osint/COMPANY_HISTORY.md` |
+| `is_history_intent(query)` | `company-history:` or phrases such as "history of", "previous website", "rebranding", "über die Jahre" |
+| `is_coverage_intent(query)` | `archive-coverage:` or phrases such as "which years", "available snapshots", "welche Jahre", "wann archiviert" |
+| `list_coverage(company_name, domain=None)` | Resolve the domain and return the coverage; helps to choose `from:` and `to:` |
+| `format_coverage(coverage)` | First and last capture, total and a table per year |
+| `analyze(company_name, domain=None, from_year=None, to_year=None)` | Resolve the domain, load, extract, compare, build the timeline. Without years, use the full range from `coverage()` within the snapshot limit |
+| `_extract_snapshot(html, snapshot)` | Title, description, visible text, headings, outbound domains, emails, phones, imprint, leadership names, products; size-capped |
+| `_build_timeline(extractions, current)` | Compare consecutive snapshots and the live page |
+| `_score_confidence(...)` | Status 200, changed digest, number of confirming snapshots, direct observation or pattern match |
+| `_infer_changes(...)` | Optional model pass (`history.use_llm`, default `false`); creates only inferred events |
+| `format_report(data)` | Markdown with separate "Verified facts" and "Inferred changes" sections |
 
----
+`TimelineEvent`: `date`, `category` (`rebrand`, `domain-change`, `leadership`, `product`, `contact`, `legal`), `description`, `sources` (archive links), `confidence`, `kind` (`verified` or `inferred`).
 
-## Verification
-1. **Unit tests:** `pytest tests/osint/test_company_history.py -q` (all network mocked) — green.
-2. **Full OSINT suite regression:** `pytest tests/osint -q`.
-3. **Coverage/discovery smoke (manual, optional):** CLI `archive-coverage:"Mozilla"` (or
-   `GET /osint/company/history/coverage?company_name=Mozilla`) → confirm it lists first/last capture,
-   total, and per-year snapshot counts *without* fetching any HTML.
-4. **Live smoke (manual, optional):** CLI `company-history:"Mozilla" from:2005 to:2012` against a
-   domain with rich history → confirm timeline renders with dated archive permalinks and a
-   verified/inferred split.
-5. **REST smoke:** start API (`run_api.sh`), `POST /osint/company/history`
-   `{"company_name":"Mozilla","from_year":2005,"to_year":2012}` → structured `timeline` + `report`.
-6. **Cache/rate-limit check:** re-run the same query → second run served from cache (log shows
-   `Cache hit`), no repeated IA requests.
+### `docs/osint/COMPANY_HISTORY.md`
+
+User documentation in the style of `COMPANY_INTELLIGENCE.md`: prompts, operators, API, configuration, safety.
+
+## Changes to Existing Files
+
+| File | Change |
+| --- | --- |
+| `core/osint/query_parser.py` | Operators `company-history:`, `archive-coverage:` (quoted or plain), `from:` and `to:` (four digits); fields `company_history`, `archive_coverage`, `year_from`, `year_to`. `from:` and `to:` only count with a history query |
+| `core/agent/constants.py` | Add `company-history:` and `archive-coverage:` to `OSINT_OPERATORS`; otherwise queries are not routed to OSINT |
+| `core/agent/tools_flow.py` | `check_archive_coverage_intent` and `check_company_history_intent`. In `query_with_tools`, check coverage first, then history, then company. The general operator check runs before the company check, so the new operators must be handled before or inside it |
+| `core/agent/osint_flow.py` | `handle_company_history_query` with the compliance check, domain memory and a `company_history` session entry; guard imports with `safe_execute` |
+| `core/agent/agent.py` | `_handle_company_history_query` next to `_handle_company_osint_query` |
+| `api/models.py` | `CompanyHistoryRequest`: `company_name`, optional `domain`, `from_year`, `to_year`, `region`, `lang`. Reuse the company validators; years from 1996 to the current year |
+| `api/routers/osint.py` | The two endpoints below, with the same rate limit, principal, agent call and error handling as `/osint/company` |
+| `cli/commands.py` | Help lines for both operators |
+| `README.md`, `CHANGELOG.md`, version | Feature entry and version bump |
+
+| Endpoint | Response |
+| --- | --- |
+| `POST /osint/company/history` | `status`, `company_name`, `domain`, `timeline`, `report`, `elapsed_time` |
+| `GET /osint/company/history/coverage?company_name=...&domain=...` | `status`, `domain`, `first_snapshot`, `last_snapshot`, `total_snapshots`, `years`, `report` |
+
+## Safety
+
+- Archive requests go only to `web.archive.org` through a dedicated `SafeFetcher`, at about one request per second. The cache avoids repeated requests.
+- Scripts and styles are stripped. Response size, snapshot count and run time are limited.
+- Company, domain and years are validated (`sanitize_query`, patterns, year limits).
+
+## Tests and Acceptance
+
+`tests/osint/test_company_history.py` replaces `list_snapshots` and `fetch_snapshot` with mocks and covers:
+
+- intent detection and operator parsing for both operators
+- parsing of snapshot lists, including the header, invalid rows and empty domains; coverage counts
+- extraction from sample HTML, and expected events from two snapshots
+- confidence, separation of verified and inferred events, report format
+- year limits
+
+The feature is done when:
+
+1. `uv run pytest tests/osint -q` passes without network access.
+2. `archive-coverage:"Mozilla"` lists first and last capture, total and yearly counts without downloading HTML.
+3. `company-history:"Mozilla" from:2005 to:2012` shows a dated timeline with archive links and separate verified and inferred sections.
+4. `POST /osint/company/history` with `{"company_name": "Mozilla", "from_year": 2005, "to_year": 2012}` returns `timeline` and `report`.
+5. Repeating a query uses the cache and sends no new archive requests.
+6. The user documentation exists.

@@ -1,297 +1,131 @@
 # Social Media Intelligence (OSINT)
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
----
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Module README](../../core/osint/README.md)
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Health](../health/HEALTH_MONITORING.md)
+Checks whether a username exists on 12 platforms and collects public profile data.
 
----
+**Legal use:** Security research, threat intelligence and investigative journalism are allowed. Stalking, harassment and illegal surveillance are prohibited. Respect GDPR, CCPA and local privacy law. OSINT queries are logged, see [Compliance & Limits](OSINT_USAGE.md#compliance--limits).
 
-## Overview
+## CLI Usage
 
-The Social Intelligence module extends CrawlLama's OSINT capabilities with comprehensive social media analysis and monitoring.
+```bash
+username:john_doe           # all 12 platforms
+email:john@example.com      # also checks the name part of the address
+```
 
-## Features
-
-### 1. Username Analysis
-- **Cross-platform Search**: Verification of usernames across 12 social media platforms
-- **Format Validation**: Automatic validation of usernames against platform-specific rules
-- **Variation Search**: Detection of common username variants (e.g., username2024, username_official)
-- **Confidence Score**: Assessment of identity match probability (0-100 scale, percentage)
-
-### 2. Email-based Profile Discovery
-- **Username Extraction**: Automatic extraction of potential usernames from email addresses
-- **Domain Analysis**: Search for corporate social media accounts based on email domain
-- **Cross-Reference**: Linking email addresses with social media profiles
-
-### 3. Activity Monitoring
-- **Sentiment Analysis**: Assessment of social media activity tone
-- **Activity Level**: Measurement of posting frequency and engagement
-- **Time Series Analysis**: Monitoring behavioral patterns over time
-
-### 4. Risk Assessment
-- **Anomaly Detection**: Identification of unusual patterns (e.g., too many/few profiles)
-- **Fake Account Detection**: Indicators of potential fake accounts
-- **Privacy Scoring**: Assessment of privacy settings
+A bare `@john_doe` or a single word does not start a scan. The output lists each found platform with check method and URL, and a presence percentage.
 
 ## Supported Platforms
 
-| Platform | Public Web Check | API Integration | Username Pattern |
-|----------|------------------|-----------------|------------------|
-| Twitter | Supported | Planned | 1-15 characters, A-Z, 0-9, _ |
-| Instagram | Supported | Planned | 1-30 characters, A-Z, 0-9, _, . |
-| LinkedIn | Supported | Optional (`--extra linkedin`) | 3-100 characters, A-Z, 0-9, - |
-| Facebook | Supported | Planned | 5-50 characters, A-Z, 0-9, . |
-| GitHub | Supported | Public API | 1-39 characters, A-Z, 0-9, - |
-| Reddit | Supported | Public endpoints | 3-20 characters, A-Z, 0-9, _, - |
-| YouTube | Supported | Public endpoints | 1-100 characters, A-Z, 0-9, _, - |
-| TikTok | Supported | Public endpoints | 1-24 characters, A-Z, 0-9, _, . |
-| Twitch | Supported | Public endpoints | 4-25 characters, A-Z, 0-9, _ |
-| Telegram | Supported | Public endpoints | 5-32 characters, A-Z, 0-9, _ |
-| Discord | Pattern validation | None | 2-32 characters, A-Z, 0-9, _ |
-| Pinterest | Supported | Public endpoints | 3-30 characters, A-Z, 0-9, _ |
+| Platform | Username pattern |
+|----------|------------------|
+| Twitter | 1-15 characters: letters, digits, `_` |
+| Instagram | 1-30: letters, digits, `_`, `.` |
+| LinkedIn | 3-100: letters, digits, `-` |
+| Facebook | 5-50: letters, digits, `.` |
+| GitHub | 1-39: letters, digits, `-` |
+| Reddit | 3-20: letters, digits, `_`, `-` |
+| YouTube | 1-100: letters, digits, `_`, `-` |
+| TikTok | 1-24: letters, digits, `_`, `.` |
+| Twitch | 4-25: letters, digits, `_` |
+| Telegram | 5-32: letters, digits, `_` |
+| Discord | 2-32: letters, digits, `_` |
+| Pinterest | 3-30: letters, digits, `_` |
 
-## Usage
+All platforms are checked through public URLs, for some of them including third-party mirrors. GitHub also uses its public API. Only the optional LinkedIn API uses credentials. No other social media API keys are read, and `config/social_intel_config.json` is currently unused.
 
-### Basic Username Analysis
-
-```python
-from core.osint.social_intel import SocialIntelligence
-
-async def analyze_user():
- social = SocialIntelligence()
-
- # Analyze a username
- results = await social.analyze_username(
- username="john_doe",
- platforms=["twitter", "instagram", "github"]
- )
-
- print(f"Found on {results['summary']['platforms_with_presence']} platforms")
-
- # Generate report
- report = social.generate_social_report(results)
- print(report)
-```
-
-### Email-based Search
+## Python API
 
 ```python
-async def search_by_email():
- social = SocialIntelligence()
+import asyncio
+from core.osint import SocialIntelligence
 
- # Discover profiles based on email
- results = await social.discover_profiles_by_email("john.doe@company.com")
+async def main():
+    social = SocialIntelligence()
 
- print(f"Username matches: {len(results['username_matches'])}")
- for match in results['username_matches']:
- print(f" - {match['platform']}: {match['url']}")
+    result = await social.analyze_username("john_doe", platforms=["twitter", "github"])
+    print(social.generate_social_report(result))
+
+    by_email = await social.discover_profiles_by_email("john.doe@company.com")
+    for match in by_email["username_matches"]:
+        print(match["platform"], match["url"])
+
+asyncio.run(main())
 ```
 
-### Activity Monitoring
+- Without `platforms`, all 12 are checked.
+- `discover_profiles_by_email` also checks Twitter, LinkedIn and Facebook for accounts named after the email domain, except for freemail providers.
+- `monitor_social_activity` is a placeholder that returns fixed values. Do not use it for analysis.
 
-```python
-async def monitor_activity():
- social = SocialIntelligence()
+### Result
 
- # Monitor social media activity
- activity = await social.monitor_social_activity(
- username="target_user",
- platforms=["twitter", "instagram"]
- )
-
- print(f"Activity level: {activity['activity_level']}")
- print(f"Sentiment: {activity['overall_sentiment']}")
+```json
+{
+  "username": "john_doe",
+  "platforms_found": [
+    {
+      "platform": "github",
+      "username": "john_doe",
+      "url": "https://github.com/john_doe",
+      "exists": true,
+      "profile_data": {"display_name": "John Doe", "verified": false, "follower_count": 150},
+      "last_checked": 1798765432.0
+    }
+  ],
+  "platforms_not_found": [],
+  "variations": [],
+  "summary": {
+    "total_platforms_checked": 12,
+    "platforms_with_presence": 3,
+    "confidence_score": 25.0,
+    "risk_indicators": []
+  }
+}
 ```
 
-## CLI Integration
-
-The Social Intelligence module is integrated into the CrawlLama interactive prompt via OSINT operators (run `./run.sh` or `uv run python main.py` and enter):
-
-```bash
-# Analyze username
-username:john_doe
-
-# Handle shorthand (routes to Social Intelligence)
-@john_doe
-
-# Email-based search (also discovers social profiles)
-email:john@example.com
-```
-> **Note:** Single plain words without `username:` or `@` do not trigger a 12-platform social scan.
-
-## Credentialed API Access
-
-Social lookups currently use **public endpoints** only — no Twitter or Instagram API keys are required or read from `config.json`. The sole optional credentialed integration today is the **LinkedIn API** below (configured via `LINKEDIN_EMAIL` and `LINKEDIN_PASSWORD` in `.env`). Official API integrations for other platforms are listed on the [Roadmap](#roadmap).
+- `confidence_score` is the percentage of checked platforms with a match. It is **not** the probability that the accounts belong to the same person.
+- **Variations:** if fewer than three platforms match, forms such as `name_<year>`, `name<year>`, `name_official` and `name.official` are tried on the first three platforms.
+- **Risk indicators:** more than 7 platforms, or more than 3 variation matches. The report shows LOW for none, MEDIUM for 1-2 and HIGH for more.
 
 ## LinkedIn API (Optional)
 
-By default, LinkedIn profile detection uses **web scraping** (no extra dependencies, no credentials required). For enhanced LinkedIn intelligence, you can optionally install the `linkedin-api` package.
+By default, LinkedIn profiles are checked through public web pages without credentials. The optional `linkedin-api` package adds name, headline, summary, location and connection count. It needs Python 3.12 or later and a LinkedIn account:
 
-### Default: Web Scraping
-- No additional setup needed
-- Works out of the box with `uv sync`
-- Checks profile URLs via HTTP requests
-- Extracts basic data from HTML (name, headline, location)
-
-### Optional: LinkedIn API
-- Provides richer profile data (connections, industry, full summary)
-- Requires a LinkedIn account (email + password)
-- The optional API client requires Python 3.12 or later. Python 3.11 uses the web fallback.
-
-**Installation:**
 ```bash
 uv sync --extra linkedin
 ```
 
-**Configuration (environment variables in `.env`):**
 ```
+# .env
 LINKEDIN_EMAIL=your_linkedin_email@example.com
 LINKEDIN_PASSWORD=your_linkedin_password
 ```
 
-**Security Warning:**
-- Never commit LinkedIn credentials to version control
-- Use `.env` file (already in `.gitignore`) or environment variables
-- Consider using a dedicated LinkedIn account for OSINT operations
+The API is tried first and the web check is the fallback. Without the package or credentials, only the web check runs.
 
-**Terms of Service Notice:**
-Using the `linkedin-api` library involves unofficial access to LinkedIn data.
-This may violate LinkedIn's Terms of Service. This feature is provided for
-authorized security research, threat intelligence, and compliance/due diligence
-purposes only. Users are responsible for ensuring their use complies with
-applicable laws and LinkedIn's ToS.
+**Security warning:** Never commit LinkedIn credentials. Keep them in `.env` (git-ignored) or environment variables, and consider a dedicated account.
 
-### How It Works
-When `linkedin-api` is installed and credentials are configured:
-1. LinkedIn lookups first try the API for richer data
-2. If the API call fails, web scraping is used as fallback
-3. All other platforms continue using web scraping as before
+**Terms of Service notice:** `linkedin-api` accesses LinkedIn data unofficially and may violate LinkedIn's Terms of Service. It is provided only for authorized security research, threat intelligence, and compliance or due diligence. You are responsible for complying with applicable laws and LinkedIn's terms.
 
-When `linkedin-api` is **not** installed:
-1. LinkedIn lookups use web scraping (same as all other platforms)
-2. No errors or warnings - the system gracefully falls back
+## Limits
 
-## Privacy & Compliance
-
- **Important Notes on Legal Use:**
-
-- **Allowed**: Security research, threat intelligence, investigative journalism
-- **Prohibited**: Stalking, harassment, illegal surveillance
-- **Logging**: All OSINT operations are logged for compliance purposes
-- **Privacy**: Respect for GDPR, CCPA, and local privacy laws
-
-## Output Formats
-
-### JSON Structure
-
-```json
-{
- "username": "john_doe",
- "platforms_found": [
- {
- "platform": "github",
- "username": "john_doe",
- "url": "https://github.com/john_doe",
- "exists": true,
- "profile_data": {
- "display_name": "John Doe",
- "verified": false,
- "follower_count": 150
- },
- "last_checked": 1698765432.0
- }
- ],
- "summary": {
- "total_platforms_checked": 12,
- "platforms_with_presence": 3,
- "confidence_score": 25.0,
- "risk_indicators": ["Multiple username variations found"]
- }
-}
-```
-
-### Report Format
-
-```
-╔══════════════════════════════════════════════════════════════╗
-║ SOCIAL MEDIA INTELLIGENCE REPORT ║
-╚══════════════════════════════════════════════════════════════╝
-
-Target Username: john_doe
-Analysis Date: 2025-10-24 15:30:45
-
-SUMMARY:
-├─ Platforms Found: 3/12
-├─ Confidence Score: 25.0%
-└─ Risk Level: LOW
-
-PLATFORMS WITH PRESENCE:
-├─ GITHUB: https://github.com/john_doe
-├─ TWITTER: https://twitter.com/john_doe
-└─ LINKEDIN: https://linkedin.com/in/john_doe
-
-USERNAME VARIATIONS FOUND:
-├─ john_doe_2024: 2 platform(s)
-└─ john_doe_official: 1 platform(s)
-```
-
-## Performance & Limits
-
-- **Concurrent Requests**: Maximum 5 parallel platform checks
-- **Rate Limiting**: Automatic consideration of API limits
-- **Timeout**: 15 seconds per platform check
-- **Caching**: Results are cached for 1 hour
-- **Batch Processing**: Support for bulk analysis
-
-## Testing
-
-```bash
-# Run social intelligence tests
-uv run pytest tests/osint/test_social_intel.py -v
-
-# Coverage report
-uv run pytest tests/osint/test_social_intel.py --cov=core.osint.social_intel
-```
+- Up to five platforms are checked in parallel; requests to one platform run one after another.
+- Requests time out after 15 seconds. In Python, change the `session_timeout` attribute of `SocialIntelligence`.
+- `robots.txt` is respected. If it cannot be read because of a server or network error, the page is not checked.
+- Profile results are not cached. Each page is limited to 5 MB.
 
 ## Troubleshooting
 
-### Common Issues
+| Problem | Solution |
+|---------|----------|
+| Timeouts or missing platforms | Platforms may block automated requests. Retry later or check fewer platforms |
+| False positives | Open the profile URL and compare other details; a matching name alone proves nothing |
+| Details needed | `logging.getLogger("crawllama").setLevel(logging.DEBUG)` |
 
-1. **Timeout Errors**:
- - Solution: Increase `session_timeout` in configuration
- - Default: 15 seconds
-
-2. **Rate Limiting**:
- - Solution: Implement longer pauses between requests
- - Use API keys for higher limits
-
-3. **False Positives**:
- - Solution: Use stricter validation patterns
- - Cross-reference with multiple indicators
-
-### Debug Mode
-
-```python
-import logging
-logging.getLogger("crawllama").setLevel(logging.DEBUG)
-```
+Tests: `uv run pytest tests/osint/test_social_intel.py -v`
 
 ## Roadmap
 
-### Planned Features (v1.5+)
-
-- **Graph-based Analysis**: Visualization of social media connections
-- **ML-based Classification**: Automatic categorization of accounts
-- **Real-time Monitoring**: Live monitoring of social media activities
-- **Deepfake Detection**: Detection of manipulated profile images
-- **Behavioral Analysis**: Detection of bot accounts and coordinated campaigns
-
-### API Extensions
-
-- **LinkedIn API**: Optional LinkedIn profile lookup (available now - see above)
-- **Facebook Graph API**: Advanced Facebook analysis
-- **Instagram Basic Display**: Official Instagram integration
-- **TikTok Research API**: TikTok data analysis
-- **Telegram Bot API**: Telegram channel monitoring
+Not implemented: connection graphs, account classification, live activity monitoring, manipulated image and bot detection, and official Facebook, Instagram, TikTok and Telegram APIs.

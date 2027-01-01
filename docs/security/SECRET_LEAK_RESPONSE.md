@@ -1,329 +1,166 @@
 # Emergency Plan for Secret Leaks
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
-
----
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Security](../../SECURITY.md)
 
 ---
 
-This guide describes immediate actions for accidental commits of secrets or API keys.
+What to do when a secret or API key was committed by accident. Contact for active leaks: [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com) or a [GitHub Security Advisory](https://github.com/arn-c0de/Crawllama/security/advisories).
 
 ## Immediate Actions (within 1 hour)
 
-### 1. Identify Secret Type
+### 1. Identify what was leaked
 
-Determine **what** was leaked:
+Provider API keys, CrawlLama secrets, database or Redis credentials, private keys (SSH, GPG), tokens (GitHub, OAuth), passwords, or other sensitive data. Note the commit and the time of exposure.
 
-- [ ] API keys (Brave, Serper, OpenAI, Anthropic, Groq, HIBP, etc.)
-- [ ] `CRAWLLAMA_API_KEY` / `RATE_LIMIT_SECRET` / `HMAC_KEY`
-- [ ] Local `.encryption_key` or Fernet keys
-- [ ] Database / Redis credentials
-- [ ] Private keys (SSH, GPG)
-- [ ] Tokens (GitHub, OAuth)
-- [ ] Passwords
-- [ ] Other sensitive data
+### 2. Revoke it immediately
 
-### 2. Revoke Affected Secrets IMMEDIATELY
+Revoke first and clean up later: a pushed secret must be treated as compromised, even if the commit is removed.
 
-**API Keys:**
+| Secret | Action |
+|--------|--------|
+| Brave Search key | Revoke at <https://brave.com/search/api> |
+| Serper key | Delete at <https://serper.dev/dashboard> |
+| GitHub token | Delete at <https://github.com/settings/tokens> |
+| Other provider keys (OpenAI, Anthropic, Groq, HIBP, ...) | Revoke in the provider's dashboard |
+| CrawlLama managed API key | `DELETE /admin/api-keys/revoke/{key_id}` |
+| `CRAWLLAMA_API_KEY` | Set a new value in `.env` and restart the API |
+| `RATE_LIMIT_SECRET` | Set a new value and restart. All managed API keys become invalid and must be issued again. Check the role assignments afterwards |
+| `HMAC_KEY` | Set a new value and restart. Stored session and memory files of API users are no longer found, because their names depend on this key |
+| `.encryption_key` | Decrypt what you still need (encrypted `.env` values, exported reports), then create a new key and encrypt again. If `HMAC_KEY` is not set, the effect described for `HMAC_KEY` applies as well |
+| Passwords | Change them and end all sessions |
 
-```bash
-# Brave Search API
-# https://brave.com/search/api → Revoke
+### 3. Clean the Git history
 
-# Serper API
-# https://serper.dev/dashboard → Delete
+**Warning:** this rewrites the history permanently, and everyone must clone again or reset their copy. Make a separate backup first.
 
-# GitHub Tokens
-# https://github.com/settings/tokens → Delete Token
-
-# CrawlLama managed API keys
-# DELETE /admin/api-keys/revoke/{key_id}
-```
-
-**Passwords:**
+**Option A: BFG Repo-Cleaner (recommended).** `passwords.txt` lists the leaked values, one per line.
 
 ```bash
-# Change ALL affected passwords immediately
-# End ALL sessions
-```
-
-### 3. Clean Git History
-
- **Important:** Permanently changes Git history!
-
-#### Option A: BFG Repo-Cleaner (Recommended)
-
-```bash
-git clone --mirror https://github.com/arn-c0de/Crawllama.git crawllama-backup.git
-bfg --replace-text passwords.txt crawllama-backup.git
-cd crawllama-backup.git
+git clone --mirror https://github.com/arn-c0de/Crawllama.git crawllama-clean.git
+bfg --replace-text passwords.txt crawllama-clean.git
+cd crawllama-clean.git
 git reflog expire --expire=now --all
 git gc --prune=now --aggressive
 git push --force
 ```
 
-#### Option B: git-filter-repo
+**Option B: git-filter-repo.** Run it in a fresh clone. It removes the `origin` remote, so add it again before pushing.
 
 ```bash
 pip install git-filter-repo
-echo "BRAVE_API_KEY=abc123xyz" > secrets.txt
-git filter-repo --replace-text secrets.txt
-git push --force
+git filter-repo --replace-text passwords.txt
+git remote add origin https://github.com/arn-c0de/Crawllama.git
+git push --force --all
+git push --force --tags
 ```
 
-#### Option C: Manual (small repos)
+**Option C: only the latest commits are affected.** `git reset --hard HEAD~1` drops the last commit including its changes; `git rebase -i HEAD~10` lets you drop individual commits. Then run `git push --force`.
+
+Delete the file with the leaked values afterwards. Forks and cached views on GitHub can still contain the old commits.
+
+### 4. Create new secrets
+
+Replace the old values in `.env` instead of appending new lines. `git check-ignore .env` must print `.env`; if it does not, add the file to `.gitignore`.
+
+### 5. Inform all collaborators
+
+Use a GitHub Security Advisory or a private channel, and state:
+
+- which secret was affected, in which commit, and since when
+- what has been done (revoked, history cleaned, new secret created)
+- what others must do: get the cleaned history, update `.env`, delete local copies of the old key
+
+---
+
+## Detect Leaks
+
+### Built-in scanner
+
+`scripts/secret_scanner.py` scans the files in the working directory, not the Git history. Matches are shown only as fingerprints (`<redacted len=N sha256:...>`). It exits with code 1 if it finds something.
 
 ```bash
-git reset --hard HEAD~1
-git push --force
-# or interactive rebase
-git rebase -i HEAD~10
-# "drop" affected commits
-git push --force
+# Print findings
+uv run python scripts/secret_scanner.py
+
+# Also write a report, readable only by you (0o600)
+uv run python scripts/secret_scanner.py --report secret_scan_report.txt
 ```
 
-### 4. Generate New Secrets
+### Git history
 
 ```bash
-# Generate new API keys
-echo "BRAVE_API_KEY=new_key_here" >> .env
-echo "SERPER_API_KEY=new_key_here" >> .env
-
-# Ensure .env is ignored
-echo ".env" >> .gitignore
-git add .gitignore
-git commit -m "chore: ensure .env is in .gitignore"
+gitleaks git --verbose .                                  # before v8.19: gitleaks detect --source . --verbose
+gitleaks git --report-path gitleaks-report.json .
+git log -S "BRAVE_API_KEY" --all
 ```
 
-### 5. Inform All Collaborators
+### GitHub Secret Scanning
 
-Create GitHub Security Advisory or private issue. Example notification:
-
-```markdown
- CRITICAL: Secret Leak
-
-A secret was accidentally committed.
-
-**Affected:** 
-- API Key: Brave Search API 
-- Commit: abc123 
-- Exposed: 2025-01-25 10:30 UTC
-
-**Actions Taken:** 
- Secret revoked 
- Git history cleaned 
- New secret generated 
-
-**Required Actions:** 
-- Pull latest changes 
-- Update .env with new keys 
-- Verify no local copies of old keys
-```
+GitHub reports known patterns automatically and notifies partner providers. Enable it under Settings → Security → Secret scanning.
 
 ---
 
 ## Prevention
 
-### Pre-Commit Hooks
+- **Keep secrets in `.env`.** The repository's `.gitignore` already covers `.env`, `*.key`, `*.pem`, `*.crt`, `.encryption_key`, the API key store, `*.bak` and log files. Add `*.p12`, `*.pfx`, `secrets/` or `credentials/` if you use them.
+- **Keep `.env.example` current**, with placeholders only.
+- **Scan before committing.** The hooks from `scripts/install-hooks.sh` run CodeQL, not a secret scan. For secrets, you can use [pre-commit](https://pre-commit.com/) with [detect-secrets](https://github.com/Yelp/detect-secrets). Both install a hook in `.git/hooks/pre-commit`, so combine them deliberately.
 
-```bash
-pip install pre-commit
-cat > .pre-commit-config.yaml << EOF
-repos:
- - repo: https://github.com/pre-commit/pre-commit-hooks
- rev: v4.4.0
- hooks:
- - id: detect-private-key
- - id: check-added-large-files
- args: ['--maxkb=1000']
- - repo: https://github.com/Yelp/detect-secrets
- rev: v1.4.0
- hooks:
- - id: detect-secrets
- args: ['--baseline', '.secrets.baseline']
-EOF
-pre-commit install
-detect-secrets scan > .secrets.baseline
-```
+  ```yaml
+  # .pre-commit-config.yaml
+  repos:
+    - repo: https://github.com/pre-commit/pre-commit-hooks
+      rev: v4.4.0
+      hooks:
+        - id: detect-private-key
+        - id: check-added-large-files
+          args: ['--maxkb=1000']
+    - repo: https://github.com/Yelp/detect-secrets
+      rev: v1.4.0
+      hooks:
+        - id: detect-secrets
+          args: ['--baseline', '.secrets.baseline']
+  ```
 
-### Maintain .gitignore
+  ```bash
+  pip install pre-commit detect-secrets
+  detect-secrets scan > .secrets.baseline
+  pre-commit install
+  ```
 
-```bash
-cat >> .gitignore << EOF
-.env
-*.key
-*.pem
-*.p12
-*.pfx
-secrets/
-credentials/
-*.backup
-*.bak
-*~
-logs/*.log
-EOF
-```
+- **Scan in CI.** The repository has no secret-scan workflow yet. A Gitleaks job could look like this; pin the actions to a full commit SHA as in the other workflows:
 
-### Secret Scanner in CI/CD
-
-```yaml
-# .github/workflows/secret-scan.yml
-name: Secret Scan
-on: [push, pull_request]
-jobs:
- scan:
- runs-on: ubuntu-latest
- steps:
- - uses: actions/checkout@v3
- with:
- fetch-depth: 0
- - name: Run Gitleaks
- uses: gitleaks/gitleaks-action@v2
- env:
- GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
-### Maintain `.env.example`
-
-```bash
-cat > .env.example << EOF
-BRAVE_API_KEY=your_brave_api_key_here
-SERPER_API_KEY=your_serper_api_key_here
-HTTP_PROXY=
-HTTPS_PROXY=
-DEBUG=false
-EOF
-```
-
----
-
-## Detect Secret Leaks
-
-### GitHub Secret Scanning
-
-* Automatic alerts for known patterns
-* Partner notifications for sensitive keys
-* Enable via: Settings → Security → Secret scanning
-
-### Manual Search
-
-```bash
-git log -S "BRAVE_API_KEY" --all
-grep -r "password" .
-grep -r "BEGIN.*PRIVATE KEY" .
-```
-
-### Built-In Secret Scanner & Hooks
-
-CrawlLama includes a local secret scanner (`scripts/secret_scanner.py`) and Git hook installers (`scripts/install-hooks.sh` / `scripts/install-hooks.bat`). Matched values are always redacted to non-reversible SHA-256 fingerprints (`<redacted len=N sha256:...>`), and optional report files are written with `0o600` permissions:
-
-```bash
-# Scan the repository (stdout only, redacted)
-uv run python scripts/secret_scanner.py
-
-# Optional: write a 0o600 redacted report
-uv run python scripts/secret_scanner.py --report secret_scan_report.txt
-
-# Install local git hooks
-./scripts/install-hooks.sh   # Windows: scripts\install-hooks.bat
-```
-
-### Gitleaks (local)
-
-```bash
-gitleaks detect --source . --verbose
-gitleaks detect --source . --report-path gitleaks-report.json
-```
-
----
-
-## Incident Response Team
-
-| Role | Responsibility | Contact |
-| ------------- | --------------- | --------------------------------------------------------------------------- |
-| Security Lead | Coordination | [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com) |
-| DevOps | History cleanup | [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com) |
-| API Owner | Key rotation | Service provider |
-
-**Contact immediately for leaks:** [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
+  ```yaml
+  # .github/workflows/secret-scan.yml
+  name: Secret Scan
+  on: [push, pull_request]
+  permissions:
+    contents: read
+  jobs:
+    scan:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            fetch-depth: 0
+        - uses: gitleaks/gitleaks-action@v2
+          env:
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  ```
 
 ---
 
 ## Post-Incident Review
 
-### 1. Incident Report
+Responsibilities: the security lead coordinates, DevOps cleans the history (both via [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)), and the API owner rotates the keys with the provider.
 
-```markdown
-# Incident Report: Secret Leak
-**Date:** 2025-01-25
-**Severity:** HIGH
-**Status:** RESOLVED
-
-## Summary
-API Key accidentally committed.
-
-## Timeline
-10:30 - Commit with secret pushed 
-10:32 - Leak detected 
-10:35 - Secret revoked 
-10:45 - Git history cleaned 
-11:00 - New secret deployed 
-11:15 - All systems operational
-
-## Root Cause
-.env not checked in .gitignore
-
-## Actions Taken
- Secret revoked 
- Git history cleaned 
- New secret generated 
- Team notified 
- Pre-commit hooks installed
-
-## Prevention
-- Pre-commit hooks mandatory
-- Developer training
-- .gitignore review
-```
-
-### 2. Lessons Learned
-
-* Identify what went well
-* Identify what went poorly
-* Plan improvements
-
-### 3. Prevention Measures
-
-- [ ] Pre-commit hooks (`./scripts/install-hooks.sh`)
-- [ ] CI/CD secret scanning
-- [ ] Regular security reviews
-- [ ] Developer training
-- [ ] Keep `.env.example` current
-
----
-
-## Useful Tools
-
-| Tool | Purpose | Link |
-| ---------------- | ------------------------ | ------------------------------------------------------- |
-| BFG Repo-Cleaner | Git history cleanup | [GitHub](https://rtyley.github.io/bfg-repo-cleaner/) |
-| git-filter-repo | Advanced history rewrite | [GitHub](https://github.com/newren/git-filter-repo) |
-| Gitleaks | Secret detection | [GitHub](https://github.com/gitleaks/gitleaks) |
-| detect-secrets | Pre-commit hook | [GitHub](https://github.com/Yelp/detect-secrets) |
-| truffleHog | Secret scanner | [GitHub](https://github.com/trufflesecurity/trufflehog) |
-
----
+Write a short incident report with date, severity, status, summary, timeline (pushed, detected, revoked, history cleaned, new secret deployed), root cause, actions taken and preventive measures. Record what went well, what went poorly and what will change.
 
 ## Further Resources
 
-* [GitHub Secret Scanning](https://docs.github.com/en/code-security/secret-scanning)
-* [OWASP Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_CheatSheet.html)
-* [Git History Rewriting](https://git-scm.com/book/en/v2/Git-Tools-Rewriting-History)
-
----
-
-**For active leaks:** [Report Security Advisory](https://github.com/arn-c0de/Crawllama/security/advisories)
-
+- Tools: [BFG Repo-Cleaner](https://rtyley.github.io/bfg-repo-cleaner/), [git-filter-repo](https://github.com/newren/git-filter-repo), [Gitleaks](https://github.com/gitleaks/gitleaks), [TruffleHog](https://github.com/trufflesecurity/trufflehog)
+- [GitHub Secret Scanning](https://docs.github.com/en/code-security/secret-scanning)
+- [OWASP Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_CheatSheet.html)
+- [Git history rewriting](https://git-scm.com/book/en/v2/Git-Tools-Rewriting-History)

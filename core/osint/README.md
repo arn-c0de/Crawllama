@@ -1,544 +1,207 @@
 # OSINT Module for CrawlLama
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
----
-
-## Overview
-
-The OSINT (Open Source Intelligence) package (`core/osint/`) provides advanced search operators, email/breach intelligence (`core/osint/sources/`), phone intelligence, IP intelligence, domain intelligence, 12-platform social intelligence, company intelligence, and AI-powered query enhancement for authorized investigative research.
+Developer reference for `core/osint/`. Operators, credentials, limits and troubleshooting for users are in the [OSINT guide](../../docs/osint/OSINT_USAGE.md).
 
 ## Legal & Ethical Use Only
 
-**IMPORTANT:** OSINT features are provided exclusively for legitimate purposes:
-
- **Permitted Use:**
-- Security research and threat intelligence
-- Investigative journalism
-- Compliance and due diligence
-- Academic research
-- Legal investigations with proper authorization
-
- **Prohibited Use:**
-- Stalking or harassment
-- Identity theft or fraud
-- Unauthorized surveillance
-- Privacy violations
-- Any illegal activities
-
-**All OSINT queries are logged for compliance and audit purposes.**
-
----
-
-## Features
-
-### 1. Advanced Search Operators
-
-Parse and execute advanced search queries:
-
-```python
-from core.osint import OSINTQueryParser
-
-parser = OSINTQueryParser()
-query = parser.parse('site:github.com inurl:python filetype:md')
-
-print(query.site) # 'github.com'
-print(query.inurl) # 'python'
-print(query.filetype) # 'md'
-```
-
-**Supported Operators:**
-- `site:` - Search specific domain
-- `inurl:` - Text in URL
-- `intext:` - Text in page content
-- `intitle:` - Text in page title
-- `filetype:` - File type (pdf, doc, etc.)
-- `email:` - Search for email address
-- `phone:` - Search for phone number
-- `-` - Exclude term
-
-### 2. Email Intelligence
-
-Comprehensive email analysis:
-
-```python
-from core.osint import EmailIntelligence
-
-email_intel = EmailIntelligence()
-result = email_intel.analyze_email('test@example.com')
-
-print(result['valid']) # True/False
-print(result['domain']) # 'example.com'
-print(result['mx_records']) # List of MX records
-print(result['disposable']) # True if disposable email
-print(result['variations']) # Email variations
-print(result['confidence']) # Confidence score (0.0-1.0)
-```
-
-**Capabilities:**
-- Syntax validation
-- Domain verification
-- MX record lookup
-- Disposable email detection
-- Email variations generation
-- Pattern analysis
-
-### 3. Phone Intelligence
-
-Phone number analysis and validation:
-
-```python
-from core.osint import PhoneIntelligence
-
-phone_intel = PhoneIntelligence()
-result = phone_intel.analyze_phone('+49 151 12345678', region='DE')
-
-print(result['valid']) # True/False
-print(result['formatted']) # '+49 151 12345678'
-print(result['country']) # 'Germany'
-print(result['carrier']) # Carrier name (if available)
-print(result['type']) # 'mobile', 'fixed_line', etc.
-print(result['variations']) # Format variations
-```
-
-**Capabilities:**
-- Number validation
-- International formatting
-- Country/region detection
-- Carrier lookup (with phonenumbers library)
-- Number type identification (mobile, fixed, VoIP)
-- Format variations
-
-**Note:** Full phone intelligence requires the OSINT extra (`phonenumbers`, `dnspython`):
-```bash
-uv sync --extra osint
-```
-
-### 4. AI Query Enhancement
-
-LLM-powered query optimization:
-
-```python
-from core.osint import QueryEnhancer
-from core.llm_client import OllamaClient
-
-llm = OllamaClient()
-enhancer = QueryEnhancer(llm)
-
-# Generate query variations
-variations = enhancer.generate_variations("John Doe security researcher")
-# Output: ["John Doe cybersecurity", "John Doe infosec", ...]
-
-# Suggest operators
-operators = enhancer.suggest_operators("find John Doe LinkedIn")
-# Output: {'site': 'linkedin.com', 'inurl': 'profile'}
-
-# Identify entity type
-entity_type = enhancer.identify_entity_type("test@example.com")
-# Output: 'email'
-
-# Suggest sources
-sources = enhancer.suggest_sources("Max Mustermann developer", "person")
-# Output: ['linkedin.com', 'github.com', 'xing.de', ...]
-```
-
-### 5. Social Media Intelligence
-
-Comprehensive social media profile analysis and discovery:
-
-```python
-from core.osint import SocialIntelligence
-
-social = SocialIntelligence()
-
-# Analyze username across platforms
-result = await social.analyze_username("john_doe")
-
-print(f"Found on {result['summary']['platforms_with_presence']} platforms")
-print(f"Confidence: {result['summary']['confidence_score']:.1f}%")
-
-# Generate detailed report
-report = social.generate_social_report(result)
-print(report)
-
-# Discover profiles by email
-email_result = await social.discover_profiles_by_email("john@example.com")
-print(f"Email-based matches: {len(email_result['username_matches'])}")
-```
-
-**Supported Platforms:**
-- Twitter, Instagram, LinkedIn, Facebook
-- GitHub, Reddit, YouTube, TikTok
-- Twitch, Telegram, Discord, Pinterest
-
-**Features:**
-- Multi-platform username validation
-- Profile existence verification
-- Username variation detection
-- Risk assessment and reporting
-- Email-to-profile correlation
-
-### 6. Compliance & Rate Limiting
-
-Built-in compliance checks and rate limiting:
-
-```python
-from core.osint import OSINTCompliance
-
-compliance = OSINTCompliance()
-
-# Check if user accepted terms
-if not compliance.check_terms_accepted("user123"):
- print(compliance.display_terms())
-
-# Accept terms
-compliance.accept_terms("user123")
-
-# Check query compliance
-allowed, reason = compliance.check_query(
- query="email:test@example.com",
- user_id="user123",
- query_type="email_search"
-)
-
-if not allowed:
- print(f"Query blocked: {reason}")
-
-# Get usage stats
-stats = compliance.get_usage_stats("user123")
-print(f"Requests this hour: {stats['total_requests_last_hour']}")
-print(f"Remaining limits: {stats['remaining_limits']}")
-```
-
-**Rate Limits (per hour):**
-- Email searches: 50
-- Phone searches: 50
-- General OSINT: 100
-
----
-
-## Quick Start
-
-### Using OSINT Tool (Unified Interface)
-
-```python
-from tools.osint_tool import OSINTTool
-from core.llm_client import OllamaClient
-
-# Initialize
-llm = OllamaClient()
-osint = OSINTTool(llm, config)
-
-# Accept terms (first time)
-if not osint.check_terms():
- osint.accept_terms()
-
-# Process OSINT query
-result = osint.process_query("email:test@example.com site:linkedin.com")
-
-print(result['query_type']) # 'email_intelligence'
-print(result['intelligence']) # Email analysis results
-print(result['suggestions']) # AI suggestions
-```
-
-### Using in CrawlLama Main
-
-```python
-# In main.py or interactive mode
-query = "email:max.mustermann@example.com"
-
-# The agent will automatically detect OSINT operators
-response = agent.query(query)
-```
-
-**Example Queries:**
-
-```bash
-# Email intelligence
-email:test@example.com
-
-# Phone intelligence
-phone:"+49 151 12345678"
-
-# Social media username search
-username:john_doe
-
-# Advanced search
-site:github.com inurl:python "machine learning"
-
-# Combined searches
-email:john@example.com site:linkedin.com inurl:profile
-username:john_doe site:github.com
-```
-
----
+- **Permitted:** security research, threat intelligence, investigative journalism, compliance and due diligence, academic research, and legal investigations with proper authorization.
+- **Prohibited:** stalking, harassment, identity theft, fraud, unauthorized surveillance, privacy violations and any illegal activity.
+- Commercial use is possible if you comply with local law and the terms of the searched platforms.
+
+Queries through the agent, the API and `OSINTTool` pass terms acceptance, rate limits and audit logging. **Direct calls to the classes below bypass these checks**, so call `OSINTCompliance` yourself.
 
 ## Module Structure
 
 ```
 core/osint/
-├── __init__.py           # Module exports
-├── _common.py            # Shared helpers (incl. Tor-guarded reverse_dns)
-├── query_parser.py       # Advanced operator parsing (email:, phone:, ip:, domain:, username:, ...)
-├── email_intel.py        # Email intelligence & breach orchestration
-├── phone_intel.py        # Phone intelligence (E.164, +/00 prefixes, 11-country auto-region)
-├── ip_intel.py           # IPv4/IPv6 geolocation, ASN/ISP, cloud/VPN hints
-├── domain_intel.py       # DNS, WHOIS, SSL & subdomain analysis
-├── social_intel.py       # 12-platform social media intelligence
-├── linkedin_api_intel.py # Optional LinkedIn API client (--extra linkedin)
-├── company_intel.py      # Natural-language company intelligence
-├── query_enhancer.py     # AI query enhancement
-├── compliance.py         # Terms acceptance, whole-word blacklist & rate limits
-├── formatting.py         # Shared report formatters
-├── sources/              # Modular breach sources (HIBP, LeakCheck, IntelX, DeHashed, Snusbase, GitHub, Local DB, Paste)
-└── README.md             # This file
+├── __init__.py           # Lazy exports
+├── _common.py            # Shared helpers (Tor-guarded reverse DNS, provider URLs)
+├── query_parser.py       # Operator parsing
+├── email_intel.py        # Email analysis and breach lookup
+├── email_vuln.py         # Email vulnerability check
+├── phone_intel.py        # Phone analysis
+├── ip_intel.py           # IP geolocation, network, cloud/VPN hints
+├── domain_intel.py       # DNS records, hosting location, port 443 check
+├── social_intel.py       # 12-platform username checks
+├── social_platforms.py   # Platform definitions
+├── linkedin_api_intel.py # Optional LinkedIn API client
+├── company_intel.py      # Company reports from plain language
+├── query_enhancer.py     # LLM query suggestions
+├── compliance.py         # Terms, blocked terms, limits, audit log
+├── formatting.py         # Report formatters
+└── sources/              # Breach sources
 
 tools/
-├── osint_tool.py         # Unified OSINT tool for agent
-├── osint_formatting.py   # Tool-level formatting helpers
-├── osint_memory_ops.py   # Memory store integration
-└── import_breaches.py    # Local breach database importer (SQLite FTS5)
-
-data/osint_logs/          # Audit logs (auto-created, keyed HMAC hashes)
-├── osint_queries_YYYY-MM.jsonl
-├── breach_queries_YYYY-MM.jsonl
-├── violations.jsonl
-└── terms_accepted.json
+├── osint_tool.py         # Unified Python interface
+├── osint_formatting.py   # Its formatting helpers
+├── osint_memory_ops.py   # Its memory operations
+└── import_breaches.py    # Builds the local breach index (SQLite FTS5)
 ```
 
----
+## Dependencies
 
-## Configuration
+| Command | Adds |
+|---------|------|
+| `uv sync` | Core features |
+| `uv sync --extra osint` | `phonenumbers` (carrier, type, location), `dnspython` (MX, TXT, NS) and others |
+| `uv sync --extra linkedin` | LinkedIn API client, Python 3.12 or later |
 
-Add to `config.json`:
+`uv sync` removes extras that are not named, so list all you need in one command.
 
-```json
-{
- "osint": {
- "enabled": true,
- "email_search_limit": 50,
- "phone_search_limit": 50,
- "general_osint_limit": 100
- }
-}
+## Python API
+
+### Operators
+
+```python
+from core.osint import OSINTQueryParser
+
+query = OSINTQueryParser().parse("site:github.com inurl:python filetype:md")
+print(query.site, query.inurl, query.filetype)  # github.com python md
 ```
 
----
-
-## Examples
-
-### Example 1: Email OSINT
+### Email
 
 ```python
 from core.osint import EmailIntelligence
 
-intel = EmailIntelligence()
-
-# Analyze email
-result = intel.analyze_email("john.doe@company.com")
-
-if result['valid']:
- print(f"Domain: {result['domain']}")
- print(f"Disposable: {result['disposable']}")
- print(f"MX Records: {result['mx_records']}")
-
- # Generate variations
- print("Possible variations:")
- for var in result['variations']:
- print(f" • {var}")
+result = EmailIntelligence().analyze_email("john.doe@company.com", include_breaches=False)
+print(result["valid"], result["domain"], result["mx_records"], result["disposable"])
+print(result["variations"])   # john.doe, johndoe, john_doe, ... @company.com
+print(result["confidence"])   # 0.0-1.0
 ```
 
-### Example 2: Phone OSINT
+`include_breaches` defaults to `True` and then sends the address to the active breach sources; the result is in `breach_info`. `BreachManager` and `create_default_manager(config)` in `core.osint.sources` give direct access to the sources.
+
+### Phone
 
 ```python
 from core.osint import PhoneIntelligence
 
-intel = PhoneIntelligence()
-
-# Analyze German phone number
-result = intel.analyze_phone("+49 151 12345678", region="DE")
-
-if result['valid']:
- print(f"Formatted: {result['formatted']}")
- print(f"Country: {result['country']}")
- print(f"Type: {result['type']}")
- print(f"Carrier: {result['carrier']}")
+result = PhoneIntelligence().analyze_phone("+49 151 12345678")
+print(result["valid"], result["formatted"], result["type"], result["carrier"])
 ```
 
-### Example 3: Social Media Intelligence
+All fields: [Phone Intelligence](../../docs/osint/PHONE_INTELLIGENCE.md#api-reference).
+
+### IP and domain
 
 ```python
 import asyncio
-from core.osint import SocialIntelligence
+from core.osint import DomainIntelligence, IPIntelligence
 
-async def social_analysis_example():
- social = SocialIntelligence()
- 
- # Username analysis across platforms
- result = await social.analyze_username("john_doe", 
- platforms=["twitter", "github", "instagram"])
- 
- print(f"Analysis Results:")
- print(f"├─ Platforms found: {result['summary']['platforms_with_presence']}")
- print(f"├─ Confidence: {result['summary']['confidence_score']:.1f}%")
- print(f"└─ Risk level: {'HIGH' if len(result['summary']['risk_indicators']) > 2 else 'LOW'}")
- 
- # Show found profiles
- for profile in result['platforms_found']:
- verified = "" if profile['profile_data'].get('verified') else ""
- print(f" {profile['platform']}: {profile['url']} {verified}")
+async def main():
+    async with IPIntelligence() as intel:
+        result = await intel.lookup_ip("8.8.8.8")
+        print(result["type"], result["geolocation"].get("country"))
+        print(intel.format_results(result))
 
-# Run the analysis
-asyncio.run(social_analysis_example())
+asyncio.run(main())
+
+domain = DomainIntelligence()
+print(domain.format_results(domain.analyze_domain("example.com")))
 ```
 
-### Example 4: AI-Enhanced Search
+### Social and company
 
 ```python
-from core.osint import QueryEnhancer, OSINTQueryParser
-from core.llm_client import OllamaClient
+import asyncio
+from core.osint import CompanyIntelligence, SocialIntelligence
 
-llm = OllamaClient()
-enhancer = QueryEnhancer(llm)
-parser = OSINTQueryParser()
+social = SocialIntelligence()
+result = asyncio.run(social.analyze_username("john_doe", platforms=["github", "reddit"]))
+print(social.generate_social_report(result))
 
-# Original query
-query = "Max Mustermann security"
-
-# Get AI suggestions
-variations = enhancer.generate_variations(query)
-operators = enhancer.suggest_operators(query)
-
-# Build enhanced query
-enhanced = f"{query} {' '.join([f'{op}:{val}' for op, val in operators.items()])}"
-print(f"Enhanced: {enhanced}")
-
-# Parse and execute
-parsed = parser.parse(enhanced)
+company = CompanyIntelligence()
+print(company.format_report(company.analyze_company("Analyze company Siemens AG")))
 ```
 
----
+Details: [Social Intelligence](../../docs/osint/SOCIAL_INTELLIGENCE.md), [Company Intelligence](../../docs/osint/COMPANY_INTELLIGENCE.md).
 
-## Privacy & Security
+### Query suggestions
 
-### Data Protection
+`QueryEnhancer` works with any client that has a `generate` method.
 
-- **No Persistent Storage:** Search queries are logged for audit only
-- **Encryption:** Sensitive data encrypted at rest
-- **Rate Limiting:** Prevents abuse
-- **Access Control:** Terms acceptance required
-- **Audit Trail:** All operations logged with timestamps
+```python
+from core.llm_client import OllamaClient
+from core.osint import QueryEnhancer
 
-### GDPR Compliance
+enhancer = QueryEnhancer(OllamaClient())
+enhancer.generate_variations("security researcher", max_variations=5)
+enhancer.suggest_operators("find Example Corp on LinkedIn")  # e.g. {"site": "linkedin.com"}
+enhancer.identify_entity_type("test@example.com")            # "email"
+enhancer.suggest_sources("Python developer", "person")       # up to 5 sites
+enhancer.expand_context("Example Corp", "company")
+```
 
-The OSINT module is designed with privacy laws in mind:
+### Compliance
 
-1. **Purpose Limitation:** Only for legitimate purposes
-2. **Data Minimization:** Minimal data collection
-3. **Transparency:** Clear terms of use
-4. **User Rights:** Audit logs accessible
-5. **Security:** Encrypted storage and transmission
+```python
+from core.osint import OSINTCompliance
 
-### Blacklisted Queries
+compliance = OSINTCompliance()  # log_dir="data/osint_logs", config=None
+if not compliance.check_terms_accepted("user123"):
+    print(compliance.display_terms())
+    compliance.accept_terms("user123")  # only after the user agreed
 
-Queries containing these terms are automatically blocked:
-- `password`, `hack`, `crack`, `exploit`
-- `stalk`, `spy`, `surveillance`
-- Other privacy-invasive terms
+allowed, reason = compliance.check_query("email:test@example.com", "user123", "email_search")
+stats = compliance.get_usage_stats("user123")
+print(allowed, reason, stats["total_requests_last_hour"], stats["remaining_limits"])
+```
 
----
+`query_type` also accepts a list; the quotas are then consumed together or not at all.
 
-## Audit Logs
+### OSINTTool
 
-All OSINT operations are logged:
+`OSINTTool` combines the classes for library use. The CLI and API agents do not use it.
+
+```python
+from core.llm_client import OllamaClient
+from tools.osint_tool import OSINTTool
+
+osint = OSINTTool(OllamaClient(), config={})
+if not osint.check_terms():
+    osint.accept_terms()
+
+result = osint.process_query("email:test@example.com")
+print(result["query_type"], result["intelligence"], result["suggestions"])
+```
+
+Unlike the agent, it also recognizes bare IP addresses and `@handle`, and processes comma-separated emails and phone numbers in batches. Only this class reads `osint.enabled` (default `true`).
+
+## Audit Logs and Stored Data
+
+Files in `data/osint_logs/`:
+
+| File | Content |
+|------|---------|
+| `osint_queries_YYYY-MM.jsonl` | Approved queries |
+| `breach_queries_YYYY-MM.jsonl` | Source, hashed email, result count, success |
+| `violations.jsonl` | Blocked queries |
+| `terms_accepted.json` | Terms acceptance per user |
+| `rate_limits.sqlite3` | Sliding-window quotas, shared between processes |
 
 ```json
-{
- "timestamp": "2025-01-24T10:30:00",
- "user_id": "user123",
- "query_hash": "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5",
- "query_type": "email_search",
- "status": "approved"
-}
+{"timestamp": "2027-01-01T10:30:00", "user_id": "user123", "query_hash": "5994471a...", "query_type": "email_search", "status": "approved"}
 ```
 
-Logs are stored in: `data/osint_logs/osint_queries_YYYY-MM.jsonl`
-
----
+- Hashes are keyed (HMAC-SHA256), and logs do not contain the query text. They are not encrypted.
+- Agent lookups also store data in the memory and session files, see [stored data](../../docs/osint/OSINT_USAGE.md#compliance--limits). Consider this for GDPR retention and deletion duties.
+- Reports exported with `/export-report md|txt` are encrypted with the local key file `.encryption_key`.
 
 ## Testing
 
 ```bash
-# Run all OSINT tests
 uv run pytest tests/osint/ -v
-
-# Test specific module
-uv run pytest tests/osint/test_social_intel.py -v
 ```
 
----
+## Planned
 
-## Dependencies
-
-```bash
-# Core dependencies (requests, beautifulsoup4, aiohttp, pysocks, ...)
-uv sync
-
-# Full OSINT extra (phonenumbers, dnspython, ...)
-uv sync --extra osint
-
-# Optional LinkedIn API extra
-uv sync --extra linkedin
-```
-
----
-
-## Implemented & Planned Enhancements
-
-- [x] Modular breach sources (`core/osint/sources/`: HIBP, LeakCheck, IntelX, DeHashed, Snusbase, GitHub, Local DB)
-- [x] Social media profile discovery (12 platforms + optional LinkedIn API)
-- [x] IP, Domain & Company Intelligence
-- [x] Encrypted report exports (`/export-report md|txt`)
-- [ ] Company History Intelligence (Wayback Machine — see `docs/osint/COMPANY_HISTORY_PLAN.md`)
-- [ ] Advanced social graph visualization
-- [ ] Real-time social media monitoring
-- [ ] ML-based fake account detection
-
----
+- Company history from the Wayback Machine, see the [plan](../../docs/osint/COMPANY_HISTORY_PLAN.md)
+- Social graph visualization, real-time monitoring and fake account detection
 
 ## Resources
 
-- [OSINT Framework](https://osintframework.com/)
-- [OSINT Techniques](https://inteltechniques.com/)
-- [GDPR Compliance](https://gdpr.eu/)
-- [Ethical OSINT Guide](https://www.osintme.com/)
-
----
-
-## FAQ
-
-**Q: Do I need API keys?**
-A: No API keys required for basic features. Optional integrations (HaveIBeenPwned, etc.) require keys.
-
-**Q: Is phone intelligence library required?**
-A: No, but `phonenumbers` library provides advanced features (carrier, type detection).
-
-**Q: Are queries stored permanently?**
-A: Only audit logs are stored (timestamp, user_id, query type). No sensitive data persisted.
-
-**Q: What if I exceed rate limits?**
-A: Wait 1 hour or increase limits in `config.json` (use responsibly).
-
-**Q: Can I use this for commercial purposes?**
-A: Yes, but ensure compliance with local laws and terms of service of searched platforms.
-
----
-
-## Support
-
-- **GitHub Issues:** [Report bugs or request features](https://github.com/arn-c0de/Crawllama/issues)
-- **Support E-Mail:** [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
-
----
-
-**Remember:** With great power comes great responsibility. Use OSINT ethically! 
+- [OSINT Framework](https://osintframework.com/), [OSINT Techniques](https://inteltechniques.com/), [Ethical OSINT Guide](https://www.osintme.com/), [GDPR](https://gdpr.eu/)
+- [Issues](https://github.com/arn-c0de/Crawllama/issues), [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)

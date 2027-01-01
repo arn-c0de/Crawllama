@@ -1,110 +1,93 @@
 # Plugin Development
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-CrawlLama features a flexible plugin system that allows extending functionality through custom plugins. All plugins loaded through `PluginManager` and the REST API are allowlisted and SHA-256 hash-verified for security.
+A plugin is a single Python file in `plugins/` that adds tools for the agent and commands for the CLI. It only runs if `config.json` lists it with the SHA-256 hash of the file.
 
-## Plugin Architecture
+## Plugin Structure
 
-All plugins inherit from the `Plugin` base class and should be placed in the `plugins/` directory.
+Plugins inherit from `Plugin`. All methods are optional:
 
-### Base Plugin Structure
-
-```python
-from core.plugin_manager import Plugin, PluginMetadata
-
-class MyPlugin(Plugin):
-    def get_metadata(self) -> PluginMetadata:
-        """Returns plugin metadata including name, version, and author."""
-        pass
-
-    def initialize(self, config: Dict[str, Any]):
-        """Initialize the plugin with configuration parameters."""
-        pass
-
-    def shutdown(self):
-        """Cleanup logic executed when the plugin is unloaded."""
-        pass
-
-    def get_tools(self) -> List[Callable]:
-        """Returns a list of tools to be registered with the agent."""
-        pass
-
-    def get_commands(self) -> Dict[str, Callable]:
-        """Returns custom CLI commands."""
-        pass
-```
+| Method | Purpose |
+|--------|---------|
+| `initialize(config)` | Receives the plugin's entry from `config.json` |
+| `shutdown()` | Releases resources when the plugin is unloaded |
+| `get_tools()` | List of callables for the agent. Each is called with the search query as its only argument |
+| `get_commands()` | Dictionary of CLI commands (`name -> callable`) |
+| `get_metadata()` | Returns `PluginMetadata`; by default built from the class attributes `version`, `description`, `author` and `dependencies` |
 
 ## Creating a Simple Plugin
 
 ### 1. Create the Plugin File
 
-Example: `plugins/hello_plugin.py`
+`plugins/hello_plugin.py` (the file name must be a valid Python identifier):
 
 ```python
-import logging
-from typing import Dict, Any, List, Callable
-from core.plugin_manager import Plugin, PluginMetadata
+from collections.abc import Callable
+from typing import Any
 
-logger = logging.getLogger("crawllama")
+from core.plugins import Plugin
+
 
 class HelloPlugin(Plugin):
-    def get_metadata(self) -> PluginMetadata:
-        return PluginMetadata(
-            name="HelloPlugin",
-            version="1.0.0",
-            description="Simple greeting plugin",
-            author="Developer",
-            dependencies=[]
-        )
+    """Simple greeting plugin."""
 
-    def initialize(self, config: Dict[str, Any]):
+    version = "1.0.0"
+    author = "Developer"
+
+    def initialize(self, config: dict[str, Any]) -> None:
+        super().initialize(config)
         self.greeting = config.get("greeting", "Hello")
-        logger.info("HelloPlugin initialized")
 
-    def get_tools(self) -> List[Callable]:
-        return [self.greet_tool]
+    def get_tools(self) -> list[Callable]:
+        return [self.greet_person]
 
-    def greet_tool(self, name: str) -> str:
-        """Greeting tool for the agent."""
-        return f"{self.greeting}, {name}!"
+    def get_commands(self) -> dict[str, Callable]:
+        return {"greet": self.greet_person}
+
+    def greet_person(self, query: str) -> str:
+        """Greets the person named in the query."""
+        return f"{self.greeting}, {query}!"
 ```
+
+The first docstring line of a tool tells the agent when to use it.
 
 ### 2. Register the Plugin
 
-Compute the SHA256 hash of your plugin file:
-
-```bash
-sha256sum plugins/hello_plugin.py
-```
-
-Add the plugin to your `config.json`:
+Compute the hash with `sha256sum plugins/hello_plugin.py` and add the plugin to `config.json`:
 
 ```json
 {
-    "plugins": {
-        "hello_plugin": {
-            "enabled": true,
-            "sha256": "your_generated_hash_here",
-            "greeting": "Welcome"
-        }
+  "plugins": {
+    "hello_plugin": {
+      "enabled": true,
+      "sha256": "your_generated_hash_here",
+      "greeting": "Welcome"
     }
+  }
 }
 ```
 
+### 3. Run It
+
+The CLI and API load enabled plugins at startup. In the CLI, `/plugins` shows loaded plugins and load errors, and `/greet Ada` runs the command. After changing the file, update the hash and use `/restart` or the reload endpoint.
+
 ## Security Requirements
 
-To protect the local environment, CrawlLama enforces the following:
-1. **Allowlisting:** Plugins must be explicitly defined in `config.json`.
-2. **Hash Verification:** The `sha256` in the config must match the file on disk.
-3. **Explicit Loading:** Plugins can be loaded or unloaded dynamically via the REST API (`POST /plugins/{name}/load` and `POST /plugins/{name}/unload`, requiring the **admin** role and a CSRF token). Both endpoints route through `PluginManager` so allowlist and SHA-256 verification are always enforced on the exact bytes executed.
+1. **Allowlist:** the plugin must be listed in `config.json` with `"enabled": true`.
+2. **Hash check:** `sha256` must match the file; CrawlLama executes exactly the bytes it has checked.
+3. **REST API:** `POST /plugins/{name}/load`, `/unload` and `/reload` require the **admin** role and a CSRF token. The API cannot change the `plugins` section.
+
+Plugins run with the full rights of CrawlLama. Only enable code you have read.
 
 ## Best Practices
 
-- **Error Handling:** Wrap tool logic in try-except blocks to prevent agent crashes.
-- **Logging:** Use the standard `crawllama` logger for consistent output.
-- **Resource Management:** Implement the `shutdown` method to close database connections or file handles.
-- **Lazy Loading:** Ensure heavy dependencies are only imported when the plugin is initialized.
+- Return a short error text from tools instead of raising, and set timeouts on network calls.
+- Log through the `crawllama` logger.
+- Close connections and files in `shutdown()`.
+- Import heavy packages in `initialize()`.
+
+The [Plugin Tutorial](https://github.com/arn-c0de/Crawllama/blob/main/docs/guides/PLUGIN_TUTORIAL.md) covers dependencies, reloading, thread safety and a web API example.
 
 ---
 [Back to Home](Home.md)

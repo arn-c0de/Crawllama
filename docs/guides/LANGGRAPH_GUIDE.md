@@ -1,357 +1,106 @@
 # LangGraph Multi-Hop Reasoning Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 ---
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Plugins](PLUGIN_TUTORIAL.md) | [OSINT](../osint/OSINT_USAGE.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Adaptive Hops](ADAPTIVE_HOPS.md) | [API](API_USAGE.md) | [Plugins](PLUGIN_TUTORIAL.md)
 
 ---
 
 ## Overview
 
-CrawlLama uses LangGraph for complex, multi-stage reasoning processes. This guide explains how the multi-hop reasoning system works and how to use it.
+`MultiHopReasoningAgent` (`core/langgraph_agent.py`) answers complex questions with several searches. It suits comparisons, pros and cons, and research with several aspects. Simple facts, definitions and yes/no questions are faster with the standard agent.
 
-## Architecture
-
-### Reasoning Graph
-
-The multi-hop agent uses a StateGraph with the following nodes:
+## Reasoning Graph
 
 ```
-┌─────────┐
-│ Router │──┐
-└─────────┘ │
- ▼
- ┌──────────────┐
- │Initial Search│
- └──────────────┘
- │
- ▼
- ┌─────────┐
- │ Analyze │◄──┐
- └─────────┘ │
- │ │
- ┌────┴────┐ │
- │ │ │
- Needs Ready │
- more? │ │
- │ │ │
- ▼ ▼ │
- ┌────────┐ ┌──────────┐
- │Follow-Up│ │Synthesize│
- └────────┘ └──────────┘
- │ │
- └──────────────┘
- │
- ▼
- ┌─────────┐
- │Critique │
- └─────────┘
- │
- ┌───┴───┐
- │ │
- Good Improve
- │ │
- ▼ │
- END └──► (back to Follow-Up)
+Router -> Initial Search -> Analyze -> Synthesize -> Critique -> END
+
+Analyze   -> Follow-Up    information is missing and hops are left
+Follow-Up -> Analyze      new evidence found
+Follow-Up -> Synthesize   no new evidence, no answer yet
+Follow-Up -> END          no new evidence, keep the existing answer
+Critique  -> Follow-Up    answer needs improvement and hops are left
 ```
 
-## Node Descriptions
+| Node | Function |
+|------|----------|
+| Router | Resets the step counter. It makes no LLM call and always continues with the search |
+| Initial Search | Searches the web with the original question and, if plugin tools are loaded, asks the LLM once whether one of them fits |
+| Analyze | The LLM judges whether the information is complete and returns a confidence score |
+| Follow-Up | The LLM writes a search query for the missing information. If it brings no new evidence, searching stops |
+| Synthesize | Writes the answer from all collected sources |
+| Critique (optional) | Scores the answer. The graph searches again only if the answer is incomplete, its score is below `confidence_threshold` and hops are left |
 
-### 1. Router Node
-**Purpose:** Classifies query complexity
-
-**Logic:**
-- Analyzes the input query
-- Classifies as SIMPLE or COMPLEX
-- SIMPLE → direct answer possible
-- COMPLEX → requires multiple steps
-
-**Examples:**
-- SIMPLE: "What is Python?"
-- COMPLEX: "Compare Python and JavaScript for web development"
-
-### 2. Initial Search Node
-**Purpose:** First information search
-
-**Process:**
-1. Performs web search with original query
-2. Collects initial information
-3. Stores results in context
-
-### 3. Analyze Node
-**Purpose:** Evaluation of collected information
-
-**Checks:**
-1. Is information complete?
-2. What information is missing?
-3. Confidence score (0-100%)
-
-**Decision:**
-```python
-if complete and confidence >= threshold:
- → Synthesize
-else if steps < max_hops:
- → Follow-Up
-else:
- → Synthesize (with available info)
-```
-
-### 4. Follow-Up Node
-**Purpose:** Targeted follow-up searches
-
-**Process:**
-1. LLM generates specific follow-up query
-2. Performs additional search
-3. Enriches context
-4. Back to Analyze
-
-**Example:**
-- Original: "Compare Python and JavaScript"
-- Follow-Up 1: "Python performance benchmarks"
-- Follow-Up 2: "JavaScript modern features"
-
-### 5. Synthesize Node
-**Purpose:** Final answer generation
-
-**Process:**
-1. Combines all context information
-2. Structures comprehensive answer
-3. Cites sources
-4. Generates coherent output
-
-### 6. Critique Node (Optional)
-**Purpose:** Self-critique of generated answer
-
-**Evaluation:**
-- Completeness
-- Correctness
-- Quality score
-
-**Decision:**
-```python
-if quality >= threshold:
- → END
-else if steps < max_hops:
- → Follow-Up (for improvement)
-else:
- → END
-```
+The run counts the initial search and every successful follow-up as a step. Without any initial search result or plugin output the agent reports a failure instead of answering from nothing. Scores are accepted in common formats (`85`, `85%`, `85/100`, `8.5/10`).
 
 ## Usage
 
-### Basic Usage
+### CLI
 
-```python
-from core.langgraph_agent import MultiHopReasoningAgent
-import json
+There is no multi-hop flag. In interactive and direct mode the [Adaptive System](ADAPTIVE_HOPS.md) routes high-complexity queries to this agent. `--no-web` disables multi-hop routing.
 
-# Load config
-config = json.load(open("config.json"))
-
-# Initialize agent
-agent = MultiHopReasoningAgent(
- config=config,
- max_hops=3, # Max reasoning steps
- confidence_threshold=0.7, # Min confidence to stop
- enable_critique=True # Enable self-critique
-)
-
-# Query
-result = agent.query("Compare Python and JavaScript for web development")
-
-# Result structure
-print(result["answer"]) # Final answer
-print(result["confidence"]) # Confidence score
-print(result["steps"]) # Number of hops taken
-print(result["search_queries"]) # Queries performed
-print(result["reasoning_path"]) # Step-by-step reasoning
-```
-
-### Via CLI
-
-```bash
-# There is no dedicated multi-hop CLI flag. In interactive and direct CLI modes
-# (`./run.sh` or `uv run python main.py`), the Adaptive System automatically
-# routes HIGH-complexity queries through MultiHopReasoningAgent.
-./run.sh
-```
-
-### Via API
+### API
 
 ```bash
 curl -X POST http://localhost:8000/query \
   -H "X-API-Key: your-key" \
+  -H "Origin: http://localhost:8000" \
   -H "Content-Type: application/json" \
-  -d '{
-    "query": "Compare Python and JavaScript",
-    "use_multihop": true,
-    "max_hops": 3
-  }'
+  -d '{"query": "Compare Python and JavaScript", "use_multihop": true, "max_hops": 3}'
 ```
-You can also call `POST /query-adaptive` (optionally with `"force_complexity": "high"`) to let the Adaptive Hopping System manage routing and escalation automatically.
+
+`POST /query-adaptive` (optionally with `"force_complexity": "high"`) leaves routing and escalation to the Adaptive System.
+
+### Python
+
+```python
+import json
+
+from core.langgraph_agent import MultiHopReasoningAgent
+
+with open("config.json", encoding="utf-8") as f:
+    config = json.load(f)
+
+agent = MultiHopReasoningAgent(
+    config=config,
+    max_hops=3,
+    confidence_threshold=0.7,
+    enable_critique=True,
+)
+
+result = agent.query("Compare Python and JavaScript for web development")
+print(result["answer"])
+print(result["confidence"], result["steps"], result["search_queries"])
+for entry in result["reasoning_path"]:
+    print(entry)
+```
+
+`query()` also accepts `max_hops` for a single call. A failed run returns `"error": True`, a refused query `"refused": True`.
 
 ## Configuration
 
-The LLM used for multi-hop reasoning is configured in the shared `llm` section of `config.json`:
+The agent uses the shared `llm`, `search` and `rag` sections of `config.json`. There is no separate multi-hop section.
 
-```json
-{
-  "llm": {
-    "provider": "ollama",
-    "model": "qwen3:8b",
-    "temperature": 0.7,
-    "max_tokens": 2048
-  }
-}
-```
+| Parameter | Default | Effect |
+|-----------|---------|--------|
+| `max_hops` | `3` | Maximum steps: 1-5 in the API, up to 10 in Python. More hops are more thorough and slower |
+| `confidence_threshold` | `0.7` | Minimum critique score. Higher values cause more follow-up searches; no effect without critique |
+| `enable_critique` | `True` | Adds one LLM call per answer and allows improvement rounds |
 
-Multi-hop reasoning itself is controlled **per request** (or automatically by the Adaptive Hopping System), not via a `config.json` section.
-Enable it and bound the number of reasoning steps with the `use_multihop` and `max_hops`
-fields on the `/query` request body (see the example above). Confidence and quality scores returned by the LLM are parsed across common formats (`85`, `85/100`, `8.5/10`).
-
-### Parameter Tuning
-
-**max_hops** (API request body: validated 1-5, default 3; the Python constructor accepts up to 10):
-- Low (1-2): Faster, less thorough
-- Medium (3-4): Balanced
-- High (5+): Very thorough, slower
-
-## Best Practices
-
-### 1. When to Use Multi-Hop?
-
- **Suitable for:**
-- Comparison questions
-- Multi-aspect analyses
-- Research-intensive questions
-- "Pros and cons" questions
-
- **Not suitable for:**
-- Simple fact questions
-- Definitions
-- Yes/no questions
-
-### 2. Performance Optimization
-
-```python
-# For fast answers
-agent = MultiHopReasoningAgent(
- config=config,
- max_hops=2,
- confidence_threshold=0.6,
- enable_critique=False
-)
-
-# For maximum quality
-agent = MultiHopReasoningAgent(
- config=config,
- max_hops=5,
- confidence_threshold=0.8,
- enable_critique=True
-)
-```
-
-### 3. Monitoring
-
-```python
-result = agent.query("Your question")
-
-# Log reasoning path
-for i, step in enumerate(result["reasoning_path"], 1):
- print(f"Step {i}: {step}")
-
-# Check if enough information was gathered
-if result["steps"] == max_hops:
- print("Warning: Reached max hops, might need more information")
-```
-
-## Examples
-
-### Example 1: Technology Comparison
-
-```python
-query = "Compare React and Vue.js for building SPAs"
-
-result = agent.query(query)
-
-# Reasoning path:
-# 1. Router: Complex query detected
-# 2. Initial search: "React vs Vue.js SPA"
-# 3. Analyze: Need more details on performance
-# 4. Follow-up: "React performance benchmarks"
-# 5. Follow-up: "Vue.js modern features"
-# 6. Synthesize: Comprehensive comparison
-# 7. Critique: Quality check passed
-```
-
-### Example 2: Pros/Cons Analysis
-
-```python
-query = "What are the pros and cons of electric vehicles?"
-
-result = agent.query(query)
-
-# Expected hops: 2-3
-# - Initial: General EV info
-# - Follow-up 1: EV advantages
-# - Follow-up 2: EV disadvantages
-# - Synthesize: Balanced overview
-```
+The CLI and API create the agent with these defaults (`create_multihop_agent`).
 
 ## Troubleshooting
 
-### Problem: Too Many Hops
+| Problem | Solution |
+|---------|----------|
+| Too many hops or long response times | Reduce `max_hops`, lower `confidence_threshold` or set `enable_critique=False` |
+| Poor answers | Increase `max_hops`, raise `confidence_threshold`, keep the critique enabled or use a larger model |
+| Hop limit reached (`steps` equals `max_hops`) | The answer may be incomplete; raise `max_hops` or ask a more specific question |
 
-**Solution:**
-- Increase `confidence_threshold`
-- Reduce `max_hops`
-- Improve initial query formulation
+## Extending the Graph
 
-### Problem: Poor Answer Quality
+Add a method that takes and returns `ReasoningState`, register it in `_build_graph()` with `workflow.add_node()` and connect it with `workflow.add_edge()`. New state fields belong in `ReasoningState` and in the initial state in `query()`. Nodes append to the state lists in place and return the full state; do not add reducers such as `operator.add`, which would duplicate entries.
 
-**Solution:**
-- Enable `enable_critique`
-- Increase `max_hops`
-- Lower `confidence_threshold`
-- Use larger LLM model
-
-### Problem: Long Response Times
-
-**Solution:**
-- Reduce `max_hops`
-- Disable `enable_critique`
-- Use caching
-- Enable parallel searches
-
-## Advanced Features
-
-### Adding Custom Nodes
-
-```python
-# In langgraph_agent.py
-
-def _custom_node(self, state: ReasoningState) -> ReasoningState:
- """Custom processing node."""
- # Your logic here
- return state
-
-# Add to graph
-workflow.add_node("custom", self._custom_node)
-workflow.add_edge("analyze", "custom")
-```
-
-### Extending State
-
-```python
-class CustomReasoningState(ReasoningState):
- """Extended state with custom fields."""
- custom_data: List[str]
- extra_metadata: Dict[str, Any]
-```
-
-## Further Resources
-
-- [LangGraph Documentation](https://langchain-ai.github.io/langgraph/)
-- [CrawlLama API Docs](API_USAGE.md)
+See the [LangGraph documentation](https://langchain-ai.github.io/langgraph/).

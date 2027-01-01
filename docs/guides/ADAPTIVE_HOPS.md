@@ -1,8 +1,6 @@
 # Adaptive Agent Hopping System
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
-
----
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:**
 [Home](../../README.md) | [Docs](../README.md) | [Adaptive Hops Quickstart](../getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | [API Usage](API_USAGE.md)
@@ -11,615 +9,208 @@
 
 ## Overview
 
-The **Adaptive Agent Hopping System** is an intelligent routing layer for **CrawlLama** that automatically selects the optimal agent based on **query complexity**, **system resources**, and **performance metrics**. It is active by default in both the interactive CLI (`main.py`) and the REST API (`POST /query-adaptive`).
+The Adaptive Agent Hopping System chooses the agent for each query based on query complexity and system load. It is always active in the interactive CLI (`main.py`, unless started with `--no-web`) and available in the REST API as `POST /query-adaptive`.
+
+| Complexity | Typical query | Agent | Tools | `max_hops` |
+|------------|---------------|-------|-------|------------|
+| **LOW** | "What is the capital of France?" | `SearchAgent` | No | 0 |
+| **MID** | "Latest news about AI" | `SearchAgent` | Yes | 1 |
+| **HIGH** | "Compare X and Y, then analyze trends" | `MultiHopReasoningAgent` | Yes | 5 |
 
 ---
 
-## Core Functionality
+## Complexity Detection
 
-### Automatic Complexity Detection
+1. **LLM classification:** The configured model answers LOW, MID or HIGH (temperature 0). An answer without a recognizable level counts as MID.
+2. **Heuristic fallback** if the LLM call fails:
+   - HIGH for more than 150 characters, a multi-part word (`and`, `also`, `additionally`, `compare`, `versus`, `vs`) or a sequence word (`after`, `before`, `then`, `first`, `next`, `finally`, `steps`)
+   - MID for more than 50 characters, otherwise LOW
+3. **Search-intent floor:** Queries that ask for a lookup, current information or sources (English and German, for example `search`, `latest`, `suche`, `aktuell`) are raised from LOW to MID so that the web search is not skipped.
+4. **Local-documents cap:** Questions about your own documents ("my documents", "meine Dokumente") are lowered from HIGH to MID and never escalate to multi-hop, because that agent searches the web instead of the local index.
 
-The system analyzes incoming queries and classifies them into **three complexity levels**:
+Keywords match whole words only, so `and` does not match inside "Finland".
 
-| Complexity | Description | Agent | Tools | Hops |
-|------------|-------------|-------|-------|------|
-| **LOW** | Simple, factual questions<br>"What is the capital of France?" | `SearchAgent` | No | 0 |
-| **MID** | Questions requiring web search<br>"Latest news about AI" | `SearchAgent` | Yes | 1 |
-| **HIGH** | Multi-step reasoning, comparisons<br>"Compare X and Y, analyze trends" | `MultiHopReasoningAgent` | Yes | 1–5 |
+### Queries That Skip Classification
 
-### Multi-Factor Analysis
+| Query | Handling |
+|-------|----------|
+| Result references (`source 2`), local documents | `SearchAgent` with tools, no escalation |
+| `<` follow-ups, memory requests | `SearchAgent` without tools, no escalation |
+| OSINT operators and company lookups | `SearchAgent` with tools |
+| Detected prompt injection or private-person lookup, or `use_tools: false` | LOW, no escalation |
 
-Complexity is determined by multiple factors (keyword matching uses whole-word boundaries so words like `"and"` do not match inside `"Finland"`):
-
-1. **Query Length Heuristic**
-   - `< 50` characters: Tends to be simple
-   - `50–150` characters: Medium
-   - `> 150` characters: Complex
-
-2. **Multi-Part Detection**
-   - Whole-word keywords: `"and"`, `"also"`, `"compare"`, `"versus"`, `"vs"`
-   - Indicates complex queries
-
-3. **Temporal/Sequential Indicators**
-   - Whole-word keywords: `"after"`, `"before"`, `"then"`, `"first"`, `"next"`, `"steps"`
-   - Signals multi-step reasoning
-
-4. **LLM-Based Classification & Explicit Search-Intent Floor**
-   - Deterministic LLM classification (`temperature=0`) semantically analyzes the query
-   - Falls back to heuristics on LLM failure
-   - Queries with explicit search intent (EN + DE, e.g., `"search for ..."`, `"suche nach ..."`) are floored to at least **MID** so web searches are never routed to the tool-less LOW strategy
+`POST /query-adaptive` follows the same rules, except for memory commands, which are CLI only.
 
 ---
 
-## Agent Escalation
-The system supports **confidence-based escalation**:
+## Confidence Escalation
 
-```
-LOW Complexity (SearchAgent, no tools)
- ↓ Confidence < 0.5
-MID Complexity (SearchAgent with tools)
- ↓ Confidence < 0.5
-HIGH Complexity (MultiHopReasoningAgent)
-```
+If the `SearchAgent` answer scores below `confidence_low` (0.5), the query is retried one level higher: LOW → MID, or MID → HIGH. A query gets **at most two attempts**, so there is one escalation step per query.
 
-### Escalation Parameters
-- **Max Escalation Attempts**: 2
-- **Confidence Thresholds**:
- - Low: `< 0.5` → Escalate
- - Medium: `0.5 – 0.7`
- - High: `> 0.85`
+The score is estimated from the wording and length of the answer: failed generations, very short answers and answers that open with error words score below 0.5. `confidence_medium` and `confidence_high` exist in `AdaptiveConfig` but do not influence routing.
+
+There is no escalation when:
+
+- `enable_escalation` is `false` or the query already runs on `MultiHopReasoningAgent`
+- the answer failed or was refused
+- resource limits would result in the same strategy again
+
+If multi-hop produces no usable answer, `metadata.fallback` shows what happened:
+
+- `multihop_empty`: the `SearchAgent` generated a new answer
+- `multihop_reused`: the earlier `SearchAgent` answer was restored
 
 ---
 
-## Resource-Based Adaptation
-### Resource Monitoring
-The system continuously monitors:
-- **CPU Usage** (Threshold: 80%)
-- **Memory Usage** (Threshold: 85%)
+## Resource-Based Degradation
 
-### Degradation Strategy
-Under high resource load:
-```
-HIGH Complexity → MID Complexity (Downgrade)
-Max Hops: 5 → Max Hops: 2 (Degraded Mode)
-```
-Prevents system overload and ensures stability.
+When CPU usage exceeds 80 % or memory usage exceeds 85 %, HIGH is downgraded to MID (`SearchAgent` with tools). If `fallback_on_resource_constraint` is `False`, the query stays HIGH but is limited to `degraded_mode_max_hops` (2). Without a system monitor, this check is skipped.
 
 ---
 
 ## Architecture
-### Component Overview
+
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ CrawlLama API │
-│ (app.py) │
-└────────────────────────┬────────────────────────────────────┘
- │
- ▼
- ┌─────────────────────────────┐
- │ AdaptiveQueryProcessor │
- │ (adaptive_integration.py) │
- └──────────┬──────────────────┘
- │
- ┌────────────┴────────────┐
- ▼ ▼
-┌──────────────────┐ ┌──────────────────────┐
-│AdaptiveHopManager│ │ Query Execution │
-│(adaptive_hops.py)│ │ • SearchAgent │
-└──────────────────┘ │ • MultiHopAgent │
- │ └──────────────────────┘
- │
- ┌───┴────┐
- ▼ ▼
-┌─────────┐ ┌──────────────┐
-│System │ │Performance │
-│Monitor │ │Tracker │
-└─────────┘ └──────────────┘
+CLI (main.py) / API (api/routers/query.py)
+  └─ AdaptiveQueryProcessor   core/adaptive_integration.py   runs agents, escalates
+       ├─ AdaptiveHopManager  core/adaptive_hops.py          classifies, picks the strategy
+       │    └─ SystemMonitor                                 CPU and memory (optional)
+       ├─ SearchAgent
+       └─ MultiHopReasoningAgent
 ```
 
-### Class Structure
-#### 1. **AdaptiveHopManager** (`core/adaptive_hops.py`)
-Main class for complexity analysis and strategy decisions.
+`core.bootstrap.build_adaptive_system()` builds the system for both the CLI and the API. In the API, calls are serialized around the shared agent and use the caller's own session.
+
+### `AdaptiveHopManager`
 
 ```python
-class AdaptiveHopManager:
- def __init__(self, llm, config, system_monitor, performance_tracker)
- # Core Methods
- def analyze_query_complexity(query: str) -> (ComplexityLevel, metadata)
- def check_resource_constraints() -> resource_status
- def decide_agent_strategy(query: str) -> strategy_dict
- def should_escalate(strategy, confidence, attempt) -> (bool, new_strategy)
+AdaptiveHopManager(llm, config=None, system_monitor=None, performance_tracker=None)
+
+analyze_query_complexity(query) -> tuple[ComplexityLevel, dict]
+check_resource_constraints() -> dict
+decide_agent_strategy(query, force_complexity=None) -> dict
+should_escalate(current_strategy, confidence=None, attempt_count=1) -> tuple[bool, dict | None]
+get_stats() -> dict
 ```
 
-**Return Format of `decide_agent_strategy`:**
-```python
-{
- "complexity": "low" | "mid" | "high",
- "complexity_metadata": {
- "query_length": int,
- "factors": ["length: simple", "multi_part: yes", ...],
- "llm_classification": "LOW" | "MID" | "HIGH"
- },
- "resource_status": {
- "constrained": bool,
- "cpu_percent": float,
- "memory_percent": float,
- "recommendation": str
- },
- "agent_type": "SearchAgent" | "MultiHopReasoningAgent",
- "use_multihop": bool,
- "use_tools": bool,
- "max_hops": int,
- "confidence_threshold": float,
- "reasoning": [list of decision reasons],
- "degraded": bool # optional, only if downgraded
-}
-```
+`decide_agent_strategy` returns `complexity`, `complexity_metadata`, `resource_status`, `agent_type`, `use_multihop`, `use_tools`, `max_hops`, `confidence_threshold`, `reasoning` and, after a downgrade, `degraded: true`.
 
-#### 2. **AdaptiveQueryProcessor** (`core/adaptive_integration.py`)
-Integration layer between `AdaptiveHopManager` and agents.
+### `AdaptiveQueryProcessor`
 
 ```python
-class AdaptiveQueryProcessor:
- def __init__(self, agent, multihop_agent, adaptive_manager)
- # Core Methods
- def process_query(query, force_complexity, enable_escalation) -> response
- def _execute_strategy(query, strategy) -> result
- def _estimate_confidence(answer) -> confidence_score
+AdaptiveQueryProcessor(agent, multihop_agent, adaptive_manager, max_escalation_attempts=2)
+
+process_query(query, force_complexity=None, enable_escalation=True, *, use_tools=True) -> dict
+get_stats() -> dict
 ```
 
-**Return Format of `process_query`:**
-```python
-{
- "answer": str,
- "confidence": float | None,
- "strategy": {
- "complexity": str,
- "agent_type": str,
- "use_multihop": bool,
- "use_tools": bool,
- "max_hops": int,
- "reasoning": [list of reasons]
- },
- "metadata": {
- "complexity_analysis": {...},
- "resource_status": {...},
- "attempts": int,
- "escalation_history": [
- {
- "attempt": int,
- "from_agent": str,
- "to_agent": str,
- "reason": str,
- "confidence": float
- }
- ],
- "elapsed_time": float
- },
- # Optional fields from MultiHopAgent
- "steps": int | None,
- "search_queries": [list] | None,
- "reasoning_path": [list] | None
-}
-```
-
-#### 3. **ComplexityLevel** (Enum)
-```python
-class ComplexityLevel(Enum):
- LOW = "low"
- MID = "mid"
- HIGH = "high"
-```
-
-#### 4. **AdaptiveConfig** (Dataclass)
-Configuration parameters for the adaptive system:
-```python
-@dataclass
-class AdaptiveConfig:
- # Feature Toggles
- enable_resource_monitoring: bool = True
- enable_confidence_escalation: bool = True
- # Resource Thresholds
- cpu_threshold_high: float = 80.0
- memory_threshold_high: float = 85.0
- # Confidence Thresholds
- confidence_low: float = 0.5
- confidence_medium: float = 0.7
- confidence_high: float = 0.85
- # Max Hops per Complexity
- max_hops_low: int = 0
- max_hops_mid: int = 1
- max_hops_high: int = 5
- # Fallback
- fallback_on_resource_constraint: bool = True
- degraded_mode_max_hops: int = 2
-```
+Here `force_complexity` is a string (`"low"`, `"mid"`, `"high"`), while `AdaptiveHopManager` expects a `ComplexityLevel`.
 
 ---
 
-## Built-In Integration (CLI & REST API)
+## REST API
 
-The Adaptive Hopping System is already wired into CrawlLama — no manual patching is required:
+`POST /query-adaptive` accepts:
 
-- **CLI (`main.py`):** Initialized automatically at startup via `initialize_adaptive_system()` and used for every interactive/direct non-OSINT query (OSINT queries and numbered result references route directly to `SearchAgent`).
-- **REST API (`api/startup.py`, `api/models.py`, `api/routers/query.py`):**
-  - Initialized during FastAPI startup and stored on `api.runtime.adaptive_query_processor` (together with `performance_tracker`).
-  - Exposed at `POST /query-adaptive` using Pydantic v2 schemas `AdaptiveQueryRequest` (`query`, `force_complexity`, `enable_escalation`, `use_tools`) and `AdaptiveQueryResponse` (`answer`, `confidence`, `strategy`, `metadata`, `steps`, `search_queries`, `reasoning_path`).
-  - Serializes per-principal agent access and runs blocking LLM/web calls via `asyncio.to_thread(...)`.
-  - Uses separate cache keys for tool-less vs. tool-enabled queries so an escalated `LOW → MID` retry always performs web search instead of hitting a tool-less cache entry.
+| Field | Default | Description |
+|-------|---------|-------------|
+| `query` | required | Up to 5000 characters |
+| `force_complexity` | `null` | `"low"`, `"mid"` or `"high"`; replaces the classification |
+| `enable_escalation` | `true` | Retry one level higher on low confidence |
+| `use_tools` | `true` | `false` disables tools and multi-hop |
 
----
-
-## Usage Examples
-### Example 1: Simple Query (LOW Complexity)
-**Request:**
 ```bash
 curl -X POST "http://localhost:8000/query-adaptive" \
- -H "X-API-Key: your-api-key" \
- -H "Content-Type: application/json" \
- -d '{
- "query": "What is Python?",
- "enable_escalation": true
- }'
+  -H "X-API-Key: $CRAWLLAMA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "Compare AI in healthcare vs manufacturing, then analyze growth"}'
 ```
 
-**Response:**
+Example response:
+
 ```json
 {
- "answer": "Python is a high-level programming language...",
- "confidence": 0.85,
- "strategy": {
- "complexity": "low",
- "agent_type": "SearchAgent",
- "use_multihop": false,
- "use_tools": false,
- "max_hops": 0,
- "reasoning": ["Low complexity: SearchAgent without tools"]
- },
- "metadata": {
- "complexity_analysis": {
- "query_length": 15,
- "factors": ["length: simple"],
- "llm_classification": "LOW"
- },
- "resource_status": {
- "constrained": false,
- "cpu_percent": 25.3,
- "memory_percent": 45.2
- },
- "attempts": 1,
- "escalation_history": [],
- "elapsed_time": 1.2
- }
+  "answer": "...",
+  "confidence": 0.85,
+  "strategy": {
+    "complexity": "high",
+    "agent_type": "MultiHopReasoningAgent",
+    "use_multihop": true,
+    "use_tools": true,
+    "max_hops": 5,
+    "reasoning": ["High complexity: MultiHop with 5 hops"]
+  },
+  "metadata": {
+    "complexity_analysis": {
+      "query_length": 62,
+      "factors": ["length: medium", "multi_part: yes", "temporal: yes"],
+      "llm_classification": "HIGH"
+    },
+    "resource_status": {"constrained": false, "cpu_percent": 25.3, "memory_percent": 45.2},
+    "attempts": 1,
+    "escalation_history": [],
+    "elapsed_time": 15.3
+  },
+  "steps": 4,
+  "search_queries": ["..."],
+  "reasoning_path": ["..."]
 }
 ```
 
-### Example 2: Medium Query (MID Complexity)
-**Request:**
-```bash
-curl -X POST "http://localhost:8000/query-adaptive" \
- -H "X-API-Key: your-api-key" \
- -H "Content-Type: application/json" \
- -d '{
- "query": "Latest developments in quantum computing 2025",
- "enable_escalation": true
- }'
-```
+`steps`, `search_queries` and `reasoning_path` are `null` unless multi-hop answered. Each `escalation_history` entry contains `attempt`, `from_agent`, `to_agent`, `reason` and `confidence`.
 
-**Response:**
-```json
-{
- "answer": "Recent quantum computing developments include...",
- "confidence": 0.75,
- "strategy": {
- "complexity": "mid",
- "agent_type": "SearchAgent",
- "use_multihop": false,
- "use_tools": true,
- "max_hops": 1,
- "reasoning": ["Mid complexity: SearchAgent with web tools"]
- },
- "metadata": {
- "complexity_analysis": {
- "query_length": 48,
- "factors": ["length: medium", "multi_part: no"],
- "llm_classification": "MID"
- },
- "attempts": 1,
- "elapsed_time": 2.8
- }
-}
-```
-
-### Example 3: Complex Query with Escalation (HIGH Complexity)
-**Request:**
-```bash
-curl -X POST "http://localhost:8000/query-adaptive" \
- -H "X-API-Key: your-api-key" \
- -H "Content-Type: application/json" \
- -d '{
- "query": "Compare the economic impact of AI in healthcare vs manufacturing, then analyze which sector shows more growth potential over the next 5 years",
- "enable_escalation": true
- }'
-```
-
-**Response:**
-```json
-{
- "answer": "Comparing AI impact across sectors:\n\n1. Healthcare...\n2. Manufacturing...\n\nAnalysis: Healthcare shows 23% higher growth potential...",
- "confidence": 0.88,
- "strategy": {
- "complexity": "high",
- "agent_type": "MultiHopReasoningAgent",
- "use_multihop": true,
- "use_tools": true,
- "max_hops": 5,
- "reasoning": ["High complexity: MultiHop with 5 hops"]
- },
- "metadata": {
- "complexity_analysis": {
- "query_length": 142,
- "factors": ["length: complex", "multi_part: yes", "temporal: yes"],
- "llm_classification": "HIGH"
- },
- "attempts": 1,
- "elapsed_time": 15.3
- },
- "steps": 4,
- "search_queries": [
- "AI impact healthcare economic 2025",
- "AI manufacturing economic impact",
- "healthcare AI growth forecast 5 years",
- "manufacturing AI adoption trends"
- ],
- "reasoning_path": [
- "Router: Query classified as COMPLEX",
- "Initial search: AI healthcare economics",
- "Follow-up 1: Compare with manufacturing",
- "Follow-up 2: Growth analysis next 5 years",
- "Synthesis: Combined analysis complete"
- ]
-}
-```
-
-### Example 4: Force Complexity Override
-**Request:**
-```bash
-curl -X POST "http://localhost:8000/query-adaptive" \
- -H "X-API-Key: your-api-key" \
- -H "Content-Type: application/json" \
- -d '{
- "query": "What is the weather?",
- "force_complexity": "high",
- "enable_escalation": false
- }'
-```
-Forces even a simple question through `MultiHopReasoningAgent`.
-
-### Example 5: Escalation Scenario
-If a LOW-complexity query returns low confidence:
-
-**Initial Response (attempt 1):**
-```json
-{
- "strategy": {"complexity": "low", "agent_type": "SearchAgent"},
- "confidence": 0.4,
- "metadata": {
- "attempts": 2,
- "escalation_history": [
- {
- "attempt": 1,
- "from_agent": "SearchAgent",
- "to_agent": "SearchAgent",
- "reason": "Low confidence (0.40)",
- "confidence": 0.4
- }
- ]
- }
-}
-```
-System automatically escalates to MID, then possibly HIGH.
+`force_complexity` sets only the starting level. Add `"enable_escalation": false` to prevent a retry on a higher level.
 
 ---
 
 ## Configuration
-### Default Configuration
-Defined in `AdaptiveConfig`:
+
+The thresholds are Python settings in `AdaptiveConfig` and have no keys in `config.json`:
+
+| Field | Default |
+|-------|---------|
+| `enable_resource_monitoring` | `True` |
+| `enable_confidence_escalation` | `True` |
+| `cpu_threshold_high` / `memory_threshold_high` | `80.0` / `85.0` (percent) |
+| `confidence_low` / `confidence_medium` / `confidence_high` | `0.5` / `0.7` / `0.85` |
+| `max_hops_low` / `max_hops_mid` / `max_hops_high` | `0` / `1` / `5` |
+| `fallback_on_resource_constraint` | `True` |
+| `degraded_mode_max_hops` | `2` |
+
+`initialize_adaptive_system()` always uses these defaults (and turns resource monitoring off when no monitor is passed). For other values, build the objects yourself:
+
 ```python
-config = AdaptiveConfig(
- enable_resource_monitoring=True,
- enable_confidence_escalation=True,
- cpu_threshold_high=80.0,
- memory_threshold_high=85.0,
- confidence_low=0.5,
- confidence_medium=0.7,
- confidence_high=0.85,
- max_hops_low=0,
- max_hops_mid=1,
- max_hops_high=5,
- fallback_on_resource_constraint=True,
- degraded_mode_max_hops=2
+from core.adaptive_hops import AdaptiveConfig, AdaptiveHopManager
+from core.adaptive_integration import AdaptiveQueryProcessor
+
+manager = AdaptiveHopManager(
+    llm=agent.llm,
+    config=AdaptiveConfig(max_hops_high=3, cpu_threshold_high=70.0, confidence_low=0.6),
+    system_monitor=system_monitor,
 )
+processor = AdaptiveQueryProcessor(agent, multihop_agent, manager)
 ```
 
-### Customization
-Adjust in `initialize_adaptive_system()`:
-```python
-from core.adaptive_hops import AdaptiveConfig
-custom_config = AdaptiveConfig(
- max_hops_high=3, # Reduce max hops for HIGH
- cpu_threshold_high=70.0, # Stricter CPU limit
- confidence_low=0.6 # Higher escalation threshold
-)
-adaptive_manager = AdaptiveHopManager(
- llm=llm,
- config=custom_config,
- system_monitor=system_monitor,
- performance_tracker=performance_tracker
-)
-```
+Set `ui.show_adaptive_report` in `config.json` to show or hide the Adaptive Intelligence Report in the CLI.
 
 ---
 
-## Metrics & Monitoring
-### Available Stats
-```python
-# Adaptive Manager Stats
-GET /stats
-Response:
-{
- "adaptive_manager": {
- "config": {
- "resource_monitoring": true,
- "confidence_escalation": true,
- "max_hops": { "low": 0, "mid": 1, "high": 5 }
- },
- "current_resources": {
- "cpu_percent": 35.2,
- "memory_percent": 62.1
- }
- }
-}
-```
+## Monitoring and Testing
 
-### Logging
-All key decisions are logged:
-```
-2025-10-28 12:34:56 - INFO - AdaptiveHopManager initialized
-2025-10-28 12:35:01 - INFO - Query complexity: high | Factors: ['length: complex', 'multi_part: yes']
-2025-10-28 12:35:01 - INFO - Agent strategy: MultiHopReasoningAgent | Reasoning: High complexity: MultiHop with 5 hops
-2025-10-28 12:35:15 - INFO - Query processed successfully | Complexity: high | Agent: MultiHopReasoningAgent | Attempts: 1 | Time: 14.23s
-```
-
----
-
-## Testing
-### Unit Tests
-```python
-# tests/unit/test_adaptive_hops.py
-import pytest
-from core.adaptive_hops import AdaptiveHopManager, ComplexityLevel, AdaptiveConfig
-
-def test_complexity_analysis_low():
- class MockLLM:
- def generate(self, prompt, system_prompt=None):
- return "LOW"
- manager = AdaptiveHopManager(llm=MockLLM())
- complexity, metadata = manager.analyze_query_complexity("What is Python?")
- assert complexity == ComplexityLevel.LOW
- assert "llm_classification" in metadata
-
-def test_complexity_analysis_high():
- class MockLLM:
- def generate(self, prompt, system_prompt=None):
- return "HIGH"
- manager = AdaptiveHopManager(llm=MockLLM())
- query = "Compare X and Y, then analyze trends over time"
- complexity, metadata = manager.analyze_query_complexity(query)
- assert complexity == ComplexityLevel.HIGH
- assert "multi_part: yes" in str(metadata["factors"])
-```
-
-### Integration Tests
-```python
-# tests/integration/test_adaptive_integration.py
-def test_process_query_low_complexity(mock_agents):
- agent, multihop_agent, manager = mock_agents
- processor = AdaptiveQueryProcessor(agent=agent, multihop_agent=multihop_agent, adaptive_manager=manager)
- result = processor.process_query("Simple question?")
- assert result["strategy"]["complexity"] == "low"
- assert result["metadata"]["attempts"] == 1
-```
+- `AdaptiveQueryProcessor.get_stats()` returns the active configuration, current CPU/memory usage and agent availability. `GET /stats` does not include these values.
+- Complexity, strategy, escalations and timing are written to the application log at `INFO` level.
+- Unit and integration tests: `uv run pytest tests/unit/test_adaptive_hops.py tests/integration/test_adaptive_integration.py`
+- A/B evaluation and regression gates for routing: [Model Arena](ARENA.md)
 
 ---
 
 ## Troubleshooting
-### Issue: Adaptive System Not Available
-**Symptom:** `503 Service Unavailable`
-**Fix:**
-1. Check logs for initialization errors
-2. Ensure LLM is available
-3. Verify `adaptive_processor` was initialized
 
-### Issue: All Queries Classified as HIGH
-**Fix:**
-1. Check LLM prompts in `analyze_query_complexity()`
-2. Adjust heuristic thresholds
-3. Use `force_complexity="low"` for testing
+| Problem | What to check |
+|---------|---------------|
+| `503 Service Unavailable` from `/query-adaptive` | The adaptive system failed to initialize. Check the startup log and whether the LLM is available |
+| Too many queries are HIGH | `metadata.complexity_analysis` shows the LLM decision, or `"fallback": "heuristic"` if the LLM call failed. Use `force_complexity` for testing |
+| No escalation | Check `enable_escalation`, the confidence value and the exceptions under [Confidence Escalation](#confidence-escalation) |
+| HIGH queries run as MID | Check `metadata.resource_status` and the local-documents cap |
 
-### Issue: No Escalation Despite Low Confidence
-**Fix:**
-1. Ensure `enable_escalation=true`
-2. Check `enable_confidence_escalation` in config
-3. Verify `attempt_count` vs `max_escalation_attempts`
-
----
-
-## Best Practices
-### 1. Query Optimization
-```python
-# Bad: Too vague
-"Tell me about AI"
-# Good: Specific
-"What are the latest AI developments in healthcare in 2025?"
-```
-
-### 2. Use Escalation Wisely
-```python
-{ "query": "User question", "enable_escalation": true } # Safe
-{ "query": "What is 2+2?", "enable_escalation": false } # Fast
-```
-
-### 3. Force Complexity for Special Cases
-```python
-{ "query": "Analyze Q4", "force_complexity": "high" } # Deep
-{ "query": "Company address?", "force_complexity": "low" } # Fast
-```
-
----
-
-## Performance Optimizations
-### 1. Cache Complexity Analysis
-```python
-from functools import lru_cache
-@lru_cache(maxsize=1000)
-def cached_complexity_analysis(query_hash):
- return manager.analyze_query_complexity(query)
-```
-
-### 2. Async Processing
-```python
-async def process_multiple_queries(queries):
- tasks = [asyncio.to_thread(adaptive_processor.process_query, q) for q in queries]
- return await asyncio.gather(*tasks)
-```
-
----
-
-## Roadmap
-### Planned Improvements
-- [ ] ML-based complexity detection
-- [ ] Latency-based agent selection
-- [ ] Reinforcement learning / user-specific routing adaptation
-
-> Note: A/B evaluation and regression gating for adaptive routing are now implemented in the Model Arena (`python -m arena`, see [ARENA.md](ARENA.md)).
-
----
-
-## Resources
-- [CrawlLama Docs](../README.md)
-- [SearchAgent](../../core/agent/agent.py)
-- [MultiHopAgent](../../core/langgraph_agent.py)
-- [Model Arena](ARENA.md)
-
----
-
-## FAQ
-### Q: Can I disable resource monitoring?
-**A:** Yes, set `enable_resource_monitoring=False`.
-
-### Q: How to skip LLM complexity analysis?
-**A:** Use `force_complexity` (`"low"`, `"mid"`, or `"high"`) or adjust heuristics.
-
-### Q: Does escalation work with `force_complexity`?
-**A:** No — complexity is fixed when `force_complexity` is set.
+Ideas that are not implemented: ML-based complexity detection, latency-based agent selection and user-specific routing.

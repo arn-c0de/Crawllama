@@ -6,16 +6,14 @@
 
 ## Type of Change
 
-Please mark relevant options:
-
-- [] Bug Fix (non-breaking change)
-- [] New Feature (non-breaking change)
-- [] Breaking Change (fix or feature with API change)
-- [] Documentation
-- [] Refactoring
-- [] Performance Improvement
-- [] Something Removed
-- [] Tests
+- [ ] Bug fix (non-breaking change)
+- [ ] New feature (non-breaking change)
+- [ ] Breaking change (fix or feature with API change)
+- [ ] Documentation
+- [ ] Refactoring
+- [ ] Performance improvement
+- [ ] Something removed
+- [ ] Tests
 
 ## Motivation and Context
 
@@ -24,17 +22,15 @@ Please mark relevant options:
 
 ## How was this tested?
 
-Describe the tests performed:
+- [ ] Unit tests
+- [ ] Integration tests
+- [ ] Manual tests
+- [ ] Not required
 
-- [] Unit Tests
-- [] Integration Tests
-- [] Manual Tests
-- [] Not Required
-
-**Test Configuration:**
-- Python Version:
+**Test configuration:**
+- Python version:
 - OS:
-- Ollama Model:
+- Ollama model:
 
 ## Screenshots (if relevant)
 
@@ -42,18 +38,16 @@ Describe the tests performed:
 
 ## Checklist
 
-Ensure all points are met:
-
-- [] Code follows the [Coding Standards](CONTRIBUTING.md)
-- [] Self-review performed
-- [] Code commented (especially complex areas)
-- [] Documentation updated
-- [] No new warnings generated
-- [] Tests added/updated
-- [] All tests pass (`pytest tests/`)
-- [] Coverage is sufficient (≥80%)
-- [] No secrets/API keys in code
-- [] CHANGELOG.md updated (if relevant)
+- [ ] Code follows the [contribution guidelines](https://github.com/arn-c0de/Crawllama/blob/main/CONTRIBUTING.md)
+- [ ] Self-review performed
+- [ ] Code commented (especially complex areas)
+- [ ] Documentation updated
+- [ ] No new warnings generated
+- [ ] Tests added/updated
+- [ ] All tests pass (`uv run pytest tests/`)
+- [ ] Coverage is sufficient (≥80%)
+- [ ] No secrets/API keys in code
+- [ ] CHANGELOG.md updated (if relevant)
 
 ## Additional Notes
 

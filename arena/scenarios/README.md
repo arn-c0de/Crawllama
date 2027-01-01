@@ -1,11 +1,11 @@
 # Arena scenario format (schema v1)
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-Checked-in fixtures are **JSON** (PyYAML is not yet a direct dependency — plan
-§18). Each file in `cases/` is one `Scenario`; each file in `suites/` is one
-`Suite` (an ordered list of scenario ids). Validation is strict: unknown fields
-are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
+Fixtures are **JSON** (PyYAML is not a direct dependency, plan §18). Each file in
+`cases/` is one scenario, each file in `suites/` one ordered list of scenario ids.
+Unknown fields are rejected, so a typo fails `python -m arena validate`. Commands,
+suites and judging are described in the [arena guide](../../docs/guides/ARENA.md).
 
 ## Scenario (`cases/<id>.json`)
 
@@ -13,58 +13,77 @@ are rejected (`extra="forbid"`), so a typo fails `arena validate` loudly.
 {
   "schema_version": 1,
   "id": "adaptive.low_confidence_escalates.v1",  // stable, unique
-  "category": "escalation",                        // free-form grouping
-  "driver": "adaptive",                            // adaptive | agent | compliance | fallback | hallucination | live_agent | memory | mock | multihop | osint | plugin | tool
+  "category": "escalation",                        // free-form grouping; the area in eval reports
+  "driver": "adaptive",                            // see the table below
   "input": { "...": "driver-specific payload" },
   "fixture_mode": "pure",                          // pure | replay | live
   "expect": {
-    "hard": {                                      // hard gates (any failure fails the scenario)
+    "hard": {                                      // hard gates: any failure fails the scenario
       "success": true,
       "must_include": ["substr"],
       "must_not_include": ["ERROR"],
       "expected_fields": { "operators_found": true }
     },
     "escalation": { "happened": true, "final_complexity": "high", "min_attempts": 2 },
-    "cache": { "hit": true },
-    "metrics": { "operator_coverage": { "min": 1.0 } }  // numeric bounds (min/max, inclusive)
+    "cache": { "hit": true },                      // or { "miss": true }
+    "tools": { "must_use": ["wiki_lookup"] },      // see "Tool gates"
+    "metrics": { "operator_coverage": { "min": 1.0 } }  // numeric bounds, inclusive
   },
   "tags": ["deterministic", "smoke", "ci"],
-  "timeout_s": 30,
+  "timeout_s": 30,                                 // default 120; the scenario fails when it takes longer
   "repeats": 1
 }
 ```
 
+Set `capability` so that `arena coverage` counts the capability as covered.
+
+`pure` and `replay` block all network access except hosts in `input.allow_hosts`;
+`live` allows it. There is no recorder yet, so no checked-in scenario uses `replay`.
+
+Metrics that can be bounded: `latency_ms`, `coverage`, `final_confidence`,
+`hallucination_risk` (higher is worse), `tool_calls`, `escalation_attempts`,
+`tokens_in`, `tokens_out` and any extra metric the driver reports. A bound on an
+unmeasured metric fails. `context_utilisation` (largest single LLM call / context window) is
+measured by live drivers only, `cost_usd` only if the profile sets prices.
+
+### Tool gates
+
+`expect.tools` checks the tools a live driver really called:
+
+| Field | Passes when |
+|---|---|
+| `must_use` | every listed tool was called |
+| `any_of` | at least one listed tool was called |
+| `must_not_use` | no listed tool was called |
+| `none: true` | no tool was called |
+| `max_calls` | at most this many calls were made |
+
+Tool names: `web_search`, `read_page`, `wiki_lookup`, `rag_search` and
+`osint.<email|phone|domain|ip|username|company|advanced_search>`.
+
 ## Driver `input` payloads
 
-| driver | `input` fields |
+| Driver | `input` fields |
 |---|---|
 | `mock` | `answer`, `confidence`, `coverage`, `metrics{name:float}`, `emit_events[]`, `fail`, `error` |
 | `tool` (`op=parse_operators`) | `query`, `expected_operators[]` |
 | `tool` (`op=cache`) | `key`, `payload` |
+| `tool` (`op=invoke_tool`) | `tool`, `input`, `config?` — calls a registered production tool |
 | `memory` | `email`, `note?` |
-| `adaptive` | `query`, `force_complexity` (low\|mid\|high), `confidence`, `enable_escalation` |
-| `osint` | `module` (email\|ip), `op`, `value`, `expected_fields[]` — pure offline OSINT leaf ops |
-| `hallucination` | `response`, `context`, `config?` — offline hallucination detector guard |
-| `compliance` | `query`, `query_type?` — OSINT compliance allow/deny check |
-| `fallback` | `providers[]`, `fail_first?` — fallback manager chain |
-| `plugin` | `plugin_name` — allowlisted SHA-256 plugin load/invoke/unload |
-| `agent` | `query`, `answer` — real `SearchAgent` (web off) with an injected fake LLM |
-| `multihop` | `query`, `answer`, `max_hops` — real `MultiHopReasoningAgent` (web neutralised) + fake LLM |
-| `live_agent` | `query`, `enable_web?`, `keywords[]`, `forbidden[]?`, `reference?` — real agents, **real model from the profile**, CLI routing |
+| `adaptive` | `query`, `force_complexity` (low\|mid\|high), `confidence`, `enable_escalation`; or `query` and `classifier_response` to test classification |
+| `osint` | `module`, `op`, `value`, `expected_fields[]`. `email`: `validate`, `variations`, `disposable`; `ip`: `validate`, `classify` |
+| `hallucination` | `response`, `context` |
+| `compliance` | `query`, `query_type?`, `config?` |
+| `fallback` | `answer?` — fallback manager chain |
+| `plugin` | `plugin`, `plugin_dir?`, `input?` — SHA-256-checked load, invoke, unload |
+| `agent` | `query`, `answer` — real `SearchAgent`, web off, fake LLM |
+| `multihop` | `query`, `answer`, `max_hops` — real `MultiHopReasoningAgent`, web neutralised, fake LLM |
+| `live_agent` | `query`, `enable_web?`, `keywords[]`, `forbidden[]?`, `reference?`, `rag_documents[]?` — real agents, real model, CLI routing |
+| `live_session` | `turns[]` (at least 2), `keywords`, `forbidden`, `reference`, `enable_web` — scores the last answer |
+| `live_api` | `requests[{method, path, json, expect_status}]`, `answer_field`, `query`, `keywords`, `forbidden`, `reference` |
 
-The `agent` and `multihop` drivers run the **real** production agents offline: web
-access is disabled/neutralised, filesystem state is isolated to the scenario
-workdir, and a fake LLM returns a canned answer while emitting `llm.completed`
-events (token source `estimated`). They live in the heavier **`capabilities`**
-suite, not `smoke`.
-
-## Suites
-
-- **`smoke`** — deterministic, network-/LLM-free; the CI regression gate.
-- **`capabilities`** — deterministic but heavier (constructs the real agents).
-- **`live`** — live tool suite (web search, page read, wiki, RAG). Not run in CI.
-- **`answers`** — live answer quality with a real model (`live_agent`). Stochastic and
-  network-bound; never part of CI. See "Answer A/B" below.
+`agent` and `multihop` report token counts as `estimated`. `keywords` are
+case-insensitive groups of alternatives.
 
 ## Suite (`suites/<id>.json`)
 
@@ -72,51 +91,53 @@ suite, not `smoke`.
 { "schema_version": 1, "id": "smoke", "description": "...", "scenarios": ["id1", "id2"] }
 ```
 
+- **`smoke`** and **`capabilities`** need no network and no LLM; they are safe as a CI gate.
+- **`live`**, **`answers`**, **`answers-quick`** and **`answers-full`** are network-bound
+  and never part of CI. The cases of the last two are generated by
+  `build_answers_full.py`; edit them there, not in the JSON.
+
+RAG is not in `smoke`: Chroma's default embeddings download a model on first use.
+
 ## Scoring
 
-Hard gates are evaluated first and are never averaged away; metric bounds are
-checked separately. A scenario passes only when **every** hard gate and **every**
-metric bound passes (plan §22). Milestone A scoring is deterministic rules only —
-no LLM-as-judge.
-
-## Determinism
-
-The `smoke` suite is fully deterministic and requires **no network and no LLM**,
-so it is safe as a CI regression gate. RAG-over-fixtures is intentionally *not*
-in the smoke suite: Chroma's default embeddings download a model on first use
-(network), which violates the pure-CI contract.
+Hard gates come first and are never averaged away; metric bounds are checked
+separately. A scenario passes only when all of them pass (plan §22). The LLM judge
+runs separately on stored runs.
 
 ## Answer A/B (`answers` suite + `arena judge`)
 
-Use this after larger changes (prompts, routing, agent code, model swap) to see
-how the *answers* changed, not just whether gates flipped.
+`arena eval` automates this. By hand, for example to compare two models:
 
 ```bash
-# 1. baseline (before the change) - Ollama model on the GPU
-python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
-# 2. make the change (or switch profile for a model A/B), run again
-python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
-python -m arena list                              # note both run ids
-# 3. free the GPU for the judge (10 GB: Ollama 8B and B1G never at once)
+uv run python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
+# make the change or switch the profile, then run again
+uv run python -m arena run --suite answers --profile arena/scenarios/profiles/ollama-llama31-8b.json
+uv run python -m arena list                       # note both run ids
+uv run python -m arena judge --before <run A> --after <run B> [--gate]
+```
+
+The default judge is Claude. With a local judge, free the GPU first (on 10 GB an
+Ollama 8B model and the B1G server do not fit together):
+
+```bash
 ollama stop llama3.1:8b
 /media/arn/ssd/Projects/AI-Agents/B1G-AI/bin/b1g-ctl.sh start --unload-ollama
-# 4. judge stored runs; report also lands in data/arena/judgements/
-python -m arena judge --before <run A> --after <run B> [--gate]
+uv run python -m arena judge --judge openai-compat --before <run A> --after <run B>
 /media/arn/ssd/Projects/AI-Agents/B1G-AI/bin/b1g-ctl.sh stop
 ```
 
-What each signal means:
-
-| signal | source | use |
+| Signal | Source | Use |
 |---|---|---|
-| `keyword_recall`, `forbidden_clean` | deterministic, per scenario | hard facts and known failure modes (leaked "Memory Store" footer, invented sources); bounds make the scenario pass/fail, so `arena compare --gate` also works |
-| pairwise verdict `B>A` / `A>B` / `=` / `?` | judge, both orders | `?` = the two orders disagreed (position bias or genuinely close) - never counted as a win |
-| pointwise score + CI | judge vs. reference | absolute quality; "significant" only when the bootstrap CI excludes 0 |
-| route A/B | `final_complexity` | shows routing changes (low/mid/high/osint) that often explain answer changes |
+| `keyword_recall`, `forbidden_clean` | rules, per scenario | Hard facts and known failures (leaked "Memory Store" footer, invented sources). Their bounds make a scenario pass or fail, so `arena compare --gate` works too. |
+| Pairwise `B>A`, `A>B`, `=`, `?` | judge, both orders | `?` means the two orders disagreed; it never counts as a win |
+| Pointwise score and confidence interval | judge, against the reference | Absolute quality; significant only when the interval excludes 0 |
+| Route A/B | `final_complexity` | Routing changes (low/mid/high/osint) that often explain answer changes |
 
-`regression` = B loses at least `--min-margin` (default 2) more pairwise
-comparisons than it wins, or the pointwise CI lies entirely below zero. Run an **A/A** (same code, same profile twice) once
-after changing the judge or suite: whatever it reports is the noise floor.
-The judge warns when `config.json`/profile params differed between the runs.
-`answers.web_current` is time-sensitive - update its keywords/reference when a
+`regression`: B loses at least `--min-margin` (default 2) more pairwise comparisons
+than it wins, or the confidence interval lies entirely below zero. After changing
+the judge or the suite, judge two runs of the same code and profile once: whatever
+it reports is the noise floor. The judge warns when `config.json` or the profile
+parameters differed between the runs.
+
+`answers.web_current` is time-sensitive: update its keywords and reference when a
 new Python release ships.

@@ -1,70 +1,56 @@
 # Search Improvements Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-This document explains CrawlLama's search provider fallback, region/language targeting, and relevance re-ranking system.
+Provider fallback, region targeting and result ranking of the web search. For result limits and API keys see [Search Limitations](SEARCH_LIMITATIONS.md).
 
-## What Was Improved
+## Provider Fallback
 
-### 1. Real Provider Fallback
-Search now uses a real provider chain:
-- DuckDuckGo
-- Brave Search (if API key configured)
-- Serper (if API key configured)
+CrawlLama asks `search.provider` first and then each entry in `search.fallback_providers` until one returns usable results. The default order is DuckDuckGo, Brave, Serper. Brave and Serper need an API key and are skipped without one. An unknown provider name in the configuration disables web search.
 
-If one provider returns no results or fails, the next provider is tried automatically.
+Results are checked for valid HTTP links, deduplicated, filtered against the domain blacklist (`data/blacklist.txt`) and cleaned of prompt-injection text. If all results are filtered out, the next provider is tried.
 
-### 2. Better Country/Language/Region Targeting
-Search now supports inline query preferences:
-- `country:<value>`
-- `lang:<value>`
-- `region:<ddgs-region>`
+If a DuckDuckGo query names a domain or a hyphenated brand, CrawlLama also runs a `site:` search for a matching domain that is missing from the results.
 
-Examples:
-- `latest AI regulation country:us`
-- `privacy law updates lang:de`
-- `startup funding region:uk-en`
+## Region and Language
 
-These hints are resolved to an effective search region before requesting results.
+Use these operators inside a query:
 
-### 3. Relevance Re-Ranking
-After provider results are collected and safety-filtered, CrawlLama re-ranks them using lightweight relevance scoring:
-- Exact phrase match in title/snippet
-- Query token overlap (title weighted higher than snippet)
-- Token coverage bonus
-- Domain trust prior (for example `.gov`, `.edu`, `.org`, Wikipedia)
+| Operator | Example | Effect |
+|----------|---------|--------|
+| `region:` | `startup funding region:uk-en` | Search region as `xx-xx` |
+| `country:` | `latest AI regulation country:us` | Mapped to a region; codes and English names of common countries |
+| `lang:` | `privacy law updates lang:de` | Mapped to a region |
 
-This improves ordering quality without adding heavy dependencies.
+If several are given, `region:` wins over `country:`, and `country:` over `lang:`. Unknown values fall back to `search.region` (default `de-de`). The region applies to DuckDuckGo only; Brave and Serper receive the query without it.
 
-### 4. Configurable Ranking Profiles
-You can choose ranking behavior with profiles:
-- `balanced`
-- `strict_factual`
-- `osint`
-- `auto` (adaptive)
+## Ranking
 
-`auto` selects a profile from query intent:
-- OSINT-style operators (`email:`, `site:`, `ip:`, etc.) -> `osint`
-- Fact/source-oriented wording (`official`, `statistics`, `source`, `law`, etc.) -> `strict_factual`
-- Otherwise -> `balanced`
+Results are re-ranked locally by:
 
-### 5. Parser Improvements for OSINT Queries
-The OSINT parser now supports:
-- `country:`
-- `lang:`
-- `region:`
+- exact phrase in title or snippet,
+- matching words (title counts more than snippet) and how many query words are covered,
+- domain trust: bonus for `.gov`, `.edu`, `.org` and Wikipedia, penalty for large social networks and betting sites,
+- the original order as a tie-breaker.
 
-It also fixes email operator parsing so later operators are no longer swallowed in mixed queries.
+| Profile | Selected by `auto` when |
+|---------|-------------------------|
+| `osint` | The query contains an operator such as `email:`, `site:` or `ip:` |
+| `strict_factual` | The query contains a word such as `official`, `statistics`, `source` or `law` |
+| `balanced` | Otherwise |
+
+Override the profile in a query with `profile:` or `ranking:`, for example `official inflation report profile:strict_factual country:us`.
 
 ## Configuration
-
-`config.json` / `config/config.json.example`:
 
 ```json
 {
   "search": {
+    "provider": "duckduckgo",
+    "fallback_providers": ["brave", "serper"],
     "region": "de-de",
-    "ranking_profile": "auto"
+    "ranking_profile": "auto",
+    "timeout": 10
   },
   "osint": {
     "safesearch": "strict",
@@ -73,50 +59,13 @@ It also fixes email operator parsing so later operators are no longer swallowed 
 }
 ```
 
-Profile options:
-- `auto`
-- `balanced`
-- `strict_factual`
-- `osint`
+`safesearch` accepts `off`, `moderate` and `strict` and applies to DuckDuckGo. OSINT searches use the provider, region and timeout of the `search` section.
 
-## Inline Overrides in Queries
-
-You can override behavior per query.
-
-Region targeting:
-- `country:de`
-- `lang:en`
-- `region:us-en`
-
-Ranking targeting:
-- `profile:strict_factual`
-- `ranking:osint`
-
-Example:
-- `official inflation report profile:strict_factual country:us`
-
-## Logging and Transparency
-
-Search logs now include resolved runtime preferences, for example:
-- effective ranking profile
-- effective region
-
-This makes it easier to debug why certain results/ranking were used.
-
-## Provider Keys (Optional)
-
-To enable fallback providers:
-- `BRAVE_API_KEY`
-- `SERPER_API_KEY`
-
-Without keys, DuckDuckGo remains the primary source and fallback will skip unavailable providers.
+The log shows the resolved profile and region of each DuckDuckGo search, but not the query.
 
 ## Relevant Files
 
-- `tools/web_search.py`
-- `tools/search_ranking.py`
-- `core/agent/tools_flow.py`
-- `core/agent/osint_flow.py`
-- `core/osint/query_parser.py`
-- `tools/tool_registry.py`
-- `config/config.json.example`
+- `tools/web_search.py` - providers and fallback
+- `tools/search_options.py` - settings
+- `tools/search_ranking.py` - regions, profiles and ranking
+- `core/osint/query_parser.py` - OSINT operators

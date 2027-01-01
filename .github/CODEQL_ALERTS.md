@@ -1,117 +1,50 @@
 # CodeQL Security Alerts - False Positives Guide
 
-## Overview
-This document explains CodeQL security alerts that are **false positives** and can be safely dismissed.
+This document explains CodeQL alerts that were reviewed as **false positives**. Check an alert against the reasons below before dismissing it; the reasons apply only to the listed cases, and new code can contain real problems.
+
+| Alert type | Dismissal reason |
+|------------|------------------|
+| Clear-text logging of URLs, queries and domains | "False positive - data is already sanitized" |
+| #695 and #698 | "False positive - value passes through an unmodelled sanitizer (HMAC hashing / coordinate redaction)" |
+| Incomplete URL substring sanitization in tests | "False positive - test assertion, not URL validation" |
 
 ## Clear-text Logging of Sensitive Information
 
-### Context
-CodeQL flags any logging of variables named `url`, `query`, `domain`, etc. as potential security issues because these names could contain sensitive data like API keys or passwords in URL parameters.
+CodeQL flags log calls with variables named `url`, `query` or `domain`, because such values could contain API keys or passwords.
 
-### Our Implementation
-**All URLs are already sanitized before logging** using `sanitize_url_for_logging()` function which:
-- Removes sensitive query parameters (api_key, token, password, etc.)
-- Replaces sensitive values with `***REDACTED***`
-- Returns safe URLs for logging
+**Affected files:** `tools/page_reader.py`, `core/agent/`, `utils/domain_blacklist.py`, `core/osint/domain_intel.py`, `utils/safe_fetch.py`, `core/memory/`, `app.py` and `api/`.
 
-### Files Affected
-- `tools/page_reader.py` - Lines 90, 116, 124, 151, 155, 163, 169, 219, 223, 226
-- `core/agent.py` - Lines 520, 555, 764, 765, 870, 876, 877, 898, 899, 1215, 1248, 1516, 1600, 2045, 2051
-- `utils/domain_blacklist.py` - Lines 238, 245
-- `core/osint/domain_intel.py` - Line 370
-- `utils/safe_fetch.py` - Lines 168, 173, 178, 192, 196, 204, 216, 221, 230, 242, 246
-- `core/memory_store.py` - Lines 416, 421
-- `app.py` - Line 263
+**Why these are false positives:**
 
-### Why These Are False Positives
+- **URLs** are left out of the log message or pass through `sanitize_url_for_logging()` (`utils/sanitize.py`). It replaces credentials and sensitive query values: `https://api.com?key=secret` becomes `https://api.com?key=***REDACTED***`. Exception messages pass through `sanitize_exception_message()`.
+- **Domains, IPs and usernames** pass through `sanitize_for_logging()` in the agent's OSINT flows; email addresses and phone numbers are logged as keyed hashes (`pii_log_id()`).
 
-1. **User queries** are search terms, not credentials
- - Example: "Python tutorial", "Berlin weather"
- - These are intentionally logged for debugging and analytics
+**Not covered:** some messages still contain the raw domain, IP or URL, mostly at debug level (`utils/rate_limiter.py`, `core/osint/domain_intel.py`, `core/osint/_common.py`, `core/osint/social_intel.py`). Do not dismiss alerts for these with the reason above.
 
-2. **URLs** are sanitized before logging
- - `sanitize_url_for_logging()` removes all sensitive parameters
- - Example: `https://api.com?key=secret` → `https://api.com?key=***REDACTED***`
+### Alert #695 — `core/audit_logger.py` (`py/clear-text-logging-sensitive-data`)
 
-3. **Domain names** are public information
- - Examples: "example.com", "google.com"
- - Not sensitive data
+CodeQL traces the raw `api_key` from the API layer (now `api/middleware.py`) through `AuditLogger.log_event()` and `AuditEvent.to_json()` to `self.logger.info(...)` and reports clear-text password logging.
 
-### Recommendation
-**Mark these alerts as "Dismissed" with reason: "False positive - data is already sanitized"**
-
-### Alert #695 — `core/audit_logger.py:225` (`py/clear-text-logging-sensitive-data`)
-
-CodeQL traces the raw `api_key` from `app.py:288` / `app.py:1514` into
-`AuditLogger.log_event()` → `AuditEvent.to_json()` → `self.logger.info(...)` and
-reports it as clear-text password logging.
-
-**Why it is a false positive:** the API key is never logged in clear text. It is
-passed through `hash_api_key_for_logging()`, which derives a **keyed HMAC-SHA3-256
-digest** (`hmac_sha256_hex(key, key=RATE_LIMIT_SECRET)`, see `utils/secure_hash.py`)
-that is irreversible and then truncated by `_short_id()`. Only this opaque
-identifier reaches the log. CodeQL does not model `hmac_sha256_hex` as a
-sanitizing barrier, so it keeps propagating taint from the original key.
-Additionally, `AuditEvent.to_dict()` runs `_redact_sensitive()` over `error` and
-`metadata`, and the audit dir/file are locked to `0700`/`0600`.
+**Why it is a false positive:** the API key is never logged in clear text. It is turned into a **keyed HMAC-SHA3-256 digest** (`hmac_sha256_hex(key, key=RATE_LIMIT_SECRET)`, see `utils/secure_hash.py`), which is irreversible, and then truncated by `_short_id()`. Only this identifier reaches the log. CodeQL does not recognize `hmac_sha256_hex` as a sanitizer. In addition, `AuditEvent.to_dict()` runs `_redact_sensitive()` over `error` and `metadata`, and the audit directory and file are restricted to `0700`/`0600`.
 
 ## Clear-text Storage of Sensitive Information
 
-### Alert #698 — `core/report_exporter.py:93` (`py/clear-text-storage-sensitive-data`)
+### Alert #698 — `core/report_exporter.py` (`py/clear-text-storage-sensitive-data`)
 
-CodeQL traces geolocation coordinates from `core/osint/ip_intel.py:505` into the
-exported report body written by `out_path.write_text(...)` and reports clear-text
-storage of private (location) data.
+CodeQL traces geolocation coordinates from `core/osint/ip_intel.py` into the exported report and reports clear-text storage of location data.
 
-**Why it is a false positive:** the exact coordinates are never written. They are
-passed through `redact_coordinates()` (`utils/privacy.py`), which reduces precision
-to 2 decimal places (~1.1 km) before they ever enter the report string — exact
-position cannot be recovered. CodeQL does not model `redact_coordinates` as a
-sanitizing barrier, so it keeps propagating taint from the original lat/lon. The
-export directory/file are also restricted to `0700`/`0600` as defense in depth.
-
-### Recommendation
-**Mark alerts #695 and #698 as "Dismissed" with reason: "False positive - value
-passes through an unmodelled sanitizer (HMAC hashing / coordinate redaction)"**
+**Why it is a false positive:** the exact coordinates are never written. `redact_coordinates()` (`utils/privacy.py`) reduces them to 2 decimal places (about 1.1 km) before they enter the report. CodeQL does not recognize it as a sanitizer. Reports are also Fernet-encrypted before they are written, and the export directory and files are restricted to `0700`/`0600`.
 
 ## Incomplete URL Substring Sanitization
 
-### Context
-CodeQL flags code that checks if one URL is a substring of another, which could potentially be bypassed with specially crafted URLs.
+CodeQL flags checks for one URL inside another string, because crafted URLs can bypass them. The affected code in `tests/integration/test_web_search.py`, `tests/osint/test_domain_intel.py` and `tests/unit/test_domain_blacklist.py` contains **test assertions**, not security checks:
 
-### Files Affected
-- `tests/integration/test_web_search.py` - Line 38
-- `tests/osint/test_domain_intel.py` - Lines 276, 277
-- `tests/unit/test_domain_blacklist.py` - Lines 94, 95
-
-### Why These Are False Positives
-
-These are **test assertions**, not security checks:
 ```python
 # Checking if URL appears in formatted output
 assert "https://test.example.com" in formatted
 ```
 
-This is not validating URLs or checking substrings for security - it's simply verifying that a test URL appears in the output string.
+## Preventing False Positives
 
-### Recommendation
-**Mark these alerts as "Dismissed" with reason: "False positive - test assertion, not URL validation"**
-
-## Summary
-
-All flagged issues are either:
-1. Already sanitized (URLs with sensitive params removed)
-2. Non-sensitive data (user queries, public domain names)
-3. Test code (assertions checking output)
-
-**Action Required:**
-- Review alerts manually in GitHub Security tab
-- Dismiss each alert with appropriate reason
-- Configure CodeQL to ignore test files in future scans
-
-## Future Prevention
-
-To prevent these false positives:
-1. Test files are now excluded in `.github/codeql/codeql-config.yml`
-2. All URL logging uses `sanitize_url_for_logging()`
-3. API keys and sensitive data are never logged directly
+- Two CodeQL configurations exclude test files: `.github/codeql/codeql-config.yml`, which no workflow in this repository references, and `config/codeql-config.yml`, which `scripts/run-codeql.sh` uses for local scans.
+- Sanitize URLs with `sanitize_url_for_logging()` and never log API keys or other secrets directly.

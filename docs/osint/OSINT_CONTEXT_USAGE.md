@@ -1,280 +1,53 @@
 # Using OSINT Results as Context
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
----
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Social Intel](SOCIAL_INTELLIGENCE.md) | [Quickstart](../getting-started/QUICKSTART.md)
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Social Intel](SOCIAL_INTELLIGENCE.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md)
+After a search, refer to the numbered results to load and analyze their pages.
 
----
+## Commands
 
-## Overview
-After an OSINT search, you can use the results as a **context source** for further analysis.
+Run a search first, for example `site:example.com`. Then:
 
-## Workflow
+| Input | Effect |
+|-------|--------|
+| `source 1` / `quelle 1` | Load the page and summarize it |
+| `quelle 1 2 3`, `sources 1, 3 and 5`, `result 1-3`, `2. ergebnis` | Load several pages and summarize them together |
+| `compare sources 2 and 5` | Show connections between two results; only the first two numbers are used |
+| `suche nach Öffnungszeiten in quelle 1-3` | Look for specific information |
+| `finde Kontakt in quelle 2` | Extract contact information |
+| `<sources 1-3` | List saved titles and URLs, without loading pages or calling the model |
+| `<Compare sources 1 and 2` | Answer from the saved session context only, without loading pages |
+| `what contact information does this page contain?` | Follow-up question on the loaded pages |
 
-### 1. Perform OSINT Search
-```
-: site:example.com
-```
+`quelle`, `ergebnis`, `source` and `result` are equivalent, singular or plural. The targeted search starts with `search for`, `look for`, `find`, `contact` or `information about`, or in German with `suche nach`, `finde`, `kontakt` or `informationen über`.
 
-**Output:**
-```
-[1] Example - Homepage
- https://example.com
- This is the homepage...
-
-[2] Example - Contact
- https://example.com/contact
- Contact us...
-
-[3] Example - Imprint
- https://example.com/imprint
- Imprint and legal information...
-```
-
-### 2. Use Results as Context
-
-Both German (`quelle 1 2 3`, `ergebnis 2`) and English (`source 1 2 3`, `result 2`) result references are supported.
-
-#### Option A: With LLM Analysis
-```
-: quelle 1 2 3
-```
-
-The agent will:
-1. Load the URLs of results 1, 2, and 3
-2. Extract the content
-3. Perform **AI analysis**
-4. Summarize the information
-
-**Example:**
-```
-: summarize sources 1 2 3
-
- Result #1 loaded
- Result #2 loaded
- Result #3 loaded
-
-Summary of sources:
-
-The website example.com offers the following main sections:
-- Homepage [1]: Main information and overview
-- Contact [2]: Contact form and email: info@example.com
-- Imprint [3]: Legal information, company headquarters in...
-```
-
-#### Option B: URLs Only (Context-Only Mode)
-
-Use a bare list such as `<quelle 1 2 3` or `<sources 1-3` to display saved
-titles and URLs without fetching pages or calling the model. For a question
-such as `<Compare sources 1 and 2`, the configured model receives the available
-session context. No new pages are fetched. Omit `<` to request page loading.
+## Example
 
 ```
-: <quelle 1 2 3
+: site:company-example.com
+: quelle 2 3
+: find CEO and company headquarters
+: quelle 4
 ```
 
-**Output (without LLM call):**
-```
-[1] Example - Homepage - https://example.com
-[2] Example - Contact - https://example.com/contact
-[3] Example - Imprint - https://example.com/imprint
-```
+To compare two websites, load the pages of the first and summarize them before you search the second: a new search replaces the numbered results and the loaded pages.
 
-## Advanced Usage
+## Limits and Storage
 
-### Specific Analysis Commands
+- By default, 8 results are stored and 6 shown. Change `osint.session_max_results` and `osint.context_max_results` in `config.json`.
+- A range can span up to 20 numbers. One number outside the stored results rejects the whole selection.
+- Pages are loaded again on each `source N`. Excerpts of the last three loaded pages stay in the session for follow-ups.
+- Selecting fewer results is faster; `<sources 1-3` is the quickest overview.
+- The session is saved after each answer to `data/session.json` (`paths.session_file`). `/clear` resets history and cache.
 
-#### Extract Contact Information
-```
-: find contact information in sources 1-5
-```
-
-#### Comparison
-```
-: compare sources 2 and 5
-```
-
-#### Search in Sources
-```
-: search for "opening hours" in sources 1-10
-```
-
-#### Email/Phone Extraction
-```
-: extract emails from sources 1 2 3
-```
-
-### Combined OSINT Operators
-
-#### Site + Email Search
-```
-: site:example.com email:@example.com
-```
-
-Then:
-```
-: analyze sources with emails
-```
-
-#### Site + Intext Search
-```
-: site:example.com intext:"imprint"
-```
-
-Then:
-```
-: summarize imprint information from sources
-```
-
-## Tips & Best Practices
-
-### 1. Selective Source Selection
-Choose only relevant results:
-```
-: quelle 2 5 7 # Only specific results
-```
-
-Instead of all results:
-```
-: quelle 1-10 # All results (slower!)
-```
-
-### 2. Context-Only Mode for Overview
-Use `<quelle` for quick URL overview:
-```
-: <quelle 1-5 # Quick list without analysis
-```
-
-### 3. Targeted Follow-up Questions
-After the initial analysis, you can ask specific questions:
-```
-: site:example.com
-: quelle 3
-: what contact information does this page contain?
-```
-
-### 4. Multiple Source Usage
-You can use the same sources multiple times:
-```
-: site:example.com
-: quelle 1 2 3 # First analysis
-: find opening hours # Follow-up
-: quelle 4 5 # Additional sources
-```
-
-## Cache Behavior
-
-### Result-References are NOT Cached
-```
-: quelle 1 2 3
-→ Always current results from session
-```
-
-### Web Pages are Cached
-```
-: quelle 1
-→ Loads https://example.com (cached for 24h)
-
-: quelle 1
-→ Uses cached content (faster!)
-```
-
-### Session is Automatically Saved
-After each OSINT search, the session is saved:
-```
-INFO: Session saved to data\session.json
-```
-
-**Security Note:** The `session.json` file is already listed in `.gitignore` and will not be committed to the repository. If you store sensitive data in sessions, you should additionally encrypt the file or disable session storage.
+**Security note:** The session file is git-ignored and readable only by your user account, but not encrypted. Delete it or encrypt the storage if it contains sensitive data.
 
 ## Troubleshooting
 
-### Problem: "No previous search results"
-**Cause:** No OSINT/web search performed
-**Solution:** First perform a search:
-```
-: site:example.com
-: quelle 1
-```
-
-### Problem: "Result X does not exist"
-**Cause:** Invalid result number
-**Solution:** Check available results:
-```
-: <quelle 1-20 # Shows available results
-```
-
-### Problem: Cache shows old results
-**Cause:** Cache issue (should no longer occur)
-**Solution:** Use Context-Only Mode:
-```
-: <quelle 1 2 3
-```
-
-Or clear the cache:
-```
-: /clear-cache
-```
-
-## Example Workflows
-
-### Workflow 1: Company Research
-```
-# 1. Domain search
-: site:company-example.com
-
-# 2. Load imprint and contact
-: quelle 2 3
-
-# 3. Specific analysis
-: extract company data and contact information
-
-# 4. Additional details
-: find CEO and company headquarters
-```
-
-### Workflow 2: Email OSINT
-```
-# 1. Email search
-: email:info@example.com
-
-# 2. Analyze results
-: quelle 1-5
-
-# 3. Extract context
-: in what contexts is this email mentioned?
-```
-
-### Workflow 3: Competitor Analysis
-```
-# 1. Search Company A
-: site:company-a.com
-: quelle 1 2 3
-
-# 2. Search Company B
-: site:company-b.com
-: quelle 1 2 3
-
-# 3. Comparison
-: compare the two companies based on the sources
-```
-
-## Performance Tips
-
-### Faster
-- Use Context-Only Mode: `<quelle 1-5`
-- Select only relevant results: `quelle 2 5 7`
-- Use cached content
-
-### Slower
-- Load all results: `quelle 1-20`
-- Multiple redundant analyses
-- Cache disabled
-
----
-
-**Further Documentation:**
-- [OSINT_USAGE.md](OSINT_USAGE.md) - OSINT operators
-- [QUICKSTART.md](../getting-started/QUICKSTART.md) - Getting started
+| Message or problem | Solution |
+|--------------------|----------|
+| `No previous search results available` | Run a search first |
+| `Invalid results: ... Available results: 1-8` | Use only numbers from the stated range |
+| Results are from an older search | Repeat the search; `/clear-cache` clears cached answers |

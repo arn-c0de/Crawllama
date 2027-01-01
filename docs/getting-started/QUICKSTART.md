@@ -1,17 +1,13 @@
 # CrawlLama - First Steps
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-06 | **Last Reviewed:** 2026-12-06
-
----
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:**
 [Home](../../README.md) | [Docs](../README.md) | [Installation](INSTALLATION.md) | [LangGraph](../guides/LANGGRAPH_GUIDE.md) | [OSINT](../osint/OSINT_USAGE.md)
 
 ---
 
-This guide starts where the installation ends. **Not installed yet?** Follow [INSTALLATION.md](INSTALLATION.md) first: it covers Ollama, setup, model download, remote Ollama servers and troubleshooting.
-
-Short version for experienced users:
+This guide starts where the installation ends. **Not installed yet?** Follow [INSTALLATION.md](INSTALLATION.md) first. Short version, with `uv` and Ollama already installed:
 
 ```bash
 git clone https://github.com/arn-c0de/Crawllama.git && cd Crawllama
@@ -31,39 +27,43 @@ Start CrawlLama without a question and type your questions at the prompt:
 ./run.sh            # Windows: run.bat  (or `crawllama` from any directory)
 ```
 
-```
- What is Python?
- How does photosynthesis work?
- Compare Python and Rust for CLI tooling
-```
+On the first start, CrawlLama asks whether you accept the OSINT Terms of Use. If you decline, normal search still works.
 
 CrawlLama decides on its own whether a question needs a web search or several reasoning steps (multi-hop). Simple questions are answered directly.
 
 ### Slash Commands
 
-Built-in commands start with `/`:
+Built-in commands start with `/`. Tab completes their names, and a mistyped command such as `/hlep` gets a suggestion.
 
 | Command | Description |
 |---------|-------------|
-| `/help` | Show all commands |
+| `/` or `/help` | List all commands; `/help <command>` explains one |
 | `/settings` | Change provider, model, search, RAG and more |
-| `/stats` / `/status` | Agent statistics / system status |
 | `/model [name]` | Show installed Ollama models, or switch to one (saves and restarts) |
-| `/clear` | Clear the conversation |
-| `/save`, `/load`, `/export` | Save, load or export the session |
-| `/export-report md` | Export an (optionally encrypted) report |
-| `/exit` | Quit |
+| `/stats` / `/status` | Agent statistics / context usage |
+| `/save`, `/load` | Save or reload the session |
+| `/clear` | Reset the session (history and cache) |
+| `/clear-cache`, `/clear-memory`, `/clear-all` | Clear the cache, the memory store, or everything |
+| `/export` | Export the memory store to `data/exports/` (JSON and TXT) |
+| `/export-report md` or `txt` | Save the last answer as an [encrypted report](../guides/EXPORT_REPORT.md) |
+| `/plugins` | Show loaded plugins and their commands |
+| `/restart` | Restart the agent and reload the configuration |
+| `/exit` or `/quit` | Quit |
 
-Memory (`remember`, `recall`, `forget`) and OSINT operators are typed **without** a slash:
+### Memory and OSINT
 
-```
- remember my project uses PostgreSQL 16
- ip:8.8.8.8
- domain:example.com
- username:octocat
-```
+Memory requests and OSINT operators are typed **without** a slash:
 
-See [OSINT_USAGE.md](../osint/OSINT_USAGE.md) for all operators. `phone:` and `domain:` need the `osint` extra (`uv sync --extra osint`).
+| Input | What happens |
+|-------|--------------|
+| `remember the email admin@example.com` | Stores the email address. Phone numbers work the same way |
+| `remember note:check the imprint` | Stores a value directly (also `email:`, `phone:`, `ip:`, `username:`, `domain:`) |
+| `recall`, `recall emails`, `recall search:example` | Shows all entries, one category or matching entries |
+| `forget email:admin@example.com` | Deletes one entry (also `phone:`, `ip:`, `username:`) |
+| `forget category:emails`, `forget all:true` | Deletes a category or everything |
+| `ip:8.8.8.8`, `domain:example.com`, `username:octocat` | OSINT lookup |
+
+`phone:` and `domain:` need the `osint` extra (`uv sync --extra osint`). All operators: [OSINT_USAGE.md](../osint/OSINT_USAGE.md).
 
 ---
 
@@ -74,10 +74,8 @@ After a web search, the answer cites its sources with numbers (`[1]`, `[2]`, ...
 | Input | What happens |
 |-------|--------------|
 | `source 2` | Load result 2 and summarize it |
-| `summarize source 1` | Summarize result 1 |
 | `source 3: find the contact information` | Search within the page of result 3 |
-| `sources 1, 3 and 5` | Load several results together |
-| `sources 1-3` | Range: results 1, 2 and 3 |
+| `sources 1, 3 and 5` or `sources 1-3` | Load several results together |
 | `search source 2 and 4 for prices` | Look for a topic across several pages |
 | `compare source 1 and 2` | Compare two results |
 | `connection between source 1 and 3` | Analyze how two results are related |
@@ -85,51 +83,35 @@ After a web search, the answer cites its sources with numbers (`[1]`, `[2]`, ...
 
 - German works the same: `quelle 2`, `quellen 1, 3 und 5`, `ergebnis 1 und 2`, `fasse quelle 2 zusammen`.
 - The numbers always refer to the **most recent search**. `/clear` deletes the stored results.
-- Use `<` at the start for a follow-up that should only use the conversation so far, without a new web search: `< who founded it?`
-
-Example:
-
-```
- What are the best Python web frameworks in 2026?
- ... answer with sources [1] – [6] ...
- source 2
- ... summary of the page behind result 2 ...
- compare source 1 and 3
-```
+- Start a follow-up with `<` to use only the conversation so far, without a new web search: `< who founded it?`
 
 ---
 
-## Direct Questions
+## Direct Questions and Options
 
-```bash
-./run.sh "Who developed the theory of relativity?"
-./run.sh --no-web "Explain photosynthesis"      # No web search, model knowledge only
-./run.sh --model qwen3:4b "Quick summary of HTTP/3"
-TOR_MODE=1 ./run.sh "Check latest privacy news" # Route traffic through Tor
-```
+On Windows, use `run.bat` instead of `./run.sh`.
 
-| Windows | Linux/macOS | Description |
-| ------- | ----------- | ----------- |
-| `run.bat` | `./run.sh` | Interactive mode |
-| `run.bat "Question"` | `./run.sh "Question"` | Direct question |
-| `run.bat --stats` | `./run.sh --stats` | Show stats |
-| `run.bat --clear-cache` | `./run.sh --clear-cache` | Clear cache |
-| `run.bat --no-web` | `./run.sh --no-web` | Offline mode |
-| `run.bat --model <name>` | `./run.sh --model <name>` | Override model |
-| `run.bat --debug` | `./run.sh --debug` | Debug mode |
-| `run.bat --setup-keys` | `./run.sh --setup-keys` | Interactive API key setup |
-| `run.bat --stop` | `./run.sh --stop` | Unload the Ollama model from RAM/VRAM now |
+| Command | Description |
+| ------- | ----------- |
+| `./run.sh "Question"` | Answer one question and exit |
+| `./run.sh --no-web "Question"` | No web search and no multi-hop; model knowledge only |
+| `./run.sh --model <name> "Question"` | Override the model for this run |
+| `TOR_MODE=1 ./run.sh "Question"` | Route web traffic through [Tor](../guides/TOR_MODE.md) |
+| `./run.sh --debug` | Debug logging |
+| `./run.sh --stats` | Show agent statistics |
+| `./run.sh --clear-cache` | Clear the cache |
+| `./run.sh --stop` | Unload the Ollama model from RAM/VRAM now |
+| `./run.sh --setup-keys` | Enter Serper, Brave and OpenAI API keys |
 
 ---
 
 ## Customize Configuration
 
-Your settings live in `config.json` in the project root (created by setup from `config/config.json.example`). The easiest way to change them is `/settings` in the CLI. To edit the file directly, change only the keys you need, for example:
+Your settings live in `config.json` in the project root. The easiest way to change them is `/settings` in the CLI. To edit the file directly, change only the keys you need, for example:
 
 ```json
 {
   "llm": {
-    "base_url": "http://127.0.0.1:11434",
     "model": "deepseek-r1:8b",
     "temperature": 0.7
   },
@@ -144,31 +126,6 @@ Your settings live in `config.json` in the project root (created by setup from `
 - Every option: [CONFIG_REFERENCE.md](../guides/CONFIG_REFERENCE.md)
 - `config.json` vs `.env` (API keys): [CONFIG_SETUP.md](CONFIG_SETUP.md)
 - Cloud LLMs (OpenAI, Anthropic, Groq): [CLOUD_LLM_INTEGRATION.md](../guides/CLOUD_LLM_INTEGRATION.md)
+- How questions are routed: [ADAPTIVE_HOPS_QUICKSTART.md](ADAPTIVE_HOPS_QUICKSTART.md)
 
----
-
-## Example Session
-
-```
-$ ./run.sh
-
- What is the capital of Germany?
-The capital of Germany is **Berlin**.
-
- How many inhabitants does Berlin have?
-Berlin has about **3.7 million** inhabitants.
-
- /exit
-Goodbye!
-```
-
----
-
-## Further Documentation
-
-* [INSTALLATION.md](INSTALLATION.md) – Installation and troubleshooting
-* [ADAPTIVE_HOPS_QUICKSTART.md](ADAPTIVE_HOPS_QUICKSTART.md) – How questions are routed
-* [LANGGRAPH_GUIDE.md](../guides/LANGGRAPH_GUIDE.md) – Multi-hop reasoning
-* [TOR_MODE.md](../guides/TOR_MODE.md) – Anonymous mode
-
-Problems? [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues)
+Problems? See [Troubleshooting](INSTALLATION.md#11-troubleshooting) or open a [GitHub issue](https://github.com/arn-c0de/Crawllama/issues).

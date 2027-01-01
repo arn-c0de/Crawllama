@@ -1,311 +1,76 @@
 # CrawlLama Health Dashboard
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
----
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Features](HEALTH_FEATURES.md) | [Starter](DASHBOARD_STARTER.md)
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Health Monitoring](HEALTH_MONITORING.md) | [Features](HEALTH_FEATURES.md)
-
----
-
-A comprehensive Tkinter-based test management dashboard for CrawlLama.
-
-## Features
-
- **Automatic Test Discovery** - Finds all `test_*.py` files in the `tests/` folder
- **Single & Batch Execution** - Run tests individually or all at once
- **Live Progress Tracking** - Real-time status during execution
- **Detailed Error Logs** - Complete tracebacks and error details
- **Categorization** - Tests grouped by type (Unit, Integration, OSINT, etc.)
- **Export Functions** - Export results as JSON or HTML
- **Parallel Execution** - Optionally run tests in parallel
-
-## Installation
-
-### Requirements
-
-`pyperclip` is installed by default as a core dependency in `pyproject.toml`. Install the testing extra (which includes `pytest`, `pytest-mock`, `pytest-cov`, `pytest-asyncio`, `pytest-timeout`, and `pytest-json-report`) with `uv`:
+The Tkinter test dashboard finds, runs and reports the project's tests. For system metrics, use the [live monitor](HEALTH_MONITORING.md).
 
 ```bash
-uv sync --extra testing
-```
-
-If `pytest-json-report` is ever unavailable, `TestRunner` automatically falls back to text output parsing.
-
-### Tkinter Installation
-
-**Windows & macOS:** Tkinter is usually already installed with Python.
-
-**Linux:**
-```bash
-# Ubuntu/Debian
-sudo apt-get install python3-tk
-
-# Fedora
-sudo dnf install python3-tkinter
-
-# Arch
-sudo pacman -S tk
-```
-
-## Usage
-
-### Starting the Dashboard
-
-```bash
-# Interactive menu (choose Live Monitor or GUI Test Dashboard)
-uv run python health-dashboard.py
-
-# Launch GUI Test Dashboard directly
 uv run python health-dashboard.py --tests
-
-# Or use the starter script
-./health-dashboard.sh      # Windows: health-dashboard.bat
 ```
 
-The dashboard counts setup errors and timeouts as failures. A partial report cannot
-override an unsuccessful pytest exit. If a JSON report is missing or malformed, the
-runner reads the pytest text summary. The status cards group expected failures
-with skipped tests and non-strict unexpected passes with passed tests.
+Requirements, Tkinter installation and the starter scripts: [Quick Start](DASHBOARD_STARTER.md).
 
-### Controls
+## Controls
 
-#### 1. **Test Overview**
-- Left side: Hierarchical view of all tests
-- Tests are grouped by directory/filename categories:
-  - `UNIT` — Unit tests
-  - `INTEGRATION` — Integration tests
-  - `OSINT` — OSINT tests
-  - `QUALITY` — Quality & hallucination detection tests
-  - `ROBUSTNESS` — Robustness & fallback tests
-  - `MULTIHOP` — Multi-hop reasoning tests
-  - `SECURITY` — Security tests (SSRF, CSRF, XSS, RBAC, rate limiting, prompt injection)
-  - `OTHER` — Health monitoring & miscellaneous tests
+| Control | Function |
+|---------|----------|
+| Test tree | Tests grouped by category. Double-click a test to run it |
+| Status cards | Passed, failed, skipped, duration |
+| Run All Tests / Run Selected | Start tests |
+| Stop | Starts no further files. Running pytest processes finish or reach their timeout |
+| Parallel Execution | Runs up to 4 files at once. Off by default, because some tests can conflict |
+| Refresh / Clear | Reload the test list / clear the results |
+| Export | Save results as JSON or HTML (also in the File menu) |
+| Progress panel | Current test and counts |
+| Log viewer | Errors and tracebacks, with Copy and Export as text |
 
-#### 2. **Status Cards** (Top)
-- **Passed** - Number of passed tests
-- **Failed** - Number of failed tests
-- **Skipped** - Number of skipped tests
-- **Duration** - Total duration
+Each test file has a timeout of 120 seconds. Set the environment variable `CRAWLLAMA_TEST_TIMEOUT` (seconds) to change it.
 
-#### 3. **Control Buttons**
-- ** Run All Tests** - Run all tests
-- ** Run Selected** - Run selected test
-- **Stop** prevents new files from starting. Active pytest processes finish or reach their per-file timeout.
-- ** Refresh** - Reload test list
-- ** Clear** - Clear results
-- ** Export** - Export results
+## Test Categories
 
-#### 4. **Progress Panel**
-Shows live updates during test execution:
-- Progress bar
-- Current test
-- Passed/Failed/Skipped counts
+The dashboard finds `test_*.py` files directly in `tests/` and in the category folders. The folder decides the category. For files directly in `tests/`, keywords in the file name decide.
 
-#### 5. **Error Log Viewer** (Bottom)
-Shows detailed error information:
-- Test file and function
-- Error messages
-- Tracebacks
-- ** Copy** - Copy to clipboard
-- ** Export** - Save as text file
+| Category | Folder | File name keywords |
+|----------|--------|--------------------|
+| Unit | `tests/unit/` | `cache`, `llm_client`, `rate_limiter`, `domain_blacklist`, `safe_fetch` |
+| Integration | `tests/integration/` | `integration`, `web_search` |
+| OSINT | `tests/osint/` | `osint`, `ddgs`, `social` |
+| Quality | `tests/quality/` | `hallucination`, `hallu`, `quality`, `scoring` |
+| Robustness | `tests/robustness/` | `robustness`, `error_simulation`, `fallback_manager` |
+| Multihop | `tests/multihop/` | `multihop_reasoning` |
+| Security | `tests/security/` | `security`, `ssrf`, `xss`, `prompt_injection`, `path_traversal`, `api_key` |
+| Arena | `tests/arena/` | None |
+| Other | `tests/other/` | Everything else |
 
-### Keyboard Shortcuts
+Other folders, such as `tests/frontend/`, are not scanned. Add categories in `core/health/test_collector.py`.
 
-- **Double-click on test** → Run test
-- **Menu → Tests → Run All** → Run all tests
+## Results
 
-### Export Functions
+- Results come from the pytest text output. In Python, `TestRunner(use_json_report=True)` uses `pytest-json-report` and falls back to text if the plugin is missing or the report is invalid.
+- Setup errors and timeouts count as failures. A partial report cannot turn an unsuccessful pytest run into a success.
+- Expected failures count as skipped, and non-strict unexpected passes as passed.
+- Durations include setup, execution and teardown if pytest reports them separately.
+- A collection error or timeout without a single test result is listed for the whole file.
 
-JSON, HTML and text log exports use a temporary file in the destination
-directory. A successful export replaces the selected file atomically with
-owner-only permissions on POSIX. If writing fails, the previous file remains
-intact. Logs and JSON reports can contain captured test data. Review them
-before sharing.
+## Exports
 
-Test durations include setup, execution and teardown when pytest reports
-individual phases. A collection failure or timeout without an individual
-test result appears in the failure list at file level.
+The JSON export contains `summary` (counts, pass rate, duration, status), `results`, `failed_tests`, `category_summary`, `slowest_tests`, `start_time` and `end_time`. The HTML report contains the summary and the test list. Existing reports cannot be loaded into the dashboard.
 
-#### JSON Export
-```
-File → Export Results (JSON)
-```
-The export contains the full results. This abbreviated example omits the individual rows.
-```json
-{
- "summary": {
- "total_tests": 15,
- "passed": 12,
- "failed": 2,
- "skipped": 1,
- "pass_rate": 80.0,
- "duration": 15.8
- },
- "results": [],
- "failed_tests": [],
- "category_summary": {}
-}
-```
+Exports replace the target file only after a complete write and are readable only by the owner on POSIX systems. **Logs and JSON reports can contain captured test data. Review them before sharing.**
 
-#### HTML Report
-```
-File → Export Results (HTML)
-```
-Generates a clear HTML report with:
-- Summary
-- Status cards
-- Detailed test list
+## Code
 
-## Architecture
-
-```
-core/health/
-├── __init__.py # Module init
-├── dashboard.py # Main GUI
-├── test_collector.py # Test discovery
-├── test_runner.py # Test execution
-├── result_parser.py # Result parsing
-└── widgets/ # Custom widgets
- ├── test_tree.py # TreeView for tests
- ├── status_card.py # Status cards
- ├── progress_panel.py # Progress bar
- └── log_viewer.py # Error log viewer
-```
-
-## Workflow
-
-1. **Test Discovery**
- ```
- TestCollector → Finds all test_*.py → Parses functions
- ```
-
-2. **Test Execution**
- ```
- TestRunner → pytest subprocess → JSON Report → Result Parsing
- ```
-
-3. **UI Updates**
- ```
- Callback → Update TreeView → Update Status Cards → Update Logs
- ```
-
-## Categorization
-
-Tests are automatically categorized first by parent subdirectory (`tests/<category>/`) and then by filename keywords:
-
-| Category | Directory / Keywords | Examples |
-|----------|----------------------|----------|
-| Unit | `tests/unit/`, `cache`, `llm_client` | `test_cache.py` |
-| Integration | `tests/integration/`, `integration`, `web_search` | `test_integration.py` |
-| OSINT | `tests/osint/`, `osint` | `test_osint.py` |
-| Quality | `tests/quality/`, `hallucination` | `test_hallucination_detection.py` |
-| Robustness | `tests/robustness/`, `robustness`, `fallback` | `test_fallback_manager.py` |
-| Multihop | `tests/multihop/`, `multihop_reasoning` | `test_multihop_reasoning.py` |
-| Security | `tests/security/`, `ssrf`, `csrf`, `rbac` | `test_ssrf_protection.py` |
-| Other | `tests/other/`, fallback | `test_health_monitoring.py` |
-
-## Parallel Execution
-
-Enable "Parallel Execution" checkbox for faster test execution:
-- Default: 4 parallel workers
-- Note: Some tests might have resource conflicts
+`core/health/`: `dashboard.py` (window), `test_collector.py` (discovery), `test_runner.py` (pytest processes), `result_parser.py` (statistics and exports), `theme.py` and `palette.py` (colors), `widgets/` (tree, cards, progress, log viewer).
 
 ## Troubleshooting
 
-### "No tests found"
-```bash
-# Ensure tests/ directory exists
-# Windows (PowerShell)
-Get-ChildItem tests\
+| Problem | Solution |
+|---------|----------|
+| No tests found | Check `tests/`, then run `uv run python -c "from core.health import TestCollector; print(len(TestCollector().discover_tests()))"` |
+| `pytest` or `tkinter` missing | See [Setup](DASHBOARD_STARTER.md#setup) |
+| Tests hang | Press Stop and wait for the timeout, then check the test |
+| A test fails only in the dashboard | Compare with `uv run pytest tests/unit/test_cache.py -v` |
 
-# Linux/Mac
-ls tests/
-
-# Test discovery manually
-python -c "from core.health import TestCollector; print(TestCollector().discover_tests())"
-```
-
-### "pytest not found"
-```bash
-uv sync --extra testing
-```
-
-### Tkinter ImportError
-```bash
-# Windows/macOS: Reinstall Python with tcl/tk support
-# Linux: Install python3-tk (see Installation above)
-```
-
-### Tests hang
-- Press **Stop** button
-- Check test code for infinite loops
-- Enable timeout: Tests have an automatic per-file timeout (120s by default)
-
-## Best Practices
-
-1. **After Each Patch**
- - Open dashboard
- - Run "Run All Tests"
- - Analyze errors in log viewer
-
-2. **Before Commits**
- - Make all tests green
- - Export HTML report
- - Mention report in commit message
-
-3. **CI/CD Integration**
- ```bash
- # Use dashboard for CI/CD reports too
- pytest --json-report --json-report-file=results.json
- # Load results.json into dashboard
- ```
-
-## Example Output
-
-```
-═══════════════════════════════════════════════
- CrawlLama Health Dashboard
-═══════════════════════════════════════════════
-
- Checking dependencies...
- All dependencies available
-
-Launching Health Dashboard...
-Close the window or press Ctrl+C to exit
-
-[Dashboard GUI opens]
-
-═══════════════════════════════════════════════
-Test Results
-═══════════════════════════════════════════════
-Total Tests: 15
-Passed: 12
-Failed: 2
-Skipped: 1
-Pass Rate: 80.0%
-Duration: 15.8s
-═══════════════════════════════════════════════
-```
-
-## Extensions
-
-The dashboard can be easily extended:
-
-1. **New Categories** → Adjust `test_collector.py`
-2. **Custom Reports** → Extend `result_parser.py`
-3. **New Widgets** → Add to `widgets/`
-4. **CI/CD Integration** → Use JSON export
-
-## Support
-
-If you have problems:
-1. Check `uv run pytest --version`
-2. Test manual execution: `uv run pytest tests/unit/test_cache.py -v`
-3. Check dashboard logs for errors
-4. **GitHub Issues:** [Crawllama Issues](https://github.com/arn-c0de/Crawllama/issues)
-5. **Support Email:** [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
-
-## License
-
-Part of the CrawlLama project.
+Help: [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues), [crawllama.support@protonmail.com](mailto:crawllama.support@protonmail.com)
