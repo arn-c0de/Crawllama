@@ -8,7 +8,7 @@ echo ""
 
 # Get script directory
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR" || exit 1
 
 # uv manages the environment from pyproject.toml + uv.lock.
 if ! command -v uv &> /dev/null; then

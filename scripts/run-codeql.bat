@@ -2,7 +2,9 @@
 REM CodeQL Scan Script for Crawllama
 
 set SCRIPT_DIR=%~dp0
-cd /d %SCRIPT_DIR%..
+cd /d "%SCRIPT_DIR%.." || exit /b 1
+REM The analysis writes into reports\, which a fresh checkout does not have.
+if not exist reports mkdir reports
 
 echo Starting CodeQL scan for Crawllama...
 echo.

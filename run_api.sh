@@ -23,11 +23,13 @@ echo "========================================"
 echo "CrawlLama API Server"
 echo "========================================"
 echo "Starting FastAPI server..."
+# app.py reads the port from CRAWLLAMA_PORT, then PORT, then 8000.
+API_PORT="${CRAWLLAMA_PORT:-${PORT:-8000}}"
 case " $* " in
     *" --no-ui "*) echo "Web UI:            off (--no-ui)" ;;
-    *)             echo "Web UI:            http://localhost:8000/  (turn off with --no-ui)" ;;
+    *)             echo "Web UI:            http://localhost:$API_PORT/  (turn off with --no-ui)" ;;
 esac
-echo "API Documentation: http://localhost:8000/docs"
+echo "API Documentation: http://localhost:$API_PORT/docs"
 echo ""
 echo "Press Ctrl+C to stop the server"
 echo "========================================"

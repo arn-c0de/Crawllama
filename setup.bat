@@ -8,6 +8,9 @@ if exist "nul" del /F /Q "\\?\%CD%\nul" 2>NUL
 REM Absolute path to this project (used for the generated crawllama launcher).
 set "PROJECT_DIR=%~dp0"
 if "%PROJECT_DIR:~-1%"=="\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
+REM Everything below (uv sync, data\, .env, config.json) belongs into the project,
+REM not into the directory the script happened to be called from.
+cd /d "%~dp0" || exit /b 1
 
 echo ================================
 echo CrawlLama Setup for Windows
@@ -17,7 +20,7 @@ echo.
 REM Ensure uv is installed. uv manages the Python interpreter (pinned in
 REM .python-version), the virtual environment (.venv) and all dependencies
 REM from pyproject.toml + uv.lock.
-echo [1/6] Checking for uv...
+echo [1/7] Checking for uv...
 where uv >NUL 2>NUL
 if errorlevel 1 (
     echo [ERROR] Install uv and open a terminal with uv on PATH:
@@ -30,7 +33,7 @@ echo [OK] uv !UV_VERSION!
 echo.
 
 REM Feature Selection - maps to optional-dependency extras in pyproject.toml.
-echo [2/6] Feature Selection...
+echo [2/7] Feature Selection...
 echo ================================
 echo Select features to install:
 echo ================================
@@ -73,7 +76,7 @@ set /p INSTALL_TESTING="Install Testing Tools? (y/n) [n] [ENTER to skip]: "
 if /i "!INSTALL_TESTING:~0,1!"=="y" set "EXTRAS=!EXTRAS! --extra testing"
 
 echo.
-echo [3/6] Installing dependencies with uv...
+echo [3/7] Installing dependencies with uv...
 if "!EXTRAS!"=="" (
     echo [INFO] No optional features selected - installing core only.
     echo          Running: uv sync
@@ -193,4 +196,4 @@ echo   uv sync --extra ^<feature^>    # add a feature later (api, osint, openai,
 echo   uv run pytest                # run the test suite (after --extra testing)
 echo.
 pause
-exit
+exit /b 0

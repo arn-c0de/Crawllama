@@ -23,7 +23,7 @@ cd "$PROJECT_DIR"
 # Ensure uv is installed. uv manages the Python interpreter (pinned in
 # .python-version), the virtual environment (.venv) and every dependency
 # from pyproject.toml + uv.lock.
-echo "[1/7] Checking for uv..."
+echo "[1/8] Checking for uv..."
 if ! command -v uv &> /dev/null; then
     echo -e "${RED}[ERROR]${NC} Install uv and open a shell with uv on PATH:"
     echo "  https://docs.astral.sh/uv/getting-started/installation/"
@@ -43,7 +43,7 @@ crawllama_setup_uv_env "$PROJECT_DIR"
 # uv's managed CPython already bundles tkinter, but if uv ends up using a
 # system interpreter the GUI Test Dashboard still needs the system Tk package,
 # so we provision it here when missing.
-echo "[2/7] Installing system dependencies (tkinter, clipboard)..."
+echo "[2/8] Installing system dependencies (tkinter, clipboard)..."
 if python3 -c "import tkinter" > /dev/null 2>&1; then
     echo -e "${GREEN}[OK]${NC} tkinter already available"
 else
@@ -141,7 +141,7 @@ fi
 echo ""
 
 # Feature Selection — maps to optional-dependency extras in pyproject.toml.
-echo "[3/7] Feature Selection..."
+echo "[3/8] Feature Selection..."
 echo "================================"
 echo "Select features to install:"
 echo "================================"
@@ -183,7 +183,7 @@ echo ""
 ask_extra "Install Testing Tools?" "testing"
 
 echo ""
-echo "[4/7] Installing dependencies with uv..."
+echo "[4/8] Installing dependencies with uv..."
 if [ ${#EXTRAS[@]} -eq 0 ]; then
     echo -e "${YELLOW}[INFO]${NC} No optional features selected — installing core only."
     echo "          Running: uv sync"
@@ -283,7 +283,8 @@ if [ "$(uname)" = "Linux" ]; then
     echo "Systemd Service Setup (Optional)"
     echo "================================"
     echo ""
-    echo "To install as a systemd service:"
+    echo "To install as a systemd service (the unit expects the app in /opt/crawllama"
+    echo "and a 'crawllama' system user; see docs/security/api-security-guide.md):"
     echo "  sudo cp deployment/crawllama.service /etc/systemd/system/"
     echo "  sudo systemctl daemon-reload"
     echo "  sudo systemctl enable crawllama"

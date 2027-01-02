@@ -8,8 +8,8 @@ Every remembered email that is not named with ``--keep`` is removed. Without
 ``--yes`` the script only lists what it would remove (dry run).
 """
 import argparse
-
-from core.memory_store import get_memory_store
+import sys
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     if not keep:
         # an empty keep-list would wipe every remembered email
         parser.error("pass at least one --keep EMAIL")
+
+    # "python scripts/cleanup_memory.py" puts scripts/ on sys.path, not the project.
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from core.memory_store import get_memory_store
 
     memory = get_memory_store()
     all_emails = memory.get_all_emails()

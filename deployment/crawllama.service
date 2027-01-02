@@ -10,10 +10,10 @@ Group=crawllama
 # Provision with: cd /opt/crawllama && uv sync --extra api
 # (uv creates the .venv this unit runs from — no uv needed at runtime).
 WorkingDirectory=/opt/crawllama
-Environment="PATH=/opt/crawllama/.venv/bin"
 Environment="CRAWLLAMA_DEV_MODE=false"
 Environment="CRAWLLAMA_CONFIG_READ_ONLY=true"
 Environment="SECURITY_STRICT_MODE=true"
+Environment="PYTHON_DOTENV_DISABLED=1"
 EnvironmentFile=-/etc/crawllama/crawllama.env
 ExecStart=/opt/crawllama/.venv/bin/python /opt/crawllama/app.py
 Restart=always
@@ -29,7 +29,15 @@ ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
 RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+SystemCallArchitectures=native
 ReadWritePaths=/opt/crawllama/data /opt/crawllama/logs
 
 # Logging
