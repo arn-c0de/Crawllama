@@ -33,7 +33,9 @@ class OllamaEncoder:
             with OllamaSession() as session:
                 for start in range(0, len(texts), _BATCH_SIZE):
                     vectors.extend(self._encode(session, texts[start:start + _BATCH_SIZE]))
-        except (requests.RequestException, ValueError) as error:
+            if vectors and any(len(vector) != len(vectors[0]) for vector in vectors):
+                raise ValueError("Ollama embeddings have different dimensions")
+        except (requests.RequestException, ValueError, OverflowError) as error:
             status = getattr(getattr(error, "response", None), "status_code", None)
             reason = "The model is not installed" if status == 404 else failure_message(error)
             logger.error("Document search with the Ollama model in rag.ollama_embedding_model failed: %s", reason)

@@ -412,11 +412,13 @@ class VectorIndex:
         import numpy as np
 
         # Metadata and texts cost more than the vectors: read them only for a filter or exact terms
-        metadata = "NULL" if matches is None else "metadata"
-        found = " + ".join(["(instr(lower(text), lower(?)) > 0)"] * len(terms)) or "0"
         rows = db.execute(
-            f"SELECT rowid, vector, {metadata}, {found} FROM documents WHERE collection=? AND vector IS NOT NULL",
-            (*terms, self.name),
+            """SELECT rowid, vector, CASE WHEN ? THEN metadata END,
+                      CASE WHEN ? THEN (
+                          SELECT COUNT(*) FROM json_each(?) AS term WHERE instr(lower(documents.text), lower(term.value)) > 0
+                      ) ELSE 0 END
+               FROM documents WHERE collection=? AND vector IS NOT NULL""",
+            (matches is not None, bool(terms), json.dumps(terms), self.name),
         )
         bonus = _EXACT_TERM_BONUS / max(1, len(terms))
         while group := rows.fetchmany(256):

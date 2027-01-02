@@ -1,9 +1,12 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
+from filelock import FileLock, Timeout
 from starlette.requests import ClientDisconnect
 
 from api import chat_runs, chats, middleware, runtime
@@ -112,6 +115,34 @@ def test_chat_storage_quota_and_cache_namespace_are_principal_scoped(tmp_path, m
     alice.append(second, new_message("user", "b" * 180))
 
 
+def test_activity_lease_outlasts_a_borrowing_chat_mutation(tmp_path):
+    store = ChatStore(tmp_path, "alice")
+    started, finish = Event(), Event()
+    independent_lock = FileLock(store.directory / ".answer.lock", timeout=0)
+
+    def answer():
+        with store.activity():
+            started.set()
+            assert finish.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(answer)
+        try:
+            assert started.wait(5)
+            with store.other_chat_activity():
+                finish.set()
+                with pytest.raises(TimeoutError):
+                    worker.result(timeout=0.2)
+                with pytest.raises(Timeout), independent_lock:
+                    pytest.fail("The chat activity lock was released during the mutation")
+        finally:
+            finish.set()
+        worker.result(timeout=5)
+
+    with independent_lock:
+        assert independent_lock.is_locked
+
+
 def test_workers_cannot_delete_an_active_chat_or_answer_a_stale_turn(tmp_path):
     first = ChatStore(tmp_path, "alice")
     second = ChatStore(tmp_path, "alice")
@@ -186,6 +217,31 @@ async def test_chat_admission_and_destructive_operations_are_bounded(tmp_path, m
     finally:
         release.set()
         await asyncio.gather(*(run.task for run in (first, second) if run is not None))
+    assert not chat_runs.active_chat_ids("alice")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_reports_transcript_write_failure(tmp_path, monkeypatch):
+    store = ChatStore(tmp_path, "alice")
+    chat_id = store.create()["id"]
+    waiting = asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        waiting.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(runtime, "run_agent_operation", hold)
+    monkeypatch.setattr(store, "append", Mock(side_effect=OSError("Cannot write cancellation")))
+    run = chat_runs.start_run(store, "alice", chat_id, "question", "auto", None)
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+    finally:
+        run.cancel()
+        await asyncio.wait_for(run.task, 5)
+
+    assert run.events[-1]["type"] == "error"
+    assert run.events[-1]["error"] == "failed"
+    assert [message["role"] for message in store.get(chat_id)["messages"]] == ["user"]
     assert not chat_runs.active_chat_ids("alice")
 
 

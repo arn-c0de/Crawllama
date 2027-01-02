@@ -17,7 +17,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock, RLock
 from typing import Any
+from weakref import WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
@@ -55,6 +57,16 @@ class ChatStorageFull(RuntimeError):
 
 # Chat directories whose activity lock this process holds
 _answering: set[Path] = set()
+_activity_guards: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
+_activity_registry_lock = Lock()
+
+
+def _activity_guard(path: Path) -> RLock:
+    with _activity_registry_lock:
+        guard = _activity_guards.get(path)
+        if guard is None:
+            guard = _activity_guards[path] = RLock()
+        return guard
 
 
 class ChatStoreBusy(RuntimeError):
@@ -117,16 +129,19 @@ class ChatStore:
         """Coordinate transcript and session changes across API workers."""
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock = FileLock(self.directory / ".answer.lock", timeout=0, mode=0o600)
-        try:
-            lease = lock.acquire()
-        except Timeout as exc:
-            raise ChatStoreBusy("Chats are busy") from exc
-        with lease:
-            _answering.add(self.directory)
+        guard = _activity_guard(self.directory)
+        with guard:
             try:
-                yield
-            finally:
-                _answering.discard(self.directory)
+                lock.acquire()
+            except Timeout as exc:
+                raise ChatStoreBusy("Chats are busy") from exc
+            _answering.add(self.directory)
+        try:
+            yield
+        finally:
+            with guard:
+                _answering.remove(self.directory)
+                lock.release()
 
     @contextmanager
     def other_chat_activity(self) -> Iterator[None]:
@@ -135,11 +150,13 @@ class ChatStore:
         While this process holds the lock no other API worker can answer, and
         within the process ``api.chat_runs`` reserves each chat.
         """
-        if self.directory in _answering:
-            yield
-            return
-        with self.activity():
-            yield
+        with _activity_guard(self.directory):
+            if self.directory in _answering:
+                # The owner must wait for the mutation before releasing the file lock.
+                yield
+            else:
+                with self.activity():
+                    yield
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

@@ -303,24 +303,18 @@ async def _execute(run: ChatRun, store: ChatStore, principal_id: str, chat_id: s
             return store.append(chat_id, message)
 
     try:
-        # Saving the question first keeps it even when the agent is busy for long.
-        summary = await asyncio.to_thread(save_question)
-        run.publish({"type": "user", "message": run.user_message, "chat": summary})
-        run.enqueue()
-        await runtime.run_agent_operation(_answer, run, store, chat_id, principal_id=principal_id)
-    except asyncio.CancelledError:
-        if not run.cancelled:
-            raise  # server shutdown
-        message = new_message("assistant", "", error="cancelled")
         try:
+            # Saving the question first keeps it even when the agent is busy for long.
+            summary = await asyncio.to_thread(save_question)
+            run.publish({"type": "user", "message": run.user_message, "chat": summary})
+            run.enqueue()
+            await runtime.run_agent_operation(_answer, run, store, chat_id, principal_id=principal_id)
+        except asyncio.CancelledError:
+            if not run.cancelled:
+                raise  # server shutdown
+            message = new_message("assistant", "", error="cancelled")
             chat = await asyncio.to_thread(save_cancellation, message)
             run.publish({"type": "done", "message": message, "chat": chat})
-        except ChatNotFound:
-            run.publish({"type": "error", "error": "not_found"})
-        except ChatStoreBusy:
-            run.publish({"type": "error", "error": "busy"})
-        except ChatStorageFull:
-            run.publish({"type": "error", "error": "storage_limit"})
     except ChatNotFound:
         run.publish({"type": "error", "error": "not_found"})
     except (ChatStoreBusy, WorkerQueueFull):
