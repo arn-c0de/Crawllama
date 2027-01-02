@@ -148,6 +148,7 @@ core/
 │   ├── agent.py               # Coordinator
 │   ├── routing.py             # route_query: routing shared by CLI, web chat & /query-adaptive
 │   ├── tools_flow.py          # Tool routing & final answer
+│   ├── direct_flow.py         # Direct answers without tools & follow-up detection
 │   ├── result_flow.py         # Questions about numbered search results (+ result_*.py)
 │   ├── source_context.py      # Context from saved sources
 │   ├── osint_flow.py          # OSINT queries (+ osint_email|entity|phone|search_flow.py)
