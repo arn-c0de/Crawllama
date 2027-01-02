@@ -76,7 +76,7 @@ class SecretScanner:
     def __init__(self, project_root: str):
         self.project_root = Path(project_root)
         self.patterns = [re.compile(pattern, re.IGNORECASE) for pattern in DETECTION_PATTERNS]
-        self.findings: list[dict[str, str]] = []
+        self.findings: list[dict[str, object]] = []
     
     def is_excluded_dir(self, path: Path) -> bool:
         """Check if a directory should be excluded."""
@@ -99,7 +99,7 @@ class SecretScanner:
             line = pattern.sub(lambda m: redact(m.group(0)), line)
         return line
 
-    def scan_file(self, file_path: Path) -> list[dict[str, str]]:
+    def scan_file(self, file_path: Path) -> list[dict[str, object]]:
         """Scans a single file for secrets."""
         findings = []
         
@@ -130,7 +130,7 @@ class SecretScanner:
         
         return findings
     
-    def scan_project(self) -> list[dict[str, str]]:
+    def scan_project(self) -> list[dict[str, object]]:
         """Scans entire project for secrets."""
         print(f"🔍 Scanning project: {self.project_root}")
         print(f"📁 Excluded folders: {', '.join(EXCLUDE_DIRS)}")
@@ -149,7 +149,7 @@ class SecretScanner:
         print(f"📊 {scanned_files} files scanned")
         return all_findings
     
-    def print_results(self, findings: list[dict[str, str]]):
+    def print_results(self, findings: list[dict[str, object]]):
         """Prints scan results."""
         if not findings:
             print("✅ No secrets found!")
@@ -163,7 +163,7 @@ class SecretScanner:
                 print(f"{icon}{label}: {finding[key]}")
             print("-" * 40)
 
-    def generate_report(self, findings: list[dict[str, str]], output_file: str | None = None):
+    def generate_report(self, findings: list[dict[str, object]], output_file: str | None = None):
         """Generates a report. Findings are already redacted by scan_file."""
         if output_file:
             # Owner-only from creation: the report names files and line numbers

@@ -8,7 +8,7 @@ import requests
 from cli import bootstrap, commands, providers, startup_checks
 from core.llm_client import OllamaClient
 from core.model_registry import default_model_for, get_model_context_window
-from core.ollama_http import InvalidEndpoint, normalize_base_url
+from core.ollama_http import InvalidEndpoint, OllamaSession, normalize_base_url
 
 
 def reply(data, status=200):
@@ -26,7 +26,7 @@ def reply(data, status=200):
 ])
 def test_bad_address_rejected_consistently_before_network(url, monkeypatch):
     get = Mock(side_effect=AssertionError)
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(OllamaSession, "get", get)
     with pytest.raises(InvalidEndpoint):
         OllamaClient(base_url=url)
     models, message = bootstrap.fetch_local_ollama_models({"llm": {"base_url": url}})
@@ -44,7 +44,7 @@ def test_endpoint_prefix_and_ipv6_survive_normalization(url):
                                      {"models": "bad"}, {"models": [{}]}, {"models": [{"name": "[red]"}]}])
 def test_bad_catalog_is_not_an_empty_installation(monkeypatch, payload):
     response = reply(payload)
-    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+    monkeypatch.setattr(OllamaSession, "get", Mock(return_value=response))
     result = bootstrap._check_ollama_connection({})
     assert not result["status"]
     assert "private" not in result["error_msg"]
@@ -56,7 +56,7 @@ def test_startup_reuses_successful_tags_response(monkeypatch, tmp_path):
 
     response = reply({"models": [{"name": "demo:latest"}]})
     get = Mock(return_value=response)
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(OllamaSession, "get", get)
     monkeypatch.setattr(startup_checks, "_check_proxies", startup_checks._check_passed)
     monkeypatch.setattr(startup_checks, "_check_directories", lambda _: startup_checks._check_passed())
     config = {"llm": {"provider": "OLLAMA", "model": "demo"}}
@@ -72,7 +72,7 @@ def test_startup_retries_only_temporary_http_failures(monkeypatch, status, capsy
     second = reply({"models": []})
     get = Mock(side_effect=[first, second])
     wait = Mock()
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(OllamaSession, "get", get)
     monkeypatch.setattr(startup_checks.time, "sleep", wait)
     result = bootstrap._check_ollama_connection({"base_url": "https://user:password@host"})
     first.close.assert_called_once()
@@ -91,7 +91,7 @@ def test_startup_retries_only_temporary_http_failures(monkeypatch, status, capsy
 def test_invalid_json_is_closed_and_error_text_stays_private(monkeypatch):
     response = reply(None)
     response.json.side_effect = ValueError("private text")
-    monkeypatch.setattr(requests, "get", Mock(return_value=response))
+    monkeypatch.setattr(OllamaSession, "get", Mock(return_value=response))
     models, message = bootstrap.fetch_local_ollama_models({})
     assert models == [] and "private text" not in message and "invalid" in message
     response.close.assert_called_once()
@@ -101,8 +101,8 @@ def test_invalid_json_is_closed_and_error_text_stays_private(monkeypatch):
 def test_unconfirmed_unload_never_reports_success(monkeypatch, payload):
     running = reply({"models": [{"name": "demo:latest"}]})
     failed = reply(payload)
-    monkeypatch.setattr(requests, "get", Mock(return_value=running))
-    monkeypatch.setattr(requests, "post", Mock(return_value=failed))
+    monkeypatch.setattr(OllamaSession, "get", Mock(return_value=running))
+    monkeypatch.setattr(OllamaSession, "post", Mock(return_value=failed))
     with pytest.raises(bootstrap.CrawllamaException) as exc:
         bootstrap.stop_ollama_model({"llm": {"model": "demo"}})
     assert "private" not in str(exc.value)
@@ -113,8 +113,8 @@ def test_unconfirmed_unload_never_reports_success(monkeypatch, payload):
 def test_stop_handles_alias_and_no_content_response(monkeypatch):
     running = reply({"models": [{"name": "alias", "model": "host:42/org/demo:latest"}]})
     unloaded = reply(None, 204)
-    monkeypatch.setattr(requests, "get", Mock(return_value=running))
-    monkeypatch.setattr(requests, "post", Mock(return_value=unloaded))
+    monkeypatch.setattr(OllamaSession, "get", Mock(return_value=running))
+    monkeypatch.setattr(OllamaSession, "post", Mock(return_value=unloaded))
     bootstrap.stop_ollama_model({"llm": {"model": "host:42/org/demo"}})
     unloaded.json.assert_not_called()
     unloaded.close.assert_called_once()

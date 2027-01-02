@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from tools.tool_registry import ToolRegistry
 
 
-def test_registration_and_disabled_operations_do_not_import_chroma():
+def test_registration_and_disabled_operations_do_not_import_the_index():
     # A fresh interpreter avoids dependence on other tests importing tools.rag.
     subprocess.run(
         [sys.executable, "-c", """
@@ -26,7 +26,7 @@ assert disabled._rag_search_wrapper("query") == "RAG is not enabled."
 assert not disabled.add_documents_to_rag(["content"])
 assert disabled.get_rag_stats() == {"enabled": False}
 assert "tools.rag" not in sys.modules
-assert "chromadb" not in sys.modules
+assert "onnxruntime" not in sys.modules
 """],
         check=True, timeout=20,
     )
@@ -57,7 +57,7 @@ def test_concurrent_first_access_and_all_operations_share_one_manager(monkeypatc
     assert tools["rag_search"].func("query") == "hit"
     manager.search.assert_called_once_with("query", top_k=5, raise_on_error=True)
     assert registry.get_rag_stats() == {"enabled": True, "document_count": 1}
-    factory.assert_called_once_with(persist_dir="local-index")
+    factory.assert_called_once_with(persist_dir="local-index", embedding_function=None)
 
 
 def test_initialization_failure_disables_only_rag_and_is_not_retried(monkeypatch):
@@ -69,7 +69,7 @@ def test_initialization_failure_disables_only_rag_and_is_not_retried(monkeypatch
     assert registry.get_rag_stats() == {"enabled": False}
     assert not registry.add_documents_to_rag(["text"])
     assert {tool.name for tool in registry.get_tools()} == {"web_search", "read_page", "wiki_lookup"}
-    factory.assert_called_once_with(persist_dir="data/embeddings")
+    factory.assert_called_once_with(persist_dir="data/embeddings", embedding_function=None)
 
 
 def test_explicit_manager_can_be_injected_before_first_use(monkeypatch):
@@ -160,19 +160,14 @@ def test_replacing_or_retiring_a_registry_releases_only_owned_managers(monkeypat
     borrowed.close.assert_not_called()
 
 
-def test_collection_setup_failure_releases_client_and_preserves_environment(tmp_path, monkeypatch):
-    import os
-
+def test_collection_setup_failure_does_not_initialize_the_model(tmp_path, monkeypatch):
     from tools import rag
 
-    client = Mock()
-    client.get_or_create_collection.side_effect = ValueError("unavailable")
-    monkeypatch.setattr(rag.chromadb, "PersistentClient", Mock(return_value=client))
-    monkeypatch.setenv("CHROMA_CACHE_DIR", "configured")
-    monkeypatch.chdir(tmp_path)
+    factory = Mock(side_effect=ValueError("unavailable"))
+    monkeypatch.setattr(rag, "VectorIndex", factory)
     manager = rag.RAGManager(persist_dir=str(tmp_path / "index"))
     assert manager.fallback_mode
+    assert manager.collection is None
     manager.close()
-    client.close.assert_called_once_with()
-    assert os.environ["CHROMA_CACHE_DIR"] == "configured"
-    assert not (tmp_path / "data" / "models").exists()
+    factory.assert_called_once_with(tmp_path / "index", rag.DEFAULT_COLLECTION_NAME, None)
+    assert not (tmp_path / "index" / ".models").exists()

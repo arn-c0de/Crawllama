@@ -93,9 +93,8 @@ def check_length_limiting():
     if "[CONTENT_TRUNCATED_FOR_SAFETY]" in result:
         print("✅ Long content is truncated")
         return True
-    else:
-        print("❌ Long content not truncated")
-        return False
+    print("❌ Long content not truncated")
+    return False
 
 
 def check_external_marking():
@@ -109,9 +108,8 @@ def check_external_marking():
         print("✅ Content is marked as external")
         print(f"  Result: {result}\n")
         return True
-    else:
-        print("❌ Content not marked as external")
-        return False
+    print("❌ Content not marked as external")
+    return False
 
 
 def check_normal_content():
@@ -136,9 +134,8 @@ def check_normal_content():
         print("✅ Normal content preserved")
         print(f"  Result length: {len(result)}\n")
         return True
-    else:
-        print("❌ Normal content corrupted")
-        return False
+    print("❌ Normal content corrupted")
+    return False
 
 
 def test_prompt_injection_patterns():

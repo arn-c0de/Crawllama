@@ -2,11 +2,9 @@
 
 import tkinter as tk
 from tkinter import ttk
+from typing import Any
 
-try:
-    from . import palette
-except ImportError:  # imported as a top-level module by a widget run as a script
-    import palette
+from . import palette
 
 
 class DarkTheme:
@@ -211,7 +209,7 @@ class DarkTheme:
         Returns:
             Styled frame
         """
-        default_options = {
+        default_options: dict[str, Any] = {
             'bg': cls.BG_MEDIUM,
             'relief': tk.FLAT,
             'borderwidth': 1,
@@ -233,23 +231,6 @@ class DarkTheme:
             'selectforeground': cls.TEXT_PRIMARY,
             'relief': tk.FLAT,
         }
-
-    @classmethod
-    def create_text_widget(cls, parent, **kwargs) -> tk.Text:
-        """
-        Create a styled text widget.
-
-        Args:
-            parent: Parent widget
-            **kwargs: Additional text options
-
-        Returns:
-            Styled text widget
-        """
-        default_options = {**cls.text_colors(), 'borderwidth': 0}
-        default_options.update(kwargs)
-
-        return tk.Text(parent, **default_options)
 
 
 # Icon mappings with colors

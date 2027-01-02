@@ -99,14 +99,18 @@ def test_domain_and_username_lists(query, field, values, text):
 
 
 def test_osint_tool_reports_every_listed_ip(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.osint.ip_intel import IPIntelligence
     from tools import osint_formatting
     from tools.osint_tool import OSINTTool
 
     tool = OSINTTool.__new__(OSINTTool)
-    monkeypatch.setattr(tool, "analyze_ip", lambda ip, user_id: {"ip": ip}, raising=False)
+    tool.ip_intel = SimpleNamespace(analyze=lambda ip: {"ip": ip})
+    monkeypatch.setattr(tool, "_compliance_denial", lambda value, user_id, query_type: None)
     found = tool._collect_intelligence(_parse("ip:192.0.2.1, 192.0.2.2, 192.0.2.1"), "ip_intelligence", "u")
     assert found == {"ip": {"ip": "192.0.2.1"}, "ip_batch": [{"ip": "192.0.2.2"}]}
 
-    monkeypatch.setattr(osint_formatting.IPIntelligence, "format_results", lambda self, data: data["ip"])
+    monkeypatch.setattr(IPIntelligence, "format", lambda self, data: data["ip"])
     lines = osint_formatting._format_intelligence_sections({"intelligence": found})
     assert lines == ["192.0.2.1", "192.0.2.2"]

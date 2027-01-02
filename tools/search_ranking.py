@@ -95,38 +95,17 @@ RANKING_PROFILES = {
     },
 }
 
-OSINT_PROFILE_HINTS = (
-    "email:",
-    "phone:",
-    "phonenumber:",
-    "domain:",
-    "ip:",
-    "username:",
-    "site:",
-    "inurl:",
-    "intext:",
-    "intitle:",
-    "filetype:",
+# Operators count only at a word start: "zip:" and "website:" are no lookups
+_OSINT_HINTS = re.compile(
+    r"(?<![\w-])(?:email|phone|phonenumber|domain|ip|username|site|inurl|intext|intitle|filetype):"
 )
 
-STRICT_FACTUAL_HINTS = (
-    "official",
-    "government",
-    "regulation",
-    "law",
-    "statistic",
-    "statistics",
-    "report",
-    "whitepaper",
-    "documentation",
-    "specification",
-    "source",
-    "citation",
-    "studie",
-    "gesetz",
-    "verordnung",
-    "offiziell",
-    "quelle",
+# English hints are whole words ("law", not "lawn"). German ones also count
+# inside compounds ("Grundgesetz").
+_STRICT_FACTUAL_HINTS = re.compile(
+    r"\b(?:official|governments?|regulations?|laws?|statistics?|reports?|whitepapers?|documentation"
+    r"|specifications?|(?<!open[ -])sources?|citations?)\b"
+    r"|studie|gesetz|verordnung|offiziell|quelle"
 )
 
 
@@ -143,7 +122,7 @@ def _domain_trust_score(url: str) -> float:
         return 0.0
 
     score = 0.0
-    if host.endswith(".gov") or host.endswith(".gov.uk"):
+    if host.endswith((".gov", ".gov.uk")):
         score += 1.2
     if host.endswith(".edu"):
         score += 1.0
@@ -177,16 +156,15 @@ def rerank_results(
         return results
 
     profile = RANKING_PROFILES.get((ranking_profile or DEFAULT_RANKING_PROFILE).lower(), RANKING_PROFILES[DEFAULT_RANKING_PROFILE])
-    normalized_query = (query or "").strip().lower()
-    query_tokens = _tokenize_query_text(normalized_query)
-    query_token_set = set(query_tokens)
+    # Quotes mark a phrase for the search engine and never occur in a title
+    normalized_query = " ".join((query or "").replace('"', " ").lower().split())
+    query_token_set = set(_tokenize_query_text(normalized_query))
 
     ranked: list[tuple[float, dict[str, str]]] = []
     for idx, result in enumerate(results):
         title = (result.get("title") or "").lower()
         snippet = (result.get("snippet") or "").lower()
         url = result.get("url") or ""
-        combined_text = f"{title} {snippet}"
 
         score = 0.0
 
@@ -207,8 +185,7 @@ def rerank_results(
             score += len(query_token_set & snippet_tokens) * profile["snippet_overlap"]
 
             # Coverage bonus if most query tokens appear anywhere
-            combined_tokens = set(_tokenize_query_text(combined_text))
-            coverage = len(query_token_set & combined_tokens) / max(1, len(query_token_set))
+            coverage = len(query_token_set & (title_tokens | snippet_tokens)) / len(query_token_set)
             score += coverage * profile["coverage"]
 
         score += _domain_trust_score(url) * profile["trust"]
@@ -257,22 +234,18 @@ def resolve_search_preferences(query: str, default_region: str = DEFAULT_REGION)
     - country:us / country:germany
     - lang:en
     - region:us-en
+
+    Values that name no region stay in the query: "lang:python" is a search term.
     """
     cleaned_query = query.strip()
+    hints: dict[str, str] = {}
+    for operator in ("region", "country", "lang"):
+        value, without_operator = _extract_inline_operator(cleaned_query, operator)
+        if value and resolve_region_from_preferences("", **{operator: value}):
+            hints[operator] = value
+            cleaned_query = without_operator
 
-    region_hint, cleaned_query = _extract_inline_operator(cleaned_query, "region")
-    country_hint, cleaned_query = _extract_inline_operator(cleaned_query, "country")
-    lang_hint, cleaned_query = _extract_inline_operator(cleaned_query, "lang")
-    cleaned_query = strip_ranking_operators(cleaned_query)
-
-    effective_region = resolve_region_from_preferences(
-        default_region=default_region,
-        region=region_hint,
-        country=country_hint,
-        lang=lang_hint,
-    )
-
-    return cleaned_query, effective_region
+    return strip_ranking_operators(cleaned_query), resolve_region_from_preferences(default_region, **hints)
 
 
 def strip_ranking_operators(query: str) -> str:
@@ -325,10 +298,10 @@ def resolve_ranking_profile(query: str, requested_profile: str = DEFAULT_RANKING
         return effective_profile if effective_profile in RANKING_PROFILES else DEFAULT_RANKING_PROFILE
 
     lowered = cleaned_query.lower()
-    if any(hint in lowered for hint in OSINT_PROFILE_HINTS):
+    if _OSINT_HINTS.search(lowered):
         return "osint"
 
-    if any(hint in lowered for hint in STRICT_FACTUAL_HINTS):
+    if _STRICT_FACTUAL_HINTS.search(lowered):
         return "strict_factual"
 
     return DEFAULT_RANKING_PROFILE

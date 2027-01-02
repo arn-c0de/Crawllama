@@ -67,6 +67,9 @@ class TestRBACManager:
         # READ_ONLY should NOT have ADMIN permissions
         has_permission = manager.check_permission(user_id, Role.ADMIN)
         assert has_permission is False
+
+        # A requirement that is no role must not rank below every role
+        assert manager.check_permission(user_id, "bogus") is False
     
     def test_role_hierarchy(self):
         """Test role hierarchy: admin > user > read_only."""
@@ -260,17 +263,14 @@ class TestRBACAccessControl:
         """Test that admin can access config endpoint."""
         # Note: This test assumes API keys are properly configured
         # In real implementation, we'd use the actual API key
-        pass
     
     def test_user_cannot_access_config(self, client, setup_roles):
         """Test that regular user cannot modify config."""
         # User should be blocked from PATCH /config
-        pass
     
     def test_readonly_cannot_modify_memory(self, client, setup_roles):
         """Test that read-only user cannot modify memory."""
         # Read-only should be blocked from POST /memory/remember
-        pass
 
 
 class TestRBACIntegration:
@@ -293,14 +293,12 @@ class TestRBACIntegration:
     def test_rbac_with_csrf(self):
         """Test that RBAC works together with CSRF protection."""
         # Both RBAC and CSRF should be checked for protected endpoints
-        pass
     
     def test_dev_mode_bypasses_rbac(self):
         """Test that DEV_MODE bypasses RBAC checks."""
         
         # This test would need to set DEV_MODE=true
         # In DEV_MODE, all role checks should pass
-        pass
 
 
 class TestRBACEdgeCases:

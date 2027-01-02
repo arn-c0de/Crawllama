@@ -98,8 +98,8 @@ def run_tournament(
                 break
         standings.append(_standing(profile_id, manifest, results))
 
-    # Rank by composite (desc); hard-gate pass rate stays a separate visible column.
-    standings.sort(key=lambda s: s.composite_score, reverse=True)
+    # Rank by composite (desc), pass rate only breaks ties; it stays a separate visible column.
+    standings.sort(key=lambda s: (s.composite_score, s.hard_gate_pass_rate), reverse=True)
     for i, s in enumerate(standings, start=1):
         s.rank = i
 

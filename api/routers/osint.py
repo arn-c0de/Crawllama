@@ -4,7 +4,7 @@ import time
 from fastapi import APIRouter, Depends
 
 from api import runtime
-from api.dependencies import check_rate_limit, get_principal_id
+from api.dependencies import QUERY_ACCESS, get_principal_id
 from api.errors import http_errors, require_available
 from api.models import CompanyOSINTRequest, OSINTRequest
 
@@ -13,13 +13,14 @@ router = APIRouter()
 
 async def _ask_agent(query: str, principal_id: str) -> str:
     """Run a tool-enabled agent query for ``principal_id`` off the event loop."""
-    agent = require_available(runtime.agent, "Agent not available")
-    return await runtime.run_agent_operation(
-        agent.query, query, use_tools=True, principal_id=principal_id
-    )
+    def ask() -> str:
+        agent = require_available(runtime.agent, "Agent not available")
+        return agent.query(query, use_tools=getattr(agent, "enable_web", True))
+
+    return await runtime.run_agent_operation(ask, principal_id=principal_id)
 
 
-@router.post("/osint/query", dependencies=[Depends(check_rate_limit)])
+@router.post("/osint/query", dependencies=QUERY_ACCESS)
 async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute OSINT query with operators."""
     with http_errors("OSINT query failed. Please check your input and try again."):
@@ -34,7 +35,7 @@ async def osint_query(request: OSINTRequest, principal_id: str = Depends(get_pri
         }
 
 
-@router.post("/osint/company", dependencies=[Depends(check_rate_limit)])
+@router.post("/osint/company", dependencies=QUERY_ACCESS)
 async def osint_company(request: CompanyOSINTRequest, principal_id: str = Depends(get_principal_id)):
     """Execute company-focused OSINT query using natural input."""
     with http_errors("Company OSINT query failed. Please check your input and try again."):

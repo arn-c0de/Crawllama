@@ -110,13 +110,13 @@ def test_clean_domain_uses_idna_2008(domain, expected):
 
 # --- Tor mode is reported as such, not as "no public address" ----------------
 
-def test_tor_mode_reports_tor_not_missing_address(monkeypatch):
+def test_proxy_mode_reports_proxy_not_missing_address(monkeypatch):
     monkeypatch.setattr(domain_intel, "tor_blocks_local_lookup", lambda operation: True)
     results = DomainIntelligence().analyze_domain("example.com")
     assert results["valid"] is True
-    assert any("Tor mode" in error for error in results["errors"])
+    assert any("Outbound proxy" in error for error in results["errors"])
     assert not any("No public address" in error for error in results["errors"])
-    assert "Tor mode" in results["ssl_info"]["note"]
+    assert "using a proxy" in results["ssl_info"]["note"]
 
 
 # --- unloading at exit respects keep_alive and is opt-in --------------------
@@ -199,7 +199,7 @@ def test_missing_plugin_never_dispatches_builtin(monkeypatch, name):
     from core.agent.tools_flow import ToolsFlow
 
     flow = ToolsFlow(Mock())
-    monkeypatch.setattr(flow, "_plugin_tools", lambda: [])
+    monkeypatch.setattr(flow, "_plugin_tools", list)
     for method in ("execute_web_search", "execute_wiki_search", "execute_rag_search"):
         monkeypatch.setattr(flow, method, Mock(side_effect=AssertionError("unexpected built-in")))
     assert flow.execute_selected_tool(name, "query", "query") == ""

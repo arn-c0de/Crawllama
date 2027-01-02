@@ -8,14 +8,13 @@ echo ""
 
 # Get script directory
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR" || exit 1
 
 # uv manages the environment from pyproject.toml + uv.lock.
 if ! command -v uv &> /dev/null; then
     echo "❌ [ERROR] uv is not installed!"
     echo ""
-    echo "Install it with:"
-    echo "  curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "Installation guide: https://docs.astral.sh/uv/getting-started/installation/"
     echo "Then provision the environment:"
     echo "  ./setup.sh"
     echo ""

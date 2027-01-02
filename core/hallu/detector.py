@@ -15,6 +15,7 @@ from core.hallu.constants import (
     MAX_FACTUAL_CLAIMS,
     MAX_REPORTED_UNVERIFIED_CLAIMS,
     MIN_FACTUAL_CLAIM_LENGTH,
+    REPETITION_BLOCK_WORDS,
     REPETITION_PENALTY,
     REPETITION_SCORE_THRESHOLD,
     RISK_HIGH_SCORE,
@@ -41,15 +42,10 @@ class HallucinationDetector:
 
     # Set from the config through _SETTING_KEYS
     enabled: bool
-    detection_level: str
     fact_checking_enabled: bool
     context_analysis_enabled: bool
     hallucination_threshold: float
     context_alignment_threshold: float
-    fact_confidence_threshold: float
-    max_processing_time: float
-    cache_enabled: bool
-    batch_size: int
 
     def __init__(self, config: dict[str, Any] | None = None):
         """
@@ -60,7 +56,7 @@ class HallucinationDetector:
         """
         self.config = config or {}
 
-        # Core settings, quality thresholds and performance settings
+        # Core settings and quality thresholds
         for key in _SETTING_KEYS:
             setattr(self, key, self.config.get(key, DEFAULT_CONFIG[key]))
 
@@ -71,16 +67,15 @@ class HallucinationDetector:
         # Statistics
         self.reset_statistics()
 
-        logger.info(f"Hallucination detector initialized (level: {self.detection_level})")
+        logger.info("Hallucination detector initialized")
 
-    def detect(self, response: str, context: str = "", metadata: dict[str, Any] | None = None) -> HallucinationResult:
+    def detect(self, response: str, context: str = "") -> HallucinationResult:
         """
         Detect hallucinations in LLM response.
 
         Args:
             response: LLM-generated response to analyze
             context: Original context/prompt
-            metadata: Additional metadata (model, temperature, etc.)
 
         Returns:
             HallucinationResult with analysis details
@@ -149,7 +144,8 @@ class HallucinationDetector:
         if context_analysis["alignment_score"] < self.context_alignment_threshold:
             violations.append({
                 "type": "low_context_alignment",
-                "severity": "medium",
+                # the missing alignment itself is added to the score as well
+                "severity": "low",
                 "score": context_analysis["alignment_score"],
                 "details": context_analysis
             })
@@ -179,7 +175,8 @@ class HallucinationDetector:
         if unverified_claims:
             violations.append({
                 "type": "unverified_facts",
-                "severity": "high",
+                # not confirmed by one article's introduction, which is not refuted
+                "severity": "low",
                 "count": len(unverified_claims),
                 "claims": [c["claim"] for c in unverified_claims[:MAX_REPORTED_UNVERIFIED_CLAIMS]]
             })
@@ -220,7 +217,7 @@ class HallucinationDetector:
 
     def _analyze_basic_quality(self, response: str) -> dict[str, float]:
         """Analyze basic response quality metrics."""
-        metrics = {}
+        metrics: dict[str, float] = {}
 
         # Length analysis
         length = len(response.strip())
@@ -230,9 +227,9 @@ class HallucinationDetector:
         # Repetition detection
         words = response.lower().split()
         if words:
-            unique_words = set(words)
-            repetition_score = len(unique_words) / len(words)
-            metrics["repetition_score"] = repetition_score
+            blocks = [words[i:i + REPETITION_BLOCK_WORDS] for i in range(0, len(words), REPETITION_BLOCK_WORDS)]
+            unique = sum(len(set(block)) for block in blocks)
+            metrics["repetition_score"] = unique / len(words)
         else:
             metrics["repetition_score"] = 0.0
 
@@ -241,7 +238,8 @@ class HallucinationDetector:
         metrics["sentence_count"] = len([s for s in sentences if s.strip()])
 
         # Vague language detection
-        vague_count = sum(len(re.findall(pattern, response.lower())) for pattern in VAGUE_LANGUAGE_PATTERNS)
+        response_lower = response.lower()
+        vague_count = sum(len(re.findall(pattern, response_lower)) for pattern in VAGUE_LANGUAGE_PATTERNS)
         metrics["vague_language_score"] = min(1.0, vague_count / VAGUE_LANGUAGE_NORMALIZER)
 
         return metrics
@@ -283,7 +281,7 @@ class HallucinationDetector:
             for match in re.finditer(pattern, response, re.IGNORECASE):
                 violations.append({
                     "type": "potential_fabricated_citation",
-                    "severity": "medium",
+                    "severity": "low",  # the prompts ask for sources
                     "text": match.group(0),
                     "position": match.start()
                 })
@@ -316,29 +314,30 @@ class HallucinationDetector:
     @staticmethod
     def _find_internal_contradictions(response: str) -> list[dict[str, Any]]:
         """Find contradictory statements within the response."""
-        violations = []
         response_lower = response.lower()
-
-        for positive, negative in CONTRADICTORY_PATTERN_PAIRS:
-            pos_matches = list(re.finditer(positive, response_lower))
-            neg_matches = list(re.finditer(negative, response_lower))
-
-            if pos_matches and neg_matches:
-                violations.append({
-                    "type": "internal_contradiction",
-                    "severity": "high",
-                    "details": f"Found both '{positive}' and '{negative}' patterns"
-                })
-        return violations
+        # One occurrence of each side is enough; the matches themselves are unused.
+        return [
+            {
+                "type": "internal_contradiction",
+                "severity": "high",
+                "details": f"Found both '{positive}' and '{negative}' patterns"
+            }
+            for positive, negative in CONTRADICTORY_PATTERN_PAIRS
+            if re.search(positive, response_lower) and re.search(negative, response_lower)
+        ]
 
     def _calculate_confidence_score(self, violations: list[dict], quality_metrics: dict) -> float:
         """Calculate overall hallucination confidence score."""
         score = 0.0
 
-        # Weight violations by severity
+        # Weight violations by severity. Each kind counts once: ten weak hints of
+        # one kind in a long answer are not ten times the evidence.
+        weights: dict[str, float] = {}
         for violation in violations:
             weight = SEVERITY_WEIGHTS.get(violation.get("severity", "medium"), DEFAULT_SEVERITY_WEIGHT)
-            score += weight
+            kind = str(violation.get("type"))
+            weights[kind] = max(weight, weights.get(kind, 0.0))
+        score += sum(weights.values())
 
         # Factor in quality metrics
         if "context_alignment" in quality_metrics:
@@ -392,41 +391,26 @@ class HallucinationDetector:
 
 
 # Settings mirrored as detector attributes (attribute name == config key).
-# detection_level: low, medium, high; max_processing_time: seconds.
 _SETTING_KEYS = (
     "enabled",
-    "detection_level",
     "fact_checking_enabled",
     "context_analysis_enabled",
     "hallucination_threshold",
     "context_alignment_threshold",
-    "fact_confidence_threshold",
-    "max_processing_time",
-    "cache_enabled",
-    "batch_size",
 )
 
 # Default configuration
 DEFAULT_CONFIG = {
     "enabled": True,
-    "detection_level": "medium",
     "hallucination_threshold": 0.7,
     "context_alignment_threshold": 0.4,
-    "fact_confidence_threshold": 0.6,
     "fact_checking_enabled": True,
     "context_analysis_enabled": True,
-    "max_processing_time": 10.0,
-    "cache_enabled": True,
-    "batch_size": 5,
     "fact_checker": {
         "wikipedia_check": True,
         "web_search_check": False,
         "min_claim_length": 10
     },
-    "context_analyzer": {
-        "min_context_overlap": 0.3,
-        "contradiction_threshold": 0.7
-    }
 }
 
 
@@ -443,8 +427,9 @@ def create_detector(config: dict[str, Any] | None = None) -> HallucinationDetect
     # Deep copy so detectors never share (or mutate) the nested default dicts
     merged_config = copy.deepcopy(DEFAULT_CONFIG)
     for key, value in (config or {}).items():
-        if isinstance(value, dict) and isinstance(merged_config.get(key), dict):
-            merged_config[key].update(value)  # merge nested sections key by key
+        section = merged_config.get(key)
+        if isinstance(value, dict) and isinstance(section, dict):
+            section.update(value)  # merge nested sections key by key
         else:
             merged_config[key] = value
 

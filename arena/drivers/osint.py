@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from arena.drivers.base import Driver, DriverContext, DriverResult
+from arena.events import emit_event
 from core import telemetry
 
 
@@ -31,7 +32,7 @@ class OsintDriver(Driver):
         value = str(scenario_input.get("value", ""))
         expected = list(scenario_input.get("expected_fields", []) or [])
 
-        telemetry.emit("osint.module.started", **{"arena.module": module, "arena.op": op})
+        emit_event("osint.module.started", {"arena.module": module, "arena.op": op})
         try:
             with telemetry.span("osint.module.completed", **{"arena.module": module, "arena.op": op}):
                 structured = self._dispatch(module, op, value)
@@ -68,12 +69,12 @@ class OsintDriver(Driver):
         if module == "ip":
             from core.osint.ip_intel import IPIntelligence
 
-            intel = IPIntelligence()
+            ip_intel = IPIntelligence()
             if op == "validate":
-                valid, ip_type, desc = intel.validate_ip(value)
+                valid, ip_type, desc = ip_intel.validate_ip(value)
                 return {"result": valid, "valid": valid, "type": ip_type, "description": desc}
             if op == "classify":
-                flags = intel._classify_ip_security(value)
+                flags = ip_intel._classify_ip_security(value)
                 return {"result": flags, "security_flags": flags}
             raise ValueError(f"unknown ip op: {op!r}")
 

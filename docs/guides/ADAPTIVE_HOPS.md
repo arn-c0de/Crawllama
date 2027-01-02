@@ -84,7 +84,7 @@ CLI (main.py) / API (api/routers/query.py)
 ### `AdaptiveHopManager`
 
 ```python
-AdaptiveHopManager(llm, config=None, system_monitor=None, performance_tracker=None)
+AdaptiveHopManager(llm, config=None, system_monitor=None)
 
 analyze_query_complexity(query) -> tuple[ComplexityLevel, dict]
 check_resource_constraints() -> dict

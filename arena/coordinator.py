@@ -51,6 +51,9 @@ def run_suite_at_sha(
     lands there regardless of the worktree cwd).
     """
     arena_root = str(Path(arena_root).resolve())
+    # both commits run the same profile file, even one they do not contain
+    if Path(profile).is_file():
+        profile = str(Path(profile).resolve())
     with tempfile.TemporaryDirectory(prefix="arena-worktree-") as tmp:
         worktree = str(Path(tmp) / "wt")
         add = _git(["worktree", "add", "--detach", worktree, sha], repo_root)
@@ -79,6 +82,8 @@ def run_suite_at_sha(
             except json.JSONDecodeError as exc:
                 raise CoordinatorError(f"could not parse run summary at {sha!r}: {exc}") from exc
             return str(summary["run_id"])
+        except subprocess.TimeoutExpired as exc:
+            raise CoordinatorError(f"arena run at {sha!r} exceeded {timeout_s} s") from exc
         finally:
             _git(["worktree", "remove", "--force", worktree], repo_root)
 

@@ -16,17 +16,18 @@ import shutil
 import subprocess  # nosec B404 - fixed argv, no shell
 import tempfile
 import threading
-import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from arena.scoring.judge import _extract_json
+import requests
+
+from arena.scoring.judge import JudgeBackendError, _extract_json, _parse_pointwise
+from core.ollama_http import OllamaSession, check_status
+from utils import tor_mode
+
+_Json = None | bool | int | float | str | Sequence["_Json"] | Mapping[str, "_Json"]
 
 DEFAULT_JUDGE_URL = "http://127.0.0.1:8081/v1"
-
-
-class JudgeBackendError(RuntimeError):
-    """The judge endpoint was unreachable or returned an unusable response."""
 
 
 def openai_compat_completion(
@@ -36,14 +37,15 @@ def openai_compat_completion(
     timeout: float = 300.0,
     max_tokens: int = 400,
     api_key: str | None = None,
+    stats: JudgeStats | None = None,
 ) -> Callable[[str], str]:
     """Return a deterministic (temperature 0, thinking off) completion function."""
     url = base_url.rstrip("/") + "/chat/completions"
     if not url.startswith(("http://", "https://")):
-        raise ValueError(f"judge url must be http(s): {base_url!r}")
+        raise ValueError("Judge URL must use HTTP or HTTPS")
 
     def complete(prompt: str) -> str:
-        body = {
+        body: dict[str, _Json] = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
@@ -54,16 +56,26 @@ def openai_compat_completion(
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 - scheme checked above
-                data = json.loads(resp.read().decode("utf-8"))
-        except (OSError, ValueError) as exc:
-            raise JudgeBackendError(f"judge request to {url} failed: {exc}") from exc
+            with OllamaSession() as session, session.post(
+                url, json=body, headers=headers, timeout=timeout,
+            ) as response:
+                check_status(response)
+                data = response.json()
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            raise JudgeBackendError(f"Judge request failed (HTTP {status})") from exc
+        except (requests.RequestException, ValueError) as exc:
+            raise JudgeBackendError(f"Judge request failed ({type(exc).__name__})") from exc
         try:
-            return str(data["choices"][0]["message"]["content"] or "")
+            content = str(data["choices"][0]["message"]["content"] or "")
         except (KeyError, IndexError, TypeError) as exc:
-            raise JudgeBackendError(f"unexpected judge response shape: {str(data)[:200]}") from exc
+            raise JudgeBackendError("Judge response has an unexpected shape") from exc
+        if stats is not None:
+            usage = data.get("usage") or {}
+            stats.add(tokens_in=int(usage.get("prompt_tokens") or 0),
+                      tokens_out=int(usage.get("completion_tokens") or 0))
+        return content
 
     return complete
 
@@ -124,6 +136,8 @@ def claude_cli_completion(
     No tools, no MCP servers, no session file; runs in an empty temp dir so no
     project CLAUDE.md is picked up. The prompt goes over stdin.
     """
+    if tor_mode.is_tor_enabled():
+        raise JudgeBackendError("Tor mode requires the Anthropic API or an OpenAI-compatible judge")
     exe = shutil.which(binary)
     if exe is None:
         raise JudgeBackendError(f"'{binary}' not found on PATH (install Claude Code or use --judge anthropic)")
@@ -190,7 +204,9 @@ def anthropic_completion(
     except ImportError as exc:  # pragma: no cover - optional extra
         raise JudgeBackendError("the 'anthropic' package is not installed (uv sync --extra anthropic)") from exc
 
-    client = anthropic.Anthropic()
+    from core.cloud_http import create_cloud_sdk
+
+    client = create_cloud_sdk(anthropic.Anthropic, anthropic.DefaultHttpxClient)
     extra: dict = {"output_config": {"effort": effort}} if effort else {}
 
     def complete(prompt: str) -> str:
@@ -203,9 +219,9 @@ def anthropic_completion(
                 **extra,
             )
         except anthropic.APIStatusError as exc:
-            raise JudgeBackendError(f"Anthropic API {exc.status_code}: {exc.message}") from exc
+            raise JudgeBackendError(f"Anthropic judge request failed (HTTP {exc.status_code})") from exc
         except anthropic.APIConnectionError as exc:
-            raise JudgeBackendError(f"Anthropic API unreachable: {exc}") from exc
+            raise JudgeBackendError(f"Anthropic judge connection failed ({type(exc).__name__})") from exc
         if resp.stop_reason == "refusal":
             raise JudgeBackendError("judge refused the request")
         if stats is not None:
@@ -219,14 +235,7 @@ def _is_verdict(data: object) -> bool:
     """True if *data* is a judge reply the Judge would accept (pairwise or pointwise)."""
     if not isinstance(data, dict):
         return False
-    if data.get("winner") in ("first", "second", "tie"):
-        return True
-    score = data.get("score")
-    if isinstance(score, (int, float)) and not isinstance(score, bool):
-        return 0.0 <= score <= 1.0
-    from arena.scoring.judge import _criteria
-
-    return bool(_criteria(data.get("criteria")))
+    return data.get("winner") in ("first", "second", "tie") or _parse_pointwise(data) is not None
 
 
 def cached_completion(
@@ -286,5 +295,5 @@ def make_judge_completion(
         return anthropic_completion(m, effort=effort or "low", stats=stats), m
     if kind == "openai-compat":
         m = model or "default"
-        return openai_compat_completion(url, model=m), (m if m != "default" else url)
+        return openai_compat_completion(url, model=m, stats=stats), (m if m != "default" else url)
     raise ValueError(f"unknown judge backend {kind!r}")

@@ -12,7 +12,9 @@ import ipaddress
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
 
 from core.llm_client import OllamaClient
 from core.memory_store import MemoryStore, get_memory_store
@@ -27,7 +29,7 @@ from core.osint import (
     QueryEnhancer,
     SocialIntelligence,
 )
-from core.osint._common import run_async
+from core.osint.module import IntelModule
 from tools.osint_formatting import (
     _format_intelligence_sections,
 )
@@ -37,8 +39,25 @@ from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
 
-# Markers of a social/username query; also stripped from the searched handle
-_SOCIAL_INDICATORS = ('username:', 'user:', 'profile:', 'social:', '@')
+# "user: john doe" asks for everything behind the marker, "check user:john" for one
+# word. "company profile: history" is prose and has a space behind the colon.
+_SOCIAL_QUERY = re.compile(r'\s*(?:username|user|profile|social):(.+)', re.IGNORECASE | re.DOTALL)
+_SOCIAL_MARKER = re.compile(r'(?<![\w-])(?:username|user|profile|social):([^\s,;]+)', re.IGNORECASE)
+
+
+# An unmarked single token that can only be a handle: words joined by "_", or a
+# name with a number of two or more digits behind it. Dots, hyphens and a
+# single digit are what product names and abbreviations look like.
+_UNMARKED_HANDLE = re.compile(
+    r'(?=.{3,30}$)(?:[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|[A-Za-z]{2,}\d{2,})', re.ASCII
+)
+
+
+def _marked_handle(text: str) -> str | None:
+    """The username behind a social marker, never a part of an e-mail address."""
+    match = _SOCIAL_QUERY.match(text) or _SOCIAL_MARKER.search(text)
+    handle = match.group(1).strip().lstrip('@') if match else ''
+    return handle if handle and '@' not in handle else None
 
 
 def _reusable(value: str | None, analysis: dict | None) -> dict[str, dict]:
@@ -121,10 +140,11 @@ class OSINTTool(OSINTMemoryOpsMixin):
         parsed = self.query_parser.parse(query)
         logger.info("Parsed OSINT query")
 
-        result = {
+        query_type = self._determine_query_type(parsed)
+        result: dict[str, Any] = {
             'original_query': query,
             'parsed_query': str(parsed),
-            'query_type': self._determine_query_type(parsed),
+            'query_type': query_type,
             'intelligence': {},
             'suggestions': {},
             'memory_operation': None
@@ -136,7 +156,7 @@ class OSINTTool(OSINTMemoryOpsMixin):
             result['memory_operation'] = memory_operation
             return result
 
-        result['intelligence'] = self._collect_intelligence(parsed, result['query_type'], user_id)
+        result['intelligence'] = self._collect_intelligence(parsed, query_type, user_id)
 
         # AI-powered suggestions
         result['suggestions'] = self._get_suggestions(query, parsed)
@@ -156,58 +176,53 @@ class OSINTTool(OSINTMemoryOpsMixin):
     def _collect_intelligence(self, parsed, query_type: str, user_id: str) -> dict:
         """Run all applicable intelligence analyses for the parsed query."""
         intelligence: dict = {}
+        kinds = [kind for kind in _INTEL_KINDS if query_type == kind.query_type or not kind.own_query_type_only]
 
-        # Email intelligence (the batch reuses the first result instead of
-        # analyzing - and compliance-counting - that address twice)
-        if parsed.email:
-            intelligence['email'] = self.analyze_email(parsed.email, user_id)
-
-        if parsed.emails and len(parsed.emails) > 1:
-            intelligence['email_batch'] = self.analyze_emails_batch(
-                parsed.emails, user_id, precomputed=_reusable(parsed.email, intelligence.get('email'))
-            )
-
-        # Phone intelligence
-        if parsed.phone:
-            intelligence['phone'] = self.analyze_phone(parsed.phone, user_id=user_id)
-
-        if parsed.phones and len(parsed.phones) > 1:
-            intelligence['phone_batch'] = self.analyze_phones_batch(
-                parsed.phones, user_id=user_id, precomputed=_reusable(parsed.phone, intelligence.get('phone'))
-            )
-
-        # Domain intelligence
-        if parsed.domain:
-            # process_query already reserved the general_osint slot for this
-            # query; reserving a second one here would halve the hourly limit
-            intelligence['domain'] = self.analyze_domain(parsed.domain, user_id, _reserved=True)
-
-        # IP intelligence
-        if parsed.ip:
-            intelligence['ip'] = self.analyze_ip(parsed.ip, user_id)
-
-        # IP intelligence (auto-detected)
-        if query_type == 'ip_intelligence' and not parsed.ip:
-            intelligence['ip'] = run_async(self._execute_ip_search(parsed))
-
-        # Social intelligence
-        if query_type == 'social_intelligence':
-            intelligence['social'] = run_async(self._execute_social_search(parsed))
+        for kind in kinds:
+            first = self._first_result(kind, parsed, query_type, user_id)
+            if first is not None:
+                intelligence[kind.key] = first
+            values = getattr(parsed, f'{kind.field}s')
+            if kind.summary_batch and values and len(values) > 1:
+                # The batch reuses the first result instead of analyzing - and
+                # compliance-counting - that value twice
+                intelligence[f'{kind.key}_batch'] = getattr(self, kind.summary_batch)(
+                    values, user_id=user_id, precomputed=_reusable(getattr(parsed, kind.field), first)
+                )
 
         # Further values of a list, each with its own quota slot
-        further = {
-            'domain_batch': [self.analyze_domain(domain, user_id) for domain in _further(parsed.domains)],
-            'ip_batch': [self.analyze_ip(ip, user_id) for ip in _further(parsed.ips)],
-        }
-        if query_type == 'social_intelligence':
-            further['social_batch'] = [
-                self._compliance_denial(username, user_id, 'social_search')
-                or run_async(self._execute_social_search(replace(parsed, username=username)))
-                for username in _further(parsed.usernames)
-            ]
-        intelligence.update({key: results for key, results in further.items() if results})
+        for kind in kinds:
+            if not kind.summary_batch:
+                results = [
+                    self._analyze(kind, value, user_id) for value in _further(getattr(parsed, f'{kind.field}s'))
+                ]
+                if results:
+                    intelligence[f'{kind.key}_batch'] = results
 
         return intelligence
+
+    def _first_result(self, kind: '_IntelKind', parsed, query_type: str, user_id: str) -> dict | None:
+        """Result for the first value of the query, None if it names none."""
+        target = getattr(parsed, kind.field, None)
+        if target:
+            return self._analyze(kind, target, user_id, reserved=kind.first_reserved)
+        if kind.from_text and query_type == kind.query_type:
+            # Auto-detected: the target is the query text, which process_query checked
+            return kind.from_text(self, parsed.text or "")
+        return None
+
+    def _analyze(self, kind: '_IntelKind', target: str, user_id: str, reserved: bool = False) -> dict:
+        """Compliance check (unless a slot is *reserved*), then the analysis of one target."""
+        denied = None if reserved else self._compliance_denial(target, user_id, kind.compliance_type)
+        if denied:
+            return denied
+
+        logger.info(f"Analyzing {kind.key}: {kind.redact(target)}")
+        return kind.search(self, target) if kind.search else self._module(kind).analyze(target)
+
+    def _module(self, kind: '_IntelKind') -> IntelModule:
+        """The intel module of *kind*, looked up at call time."""
+        return getattr(self, f'{kind.key}_intel')
 
     def _compliance_denial(self, value: str, user_id: str, query_type: str) -> dict | None:
         """Run the compliance check; return the error result if denied, else None."""
@@ -227,12 +242,7 @@ class OSINTTool(OSINTMemoryOpsMixin):
         Returns:
             Email intelligence results
         """
-        denied = self._compliance_denial(email, user_id, 'email_search')
-        if denied:
-            return denied
-
-        logger.info(f"Analyzing email: {redact_email(email)}")
-        return self.email_intel.analyze_email(email)
+        return self._analyze(_KINDS['email'], email, user_id)
 
     def analyze_emails_batch(
         self, emails: list[str], user_id: str = "default", precomputed: dict[str, dict] | None = None
@@ -259,7 +269,7 @@ class OSINTTool(OSINTMemoryOpsMixin):
             summary['total_variations'] += len(analysis.get('variations', []))
 
         return self._run_batch(
-            emails, 'email', 'email_search', self.email_intel.analyze_email,
+            emails, 'email', 'email_search', self.email_intel.analyze,
             summarize, summary, user_id, precomputed, redact_email,
         )
 
@@ -317,9 +327,10 @@ class OSINTTool(OSINTMemoryOpsMixin):
             if analysis.get('country'):
                 summary['countries'].add(analysis['country'])
 
+        # The region is not part of the module interface
+        analyze = partial(self.phone_intel.analyze_phone, region=region) if region is not None else self.phone_intel.analyze
         results = self._run_batch(
-            phones, 'phone', 'phone_search',
-            lambda phone: self.phone_intel.analyze_phone(phone, region),
+            phones, 'phone', 'phone_search', analyze,
             summarize, summary, user_id, precomputed, redact_phone_number,
         )
         # Convert set to list for JSON serialization
@@ -378,12 +389,7 @@ class OSINTTool(OSINTMemoryOpsMixin):
         Returns:
             Domain intelligence results
         """
-        denied = None if _reserved else self._compliance_denial(domain, user_id, 'general_osint')
-        if denied:
-            return denied
-
-        logger.info(f"Analyzing domain: {sanitize_for_logging(domain, 'domain')}")
-        return self.domain_intel.analyze_domain(domain)
+        return self._analyze(_KINDS['domain'], domain, user_id, reserved=_reserved)
 
     def analyze_ip(self, ip: str, user_id: str = "default") -> dict:
         """
@@ -396,13 +402,7 @@ class OSINTTool(OSINTMemoryOpsMixin):
         Returns:
             IP intelligence results
         """
-        denied = self._compliance_denial(ip, user_id, 'ip_search')
-        if denied:
-            return denied
-
-        logger.info(f"Analyzing IP address: {redact_ip_address(ip)}")
-
-        return run_async(self.ip_intel.lookup_ip(ip))
+        return self._analyze(_KINDS['ip'], ip, user_id)
 
     def analyze_social_username(self, username: str, platforms: list[str] | None = None, user_id: str = "default") -> dict:
         """
@@ -422,56 +422,6 @@ class OSINTTool(OSINTMemoryOpsMixin):
 
         logger.info(f"Analyzing social username: {sanitize_for_logging(username, 'user_id')}")
         return self.social_intel.search_username_across_platforms(username, platforms)
-
-    def discover_social_profiles_by_email(self, email: str, user_id: str = "default") -> dict:
-        """
-        Discover social media profiles associated with an email address.
-
-        Args:
-            email: Email address to search
-            user_id: User identifier
-
-        Returns:
-            Social profile discovery results
-        """
-        denied = self._compliance_denial(email, user_id, 'email_search')
-        if denied:
-            return denied
-
-        logger.info(f"Discovering social profiles for email: {redact_email(email)}")
-        return run_async(self.social_intel.discover_profiles_by_email(email))
-
-    def enhance_query(self, query: str) -> dict:
-        """
-        Enhance query with AI suggestions.
-
-        Args:
-            query: Original query
-
-        Returns:
-            Dictionary with enhancements
-        """
-        logger.info("Enhancing OSINT query")
-
-        # Identify entity type
-        entity_type = self.query_enhancer.identify_entity_type(query)
-
-        # Generate variations
-        variations = self.query_enhancer.generate_variations(query)
-
-        # Suggest operators
-        operators = self.query_enhancer.suggest_operators(query)
-
-        # Suggest sources
-        sources = self.query_enhancer.suggest_sources(query, entity_type)
-
-        return {
-            'original_query': query,
-            'entity_type': entity_type,
-            'variations': variations,
-            'suggested_operators': operators,
-            'suggested_sources': sources
-        }
 
     def build_search_query(self, parsed_query) -> str:
         """
@@ -560,22 +510,19 @@ class OSINTTool(OSINTMemoryOpsMixin):
         if not query_terms:
             return False
 
-        lowered = query_terms.lower()
+        if _marked_handle(query_terms):
+            return True
         # "@handle" only as a whole query: "write to bob@acme.com please"
         # contains an "@" too and is no social lookup
-        if any(indicator in lowered for indicator in _SOCIAL_INDICATORS if indicator != '@'):
-            return True
         if re.fullmatch(r'@[\w.-]{2,30}', query_terms.strip()):
             return True
 
         # A single handle-like token ("john_doe", "jdoe92"). Plain words such as
-        # "python" or "weather" are ordinary searches, not a 12-platform scan.
-        terms = query_terms.strip()
-        return (
-            ' ' not in terms and 3 <= len(terms) <= 30
-            and terms.replace('_', '').replace('-', '').replace('.', '').isalnum()
-            and any(c.isdigit() or c in '_.-' for c in terms)
-        )
+        # "python" or "weather" are ordinary searches, not a 12-platform scan,
+        # and neither are years and versions ("2026", "3.14"), nor product
+        # names and abbreviations ("node.js", "covid-19", "python3", "e.g."):
+        # those need "username:" or "@".
+        return _UNMARKED_HANDLE.fullmatch(query_terms.strip()) is not None
 
     def _is_ip_query(self, query_text: str) -> bool:
         """
@@ -596,23 +543,13 @@ class OSINTTool(OSINTMemoryOpsMixin):
             return False
         return True
 
-    async def _execute_ip_search(self, parsed_query) -> dict:
-        """
-        Execute IP intelligence search.
-
-        Args:
-            parsed_query: SearchQuery object
-
-        Returns:
-            IP intelligence results
-        """
-        # Get IP from either ip field or text field (auto-detection)
-        ip = parsed_query.ip or parsed_query.text.strip()
-
+    def _ip_text_search(self, text: str) -> dict:
+        """IP intelligence for a query whose text is the address (auto-detection)."""
+        ip = text.strip()
         logger.info(f"Executing IP intelligence search for: {redact_ip_address(ip)}")
 
         try:
-            return await self.ip_intel.lookup_ip(ip)
+            return self.ip_intel.analyze(ip)
         except Exception as e:
             logger.error(f"IP intelligence search failed: {e}")
             return {
@@ -620,33 +557,16 @@ class OSINTTool(OSINTMemoryOpsMixin):
                 'ip': ip
             }
 
-    async def _execute_social_search(self, parsed_query) -> dict:
-        """
-        Execute social intelligence search.
+    def _social_text_search(self, text: str) -> dict:
+        """Social intelligence for a query without a username field: a marked handle, else the text."""
+        return self._social_search(_marked_handle(text) or text)
 
-        Args:
-            parsed_query: SearchQuery object
-
-        Returns:
-            Social intelligence results
-        """
-        query_terms = (
-            getattr(parsed_query, 'username', None)
-            or parsed_query.text
-            or ""
-        )
-
-        # Clean up query terms (remove social indicators)
-        username = query_terms
-        for indicator in _SOCIAL_INDICATORS:
-            username = username.replace(indicator, '')
-        username = username.strip()
-
-        logger.info(f"Executing social intelligence search for: {sanitize_for_logging(username, 'user_id')}")
+    def _social_search(self, username: str) -> dict:
+        """Search one username; the result carries the counts next to the module's analysis."""
+        username = username.strip().lstrip('@')
 
         try:
-            # Search for username across social platforms
-            results = await self.social_intel.analyze_username(username)
+            results = self.social_intel.analyze(username)
             summary = results.get('summary', {})
 
             return {
@@ -693,6 +613,51 @@ class OSINTTool(OSINTMemoryOpsMixin):
             return {}
 
 
+@dataclass(frozen=True)
+class _IntelKind:
+    """One row of the intelligence table: how OSINTTool collects one query type.
+
+    The analysis itself is ``analyze()`` of the module in the tool's
+    "<key>_intel" attribute; a row only names what differs around that call.
+    """
+
+    query_type: str  # key of the module in core.osint.module.INTEL_MODULES
+    key: str  # result key; further values are stored under "<key>_batch"
+    field: str  # SearchQuery field with the first value; "<field>s" has all of them
+    compliance_type: str  # quota the analysis of one value counts against
+    redact: Callable[[str], str]  # target as it may appear in the log
+    # Tool method that summarizes all values at once; without one, further
+    # values are analyzed and listed individually
+    summary_batch: str | None = None
+    # process_query already reserved the general_osint slot for the first value;
+    # reserving a second one would halve the hourly limit
+    first_reserved: bool = False
+    # (tool, query text) -> result for a query of this type that names no value
+    from_text: Callable[[OSINTTool, str], dict] | None = None
+    # (tool, target) -> tool-level result around the module's analysis
+    search: Callable[[OSINTTool, str], dict] | None = None
+    # Run only for a query of this type, not whenever the query carries a value
+    own_query_type_only: bool = False
+
+
+# Order of analysis; it decides which request takes a quota slot first
+_INTEL_KINDS = (
+    _IntelKind('email_intelligence', 'email', 'email', 'email_search', redact_email,
+               summary_batch='analyze_emails_batch'),
+    _IntelKind('phone_intelligence', 'phone', 'phone', 'phone_search', redact_phone_number,
+               summary_batch='analyze_phones_batch'),
+    _IntelKind('domain_intelligence', 'domain', 'domain', 'general_osint',
+               partial(sanitize_for_logging, value_type='domain'), first_reserved=True),
+    _IntelKind('ip_intelligence', 'ip', 'ip', 'ip_search', redact_ip_address,
+               from_text=OSINTTool._ip_text_search),
+    _IntelKind('social_intelligence', 'social', 'username', 'social_search',
+               partial(sanitize_for_logging, value_type='user_id'), first_reserved=True,
+               from_text=OSINTTool._social_text_search, search=OSINTTool._social_search,
+               own_query_type_only=True),
+)
+_KINDS = {kind.key: kind for kind in _INTEL_KINDS}
+
+
 # Tool function for agent integration
 def osint_search(query: str, config: dict | None = None) -> str:
     """
@@ -715,6 +680,7 @@ def osint_search(query: str, config: dict | None = None) -> str:
     llm = OllamaClient(
         base_url=llm_config.get('base_url', DEFAULT_OLLAMA_BASE_URL),
         model=llm_config.get('model', DEFAULT_OLLAMA_MODEL),
+        num_ctx=llm_config.get('context_window') or 0,  # a different window reloads the model
         **{key: llm_config[key] for key in ('keep_alive', 'unload_on_exit') if key in llm_config},
     )
     osint = OSINTTool(llm, config)

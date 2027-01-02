@@ -9,9 +9,9 @@ try:
     from ..result_parser import FAILED_STATUSES
     from ..theme import DarkTheme
 except ImportError:  # executed directly as a script: no parent package
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from result_parser import FAILED_STATUSES
-    from theme import DarkTheme
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from core.health.result_parser import FAILED_STATUSES
+    from core.health.theme import DarkTheme
 
 # Icon shown next to the most recently completed test
 STATUS_ICONS = {
@@ -95,7 +95,7 @@ class ProgressPanel(ttk.Frame):
         self.status_label.config(text="Running tests...", fg=DarkTheme.INDICATOR_INFO)
         self._update_details()
 
-    def update(self, current: int | None = None, status: str = ""):
+    def advance(self, current: int | None = None, status: str = "") -> None:
         """
         Update progress.
 
@@ -258,7 +258,7 @@ class DetailedProgressPanel(ttk.Frame):
         self.current_label.config(text="Starting tests...", fg=DarkTheme.INDICATOR_INFO)
         self._update_stats()
 
-    def update(self, test_name: str, status: str):
+    def record_result(self, test_name: str, status: str) -> None:
         """
         Update progress with test result.
 
@@ -339,9 +339,9 @@ if __name__ == "__main__":
 
         def update_step(step):
             if step < 10:
-                simple.update(status=f"Running test {step+1}...")
+                simple.advance(status=f"Running test {step+1}...")
                 status = 'passed' if step % 3 != 1 else 'failed'
-                detailed.update(f"test_example_{step}", status)
+                detailed.record_result(f"test_example_{step}", status)
                 root.after(500, lambda: update_step(step + 1))
             else:
                 simple.complete(success=detailed.failed == 0)

@@ -1,31 +1,24 @@
 # Configuration Files
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
-
----
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:**
 [Home](../../README.md) | [Docs](../README.md) | [Installation](INSTALLATION.md) | [Quickstart](QUICKSTART.md)
 
 ---
 
-## `config/config.json.example` vs `config.json`
+| File | Purpose | In Git? |
+|------|---------|---------|
+| `config.json` | Your runtime settings (models, search, RAG, cache, plugins, OSINT, Tor, paths, UI, ...) | No |
+| `config/config.json.example` | Template with the default settings | Yes |
+| `.env` | Your API keys, secrets, server settings and Tor overrides | No |
+| `.env.example` | Template for `.env` | Yes |
 
-- **`config/config.json.example`**
-  - Template with default runtime settings
-  - Tracked in Git
-- **`config.json`**
-  - Your personal runtime configuration (LLM provider/model, search, RAG, cache, plugins, OSINT, memory, Tor, security, hallucination detection, logging, paths, context limits, UI)
-  - **Not tracked in Git** (`.gitignore` excludes it)
-  - Can be edited directly, via `/settings` in the CLI, or via `PATCH /config` (admin role) on the REST API
+`setup.sh` and `setup.bat` create both files on the first installation and never overwrite existing ones. `.env` gets a generated `CRAWLLAMA_API_KEY` and `RATE_LIMIT_SECRET`. On Linux and macOS, both files are readable only by their owner.
 
-## `.env.example` vs `.env`
+- **Change settings:** Edit `config.json`, use `/settings` in the CLI, or `PATCH /config` in the REST API (admin role).
+- **Change secrets:** Keep API keys in `.env`, not in `config.json`. `./run.sh --setup-keys` asks for the Serper, Brave and OpenAI keys; enter all others directly in `.env`.
 
-- **`.env.example`**
-  - Template listing optional environment variables (API keys for search/OSINT/cloud LLMs, Tor overrides, FastAPI security settings, Redis URL)
-  - Tracked in Git
-- **`.env`**
-  - Stores your actual secrets and API keys (for example `CRAWLLAMA_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `HIBP_API_KEY`, `TOR_MODE`, etc.)
-  - **Not tracked in Git** — keep API keys in `.env` (or manage them via `python main.py --setup-keys`), not in `config.json`
+> Keys saved with "Encrypt this key?" are stored as `<NAME>_ENCRYPTED` and decrypted in memory at startup. This needs the local `.encryption_key` file. A plain `<NAME>` variable takes precedence.
 
-> The setup scripts (`setup.sh` / `setup.bat`) automatically create `config.json` from `config/config.json.example` and `.env` from `.env.example` (with a freshly generated `CRAWLLAMA_API_KEY` and `chmod 600` on Unix) during first installation.
+All settings and variables are listed in the [Configuration Reference](../guides/CONFIG_REFERENCE.md).

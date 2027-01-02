@@ -419,7 +419,7 @@ def test_multihop_initial_search_adds_plugin_tool_context(shared_manager):
     from core.langgraph_agent import MultiHopReasoningAgent
 
     agent = MultiHopReasoningAgent.__new__(MultiHopReasoningAgent)
-    agent.tool_registry = SimpleNamespace(get_tools=lambda: [])
+    agent.tool_registry = SimpleNamespace(get_tools=list)
     agent.llm = SimpleNamespace(generate=lambda prompt, **_: "shout")
     state = {"query": "abc", "context": [], "search_queries": [], "current_step": 0, "reasoning_path": []}
     state = agent._initial_search_node(state)

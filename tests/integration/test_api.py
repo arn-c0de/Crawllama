@@ -114,7 +114,7 @@ def test_client():
     def _request(method: str, url: str, **kwargs):
         async def _do():
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
                 return await client.request(method, url, **kwargs)
         return asyncio.run(_do())
 

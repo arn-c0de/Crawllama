@@ -1,395 +1,291 @@
 # API Security Hardening Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Origin:** Issue #13 — API Security Improvements (`app.py`, `api/middleware.py`, `api/dependencies.py`, `api/security_config.py`, `api/routers/`)
+How CrawlLama's FastAPI layer is protected, and how to configure it. All endpoints and response fields are listed in [API_USAGE.md](../guides/API_USAGE.md).
 
----
+| Control | Code |
+|---------|------|
+| Middleware (headers, Origin check, audit, body limit, hosts, CORS) | `api/middleware.py` |
+| Authentication, roles, CSRF tokens and rate limits per endpoint | `api/dependencies.py` |
+| Startup checks, development-mode guard | `api/startup.py`, `api/security_config.py` |
+| Per-principal sessions | `api/sessions.py` |
+| Managers | `core/csrf_manager.py`, `core/rbac_manager.py`, `core/audit_logger.py`, `core/api_key_manager.py`; their Redis, memory and file backends are in `core/security_storage.py` |
 
-## Overview
-
-CrawlLama's FastAPI layer includes multi-layer security controls enforced across `api/middleware.py`, `api/dependencies.py`, `api/security_config.py`, `api/sessions.py`, and `core/` security managers. Middleware ordering ensures that `429` rate-limit and CSRF `403` responses are audited and still carry security and CORS headers.
-
----
-
-## Security Enhancements Implemented
-
-### 1. CSRF Protection 
-
-**Files Created:**
-- `core/csrf_manager.py` - CSRF token management with Redis support
-- `tests/security/test_csrf_protection.py` - Comprehensive CSRF tests
-
-**Features:**
-- Token generation with 1-hour expiration
-- Double-submit cookie pattern
-- Origin and Referer header validation
-- Redis-backed distributed storage
-- Automatic token cleanup
-
-**API Endpoints:**
-```bash
-# Generate CSRF token
-POST /csrf-token
-Headers: X-API-Key: your-key
-Response: {"csrf_token": "...", "expires_in": 3600}
-
-# Use token in protected requests
-POST /cache/clear
-Headers:
- X-API-Key: your-key
- X-CSRF-Token: token-from-above
-```
-
-**Protected Endpoints:**
-- Plugin management (`/plugins/*`)
-- Cache operations (`/cache/clear`)
-- Session operations (`/session/*`)
-- Config updates (`PATCH /config`)
-- Memory operations (`/memory/remember`, `/memory/forget`)
+The middleware order ensures that `429` rate-limit and CSRF `403` responses are audited and still carry security and CORS headers.
 
 ---
 
-### 2. Role-Based Access Control (RBAC) 
+## Authentication
 
-**Files Created:**
-- `core/rbac_manager.py` - Role management with Redis support
-- `tests/security/test_rbac.py` - RBAC test suite
+Send the key in the `X-API-Key` header. Two kinds of keys are accepted:
 
-**Roles:**
-- `admin` — Full access to all endpoints (`GET /config`, `PATCH /config`, `/plugins/{name}/load|unload`, `/admin/roles/*`, `/admin/audit/*`, `/admin/api-keys/generate`)
-- `user` — Standard access including queries and write endpoints (`/memory/remember`, `/memory/forget`, `/cache/clear`, `/session/save|load|clear`)
-- `read_only` — Read-only access (queries and read endpoints only)
+- The bootstrap key `CRAWLLAMA_API_KEY`. It gets the `admin` role at startup.
+- Managed keys from `/admin/api-keys/*`. They act for the principal (`user_id`) they were issued to, so roles, key listing and revocation follow the owner.
 
-Managed API keys generated via `/admin/api-keys/generate` act on behalf of the principal (`user_id`) they were issued to — roles, key listing, and revocation follow the owner.
+Failed attempts are limited per client IP: after `AUTH_FAILURE_LIMIT` failures (default 20) within a minute, further requests get `429`.
 
-**API Endpoints:**
-```bash
-# Get your role
-GET /admin/roles/me
-Headers: X-API-Key: your-key
+`/`, `/api`, `/health`, `/docs`, `/redoc` and `/openapi.json` need no key.
 
-# Assign role (admin only)
-POST /admin/roles/assign
-Headers: X-API-Key: admin-key, X-CSRF-Token: token
-Body: {"api_key_to_manage": "user-api-key", "role": "user"}
+## CSRF Protection
 
-# List all roles (admin only)
-GET /admin/roles/list
-Headers: X-API-Key: admin-key
+Two independent checks apply outside development mode:
 
-# Get RBAC stats (admin only)
-GET /admin/roles/stats
-Headers: X-API-Key: admin-key
+1. **Origin/Referer:** every `POST`, `PUT`, `PATCH` and `DELETE` request needs an `Origin` or `Referer` header that matches `ALLOWED_ORIGINS` or the server's own origin. This includes `/query` and `/osint/*`. Only `POST /csrf-token` also works without these headers.
+2. **Token:** the endpoints below also need a token from `POST /csrf-token` in the `X-CSRF-Token` header. A token is bound to the API key that requested it and expires after one hour. Each key has one current token; requesting a new one replaces it.
 
-# Revoke role (admin only)
-DELETE /admin/roles/revoke
-Headers: X-API-Key: admin-key, X-CSRF-Token: token
-Body: {"api_key_to_revoke": "user-api-key"}
-```
+Endpoints that require a token:
 
-**Role Hierarchy:**
-- `admin >= user >= read_only`
-- Higher roles inherit lower role permissions
+- `/plugins/{name}/load`, `/unload` and `/reload`
+- `/cache/clear`
+- `/session/save`, `/load` and `/clear`
+- `PATCH /config`
+- `POST /memory/remember`, `DELETE /memory/forget`
+- `/admin/roles/assign`, `/admin/roles/revoke`
+- `/admin/api-keys/generate`, `/rotate` and `/revoke/{key_id}`
 
-When Redis holds roles or CSRF tokens, an outage returns HTTP 503 for
-operations that require that store. Deployments initialized in memory mode
-keep their roles and tokens local to each process.
+Queries through `/query`, `/query-adaptive`, `/osint/query` and `/osint/company` can change long-term memory only with a valid token and a `user` or `admin` role. Ordinary queries and memory reads are available to all authenticated callers.
 
----
+## Roles (RBAC)
 
-### 3. Per-Principal Session Management
+| Role | Access |
+|------|--------|
+| `admin` | Everything, including `/config`, `/cache/clear`, plugin load/unload/reload, `/admin/roles/*`, `/admin/audit/*` and `/admin/api-keys/generate` |
+| `user` | Queries plus `/memory/remember`, `/memory/forget` and `/session/save`, `/load`, `/clear` |
+| `read_only` | Queries and read endpoints; the default for principals without an assigned role |
 
-> **Note:** An earlier standalone `core/session_manager.py` (and no-op `POST /session/refresh`) was never wired into a live entry point and has been removed.
+Higher roles inherit the permissions of lower ones. Every role can read its own role and rotate, list and revoke its own keys.
 
-Since v1.4.12, every authenticated API principal gets its own isolated conversation session (`api/sessions.py`) covering conversation history, search results, and loaded pages. Clients cannot view or continue another principal's results, and follow-up answers are not shared across principals through the response cache.
+| Endpoint | Role | Body |
+|----------|------|------|
+| `GET /admin/roles/me` | any | – |
+| `POST /admin/roles/assign` | admin | `{"api_key_to_manage": "user-api-key", "role": "user"}` |
+| `GET /admin/roles/list` | admin | – |
+| `GET /admin/roles/stats` | admin | – |
+| `DELETE /admin/roles/revoke` | admin | `{"api_key_to_revoke": "user-api-key"}` |
 
-Session state endpoints (requiring `user` role + CSRF token outside `DEV_MODE`):
+When Redis holds roles or CSRF tokens, an outage returns HTTP 503 for operations that require that store. In strict mode, an explicit `REDIS_URL` must be reachable at startup. With `REDIS_URL` empty or unset, strict mode uses local storage for new installations. Existing key stores that were migrated to Redis still require an explicit Redis URL. Local roles and tokens are lost on restart.
 
-```bash
-POST /session/save   # Persist current session state
-POST /session/load   # Reload persisted session state
-POST /session/clear  # Reset conversation history
-```
+## Sessions and Memory per Principal
 
----
+Every principal has its own conversation session (history, search results, loaded pages) in `data/sessions/` and its own memory store. Clients cannot view or continue another principal's results, and follow-up answers are not shared through the response cache. The bootstrap key and development mode share one memory store.
 
-### 4. Comprehensive Audit Logging 
+`POST /session/save`, `/session/load` and `/session/clear` require the `user` role and a CSRF token.
 
-**Files:**
-- `core/audit_logger.py` — Structured JSON audit logging (`_SecureRotatingFileHandler` re-applies `0o600` on every rotation; searches return newest events first)
-- `api/middleware.py` — Audit, CSRF origin, and security-header middleware
+## Rate Limiting and Request Size
 
-**Features:**
-- Structured JSON log format
-- Automatic log rotation (10MB per file, 10 backups)
-- Event types: authentication, authorization, api_request, security, configuration, data_access
-- Search and filter capabilities
-- Compliance-ready format
+- `RATE_LIMIT` (default 60 requests per minute) applies per principal, across all of its keys. It is counted in memory, separately in each process.
+- When Redis is reachable at startup, a shared token bucket adds limits per endpoint: `/query` 10, `/osint/query` and `/osint/company` 5, `/memory/remember` 30, all others 60 requests per minute. Responses then carry `X-RateLimit-*` headers.
+- Request bodies over 128 KiB are rejected with `413`.
+- Reading a request body has a 15-second total deadline. Until their responses
+  start, up to 64 requests per API process can hold body-reading slots, with
+  up to eight per client IP as reported by the ASGI server. Slow bodies receive
+  `408`, the per-client limit returns `429`, and process overload returns
+  `503`. Capacity responses include `Retry-After`.
+- Managed API-key checks run off the event loop. Up to four checks run at
+  once and up to 32 can be admitted per process, including waiting checks.
+  In-flight checks temporarily count against the source IP's failed-login
+  budget. Checks that finish successfully release that reservation.
+- Serialized agent, memory, configuration and plugin operations share a
+  budget of 128 admitted operations per API event loop, with up to 32 for
+  any one shared resource. Each principal gets up to 12 agent and memory
+  operations in flight. Agent and cache statistics share four places in the
+  agent queue. Overload returns `503` with `Retry-After`.
+- Chat streams are limited to four per chat, eight per principal and 64 per
+  process. At capacity, new streams receive `429` with `Retry-After`.
+- A dispatched worker keeps its slot until it exits, even if the request
+  has disconnected. Cancellation releases the slot immediately while an
+  operation is still waiting for its resource lock.
+- The web chat admits up to two pending answers per principal and 32 per API
+  process. At capacity, it returns `429` with `Retry-After`.
+- Up to four response streams per chat and 64 per API process may be open.
+  At capacity, new streams receive `429` with `Retry-After`. An NDJSON
+  write that blocks for 15 seconds closes the connection. The background
+  answer can still finish and be saved.
+- Chat transcripts are limited to 4 MiB each and 64 MiB total per principal.
+  When an update would exceed the available space, the existing transcript is
+  preserved. Clearing or deleting chats frees transcript space.
+- The crawler bounds its robots.txt cache, failed-host records and active
+  per-host rate-limit reservations. A failed hostname becomes eligible for
+  another lookup after its cooldown.
+- Web crawls reserve a per-host slot for each redirect hop and retry. A
+  robots.txt response such as HTTP `429` blocks crawling while that response
+  is cached. A missing file (`404` or `410`) permits crawling without rules.
+- The crawler's HTTP client and the fixed provider helpers use explicitly
+  supplied authentication and ignore the local `.netrc` file.
 
-**Log Format:**
+## Cloud Model Transport
+
+The OpenAI, Anthropic and Groq SDK connections block redirects and accept up
+to 16 MiB per reply. They request uncompressed replies to enforce the limit
+before decoding. Cloud endpoints and custom remote gateways require HTTPS.
+Explicit HTTP endpoints on loopback remain available for local compatibility
+servers when Tor is off. In Tor mode, the SDK transport uses the configured
+SOCKS proxy with remote DNS. The Arena Anthropic judge uses the same transport.
+
+## Audit Log
+
+`logs/audit.json` holds one JSON object per line. It rotates at 10 MB with 10 backups, and every file is readable only by its owner (`0o600`). Requests to `/`, `/health` and the API docs are not logged.
+
+Client addresses are masked in new audit entries and in admin API responses, including responses that read old entries. Audit files created before this change may contain full client addresses.
+
+The API writes four event types:
+
+- `api_request`: every other request, with endpoint, status code and duration. Rejected logins also appear here with status code `401`.
+- `authentication` (failures only): missing or invalid API key, with the client IP but never the key.
+- `authorization` (failures only): the role is too low for the endpoint.
+- `security`: API keys generated, rotated or revoked.
+
 ```json
 {
- "event_id": "unique-id",
- "timestamp": "2026-02-10T12:00:00",
- "event_type": "authentication",
- "action": "api_key_verify",
- "user_id": "user_hash...",
- "status": "success",
- "ip_address": "192.168.1.1",
- "endpoint": "/query",
- "method": "POST",
- "status_code": 200,
- "response_time": 0.123,
- "metadata": {}
+  "event_id": "unique-id",
+  "timestamp": "2026-02-10T12:00:00+00:00",
+  "event_type": "api_request",
+  "action": "POST /query",
+  "user_id": "user_hash...",
+  "status": "success",
+  "ip_address": "***REDACTED***",
+  "endpoint": "/query",
+  "method": "POST",
+  "status_code": 200,
+  "response_time": 0.123,
+  "error": null,
+  "metadata": {}
 }
 ```
 
-**API Endpoints:**
-```bash
-# Query audit logs (admin only)
-GET /admin/audit/logs?event_type=authentication&status=failure&limit=100
-Headers: X-API-Key: admin-key
+Secrets in `error` and `metadata` are redacted. Admin endpoints:
 
-# Get audit stats (admin only)
-GET /admin/audit/stats
-Headers: X-API-Key: admin-key
-```
+- `GET /admin/audit/logs` with the filters `event_type`, `user_id`, `status` and `limit` (default 100, maximum 1000), newest events first
+- `GET /admin/audit/stats`
 
-**Location:** `logs/audit.json` (rotates automatically)
+## API Key Management
 
----
+- At most 5 active keys per user. Keys expire after 90 days by default (`expiry_days`: 0 = no expiry, maximum 365).
+- Only keyed hashes are stored, in Redis or in `data/api_keys.json` (`0o600`).
+- The local key file is capped at 16 MiB. Issuing new keys reserves the
+  final 1 MiB for updates to existing records. The API checks the current
+  key status on every request and records `last_used` at most once per minute.
+- Rotation creates a new key and leaves the old one active until you revoke it. The new key never outlives the expiry date of the old one. The bootstrap key cannot be rotated here; change `CRAWLLAMA_API_KEY` instead.
+- An administrator can identify a managed account for role changes using any of its issued keys, including revoked or expired keys. Only active and unexpired keys can authenticate.
 
-### 5. API Key Rotation 
+| Endpoint | Role | Result |
+|----------|------|--------|
+| `POST /admin/api-keys/generate` | admin | `api_key`, `key_id`; body `{"user_id": "optional", "expiry_days": 90}` |
+| `POST /admin/api-keys/rotate` | any (managed keys) | `new_api_key`, `new_key_id` |
+| `GET /admin/api-keys/list` | any | Metadata of your own keys |
+| `DELETE /admin/api-keys/revoke/{key_id}` | any | Revokes your own key; admins can revoke any key |
 
-**Files Created:**
-- `core/api_key_manager.py` - Key lifecycle management
+A new key is shown only once.
 
-**Features:**
-- Multiple active keys per user (max 5)
-- Graceful rotation (old key stays active)
-- Key expiration (90 days default)
-- Last used tracking
-- Redis-backed distributed storage
+**Rotation workflow:** rotate, update your applications, verify the new key, then revoke the old key by its `key_id`.
 
-When managed keys first move to Redis, CrawlLama imports existing file-backed
-records and preserves revocations from either store. Keep the
-`api_keys.json.redis` marker beside the key file on the same persistent volume.
-After migration, managed-key authentication and administration require Redis.
-The original file remains available for backup.
+**Moving to Redis:** CrawlLama imports existing file-backed records, preserves revocations from either store and uses the earlier expiration when both stores contain the same key. Keep the `api_keys.json.redis` marker beside the key file on the same persistent volume. After migration, managed-key authentication and administration require Redis. The original file remains available for backup.
 
-**API Endpoints:**
-```bash
-# Generate new API key (admin only)
-POST /admin/api-keys/generate
-Headers: X-API-Key: admin-key, X-CSRF-Token: token
-Body: {"user_id": "optional", "expiry_days": 90}
-Response: {"api_key": "NEW-KEY-SAVE-THIS", "key_id": "..."}
+## Headers and CORS
 
-# Rotate your current key
-POST /admin/api-keys/rotate
-Headers: X-API-Key: current-key, X-CSRF-Token: token
-Response: {"new_api_key": "NEW-KEY-SAVE-THIS", "note": "Old key still active"}
+- **Content-Security-Policy:** `default-src 'self'`, scripts only from `'self'` (no `'unsafe-inline'`), `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`. Inline styles are allowed. `/docs` and `/redoc` get a looser policy so their scripts from `cdn.jsdelivr.net` can load.
+- **Over HTTPS only:** `upgrade-insecure-requests` and `Strict-Transport-Security`.
+- **Other headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and `Cache-Control: no-store` on protected responses.
+- **CORS:** only origins from `ALLOWED_ORIGINS`, and only the request headers `Content-Type`, `Authorization`, `X-API-Key`, `X-CSRF-Token` and `X-Requested-With`.
 
-# List your keys (metadata only)
-GET /admin/api-keys/list
-Headers: X-API-Key: your-key
+## Startup Checks
 
-# Revoke a key
-DELETE /admin/api-keys/revoke/{key_id}
-Headers: X-API-Key: your-key, X-CSRF-Token: token
-```
+| Condition | Result |
+|-----------|--------|
+| `RATE_LIMIT_SECRET` missing outside development mode | Startup refused |
+| Documented placeholder used as `CRAWLLAMA_API_KEY` or `RATE_LIMIT_SECRET` | Startup refused |
+| `ALLOWED_HOSTS` contains `*` | Startup refused |
+| Development mode with a non-loopback bind host in the environment | Startup refused |
+| `CRAWLLAMA_API_KEY` or `RATE_LIMIT_SECRET` shorter than 32 characters, or both values identical | Error logged; startup refused with `SECURITY_STRICT_MODE=true` |
+| Development mode enabled with `SECURITY_STRICT_MODE=true` | Startup refused |
+| Remote Redis without verified TLS with `SECURITY_STRICT_MODE=true` | Configuration rejected before the API connects |
+| Configured Redis unavailable with `SECURITY_STRICT_MODE=true` | Startup refused |
+| Bootstrap admin role cannot be written with `SECURITY_STRICT_MODE=true` | Startup refused |
+| `ALLOWED_ORIGINS` contains `*` | Error logged, wildcard ignored |
+| `CRAWLLAMA_API_KEY` missing | Startup refused in strict mode; otherwise a temporary key is generated |
+| `ALLOWED_HOSTS`, `ALLOWED_ORIGINS` or `REDIS_URL` missing | Warning, defaults are used |
 
-**Rotation Workflow:**
-1. Generate new key via `/admin/api-keys/rotate`
-2. Update applications to use new key
-3. Verify new key works
-4. Revoke old key via `/admin/api-keys/revoke/{key_id}`
+## Configuration
 
----
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `CRAWLLAMA_API_KEY` | Production | Bootstrap admin key, at least 32 characters |
+| `RATE_LIMIT_SECRET` | Outside development mode | Hashes API keys, principals and rate-limit identities |
+| `ALLOWED_HOSTS` | Production | Accepted `Host` names, comma-separated (default `localhost,127.0.0.1`) |
+| `ALLOWED_ORIGINS` | Production | Browser origins, comma-separated (default: localhost on ports 3000 and 8000) |
+| `RATE_LIMIT` | No | Requests per minute and principal (default 60) |
+| `AUTH_FAILURE_LIMIT` | No | Failed logins per minute and IP (default 20) |
+| `HMAC_KEY` | Recommended | Hashes personal data and session file names; falls back to `.encryption_key` |
+| `REDIS_URL` | Recommended for several processes | Shared security state. Set it empty for local storage. |
+| `SECURITY_STRICT_MODE` | Recommended | Enabled in the example environment and systemd service. Requires separate API and rate-limit secrets of at least 32 characters and verified TLS for remote Redis and Ollama. |
+| `CRAWLLAMA_CONFIG_READ_ONLY` | No | `true` rejects `PATCH /config` with `403` |
+| `CRAWLLAMA_DEV_MODE` | Never in production | See below |
 
-### 6. Security Configuration Hardening 
+Use `rediss://` for remote Redis. The security stores and distributed rate limiter require certificate and hostname verification for TLS. For a private CA, supply the CA bundle with the `ssl_ca_certs` URL option. For local Redis in strict mode, a loopback address, `localhost` or a Unix socket can use an unencrypted connection.
 
-**Changes Made:**
+In strict mode, Ollama requests also require verified HTTPS when the configured URL points off the machine. Plain HTTP is supported for `localhost` and loopback addresses.
 
-**Strengthened CSP Header:**
-```
-Content-Security-Policy:
- default-src 'self';
- script-src 'self'; # Removed 'unsafe-inline'
- object-src 'none';
- base-uri 'self';
- form-action 'self';
- frame-ancestors 'none';
- upgrade-insecure-requests;
-```
-
-**CORS Header Whitelist:**
-- Changed from `allow_headers=["*"]` to whitelist:
-- `["Content-Type", "Authorization", "X-API-Key", "X-CSRF-Token", "X-Requested-With"]`
-
-**Startup Security Validation:**
-- Validates API key strength (min 32 chars)
-- Checks ALLOWED_HOSTS configuration
-- Checks ALLOWED_ORIGINS configuration
-- Warns about insecure settings
-- Optional strict mode (`SECURITY_STRICT_MODE=true`)
-
-**Environment Variables Validated / Used:**
-```bash
-CRAWLLAMA_API_KEY     # Required outside DEV_MODE, min 32 chars
-ALLOWED_HOSTS         # Required for production
-ALLOWED_ORIGINS       # Required for production (wildcard "*" rejected when allow_credentials=True)
-RATE_LIMIT_SECRET     # Required outside DEV_MODE for HMAC key/rate-limit hashing
-HMAC_KEY              # Optional dedicated HMAC key for utils/secure_hash.py (falls back to .encryption_key)
-REDIS_URL             # Recommended for distributed state (atomic WATCH/MULTI token bucket)
-SECURITY_STRICT_MODE  # Optional (true/false — fail closed on insecure startup config)
-```
-
----
-
-## Test Coverage
-
-All security features are verified by the `tests/security/` suite (18 test modules):
-
-| Feature | Test File(s) | Status |
-|---------|--------------|--------|
-| CSRF Protection | `tests/security/test_csrf_protection.py` | Complete |
-| RBAC & Managed Key Principal | `tests/security/test_rbac.py`, `test_managed_key_principal.py` | Complete |
-| Per-Principal Sessions | `tests/security/test_principal_sessions.py` | Complete |
-| Middleware Order & Headers | `tests/security/test_middleware_order.py`, `test_security_headers.py` | Complete |
-| Rate Limiting (App & Redis) | `tests/security/test_app_rate_limiting.py`, `test_redis_rate_limiting.py` | Complete |
-| API Key Hashing | `tests/security/test_api_key_hashing.py` | Complete |
-| SSRF & Redirect Validation | `tests/security/test_ssrf_protection.py`, `test_redirect_validation.py` | Complete |
-| XSS, Sanitization & Path Traversal | `tests/security/test_xss_protection.py`, `test_query_input_sanitization.py`, `test_path_traversal.py` | Complete |
-| Prompt Injection | `tests/security/test_prompt_injection.py`, `test_prompt_injection_bypass.py` | Complete |
-| Memory Exhaustion & Quotas | `tests/security/test_memory_exhaustion.py`, `test_memory_store_limits.py` | Complete |
-
-**Run Tests:**
-```bash
-# Run all security tests
-uv run pytest tests/security/ -v
-
-# Run specific feature tests
-uv run pytest tests/security/test_csrf_protection.py tests/security/test_rbac.py -v
-```
-
----
-
-## Configuration Guide
-
-### Minimal Production Configuration
+Production example:
 
 ```bash
 # .env
-CRAWLLAMA_API_KEY=your-strong-api-key-minimum-32-characters-long
+CRAWLLAMA_API_KEY=                 # generate your own, placeholders are rejected
+RATE_LIMIT_SECRET=                 # generate your own
+HMAC_KEY=                          # generate your own
 ALLOWED_HOSTS=yourdomain.com,www.yourdomain.com
 ALLOWED_ORIGINS=https://yourdomain.com,https://www.yourdomain.com
-RATE_LIMIT_SECRET=your-secret-for-hmac-rate-limiting-minimum-32-chars
-RATE_LIMIT=60 # Requests per minute
-```
-
-### Recommended Production Configuration
-
-```bash
-# .env
-CRAWLLAMA_API_KEY=your-strong-api-key-minimum-32-characters-long
-ALLOWED_HOSTS=yourdomain.com,www.yourdomain.com
-ALLOWED_ORIGINS=https://yourdomain.com,https://www.yourdomain.com
-RATE_LIMIT_SECRET=your-secret-for-hmac-rate-limiting-minimum-32-chars
 RATE_LIMIT=60
 REDIS_URL=redis://localhost:6379/0
 SECURITY_STRICT_MODE=true
 CRAWLLAMA_DEV_MODE=false
 ```
 
-### Development Configuration
+### Development Mode
+
+Set `CRAWLLAMA_DEV_MODE=true` and `SECURITY_STRICT_MODE=false` for local development. Development mode turns off API key, CSRF and role checks for direct loopback requests with a loopback host header. Browser requests using this mode must be same-origin. A frontend served on a different port can authenticate with an API key through the configured CORS policy.
+
+### systemd Deployment
+
+The shipped unit (`deployment/crawllama.service`) runs under the dedicated `crawllama` system user and group. Create that account before enabling the unit. Make the application and virtual environment readable and executable by the service account, with write access limited to `/opt/crawllama/data` and `/opt/crawllama/logs`. For an existing installation under `www-data`, migrate the ownership of those runtime directories during the service upgrade.
+
+Provision Python and the API dependencies from `/opt/crawllama` with `UV_PYTHON_INSTALL_DIR=/opt/crawllama/python uv sync --locked --extra api --managed-python`. The service uses `ProtectHome=true`, so the executable resolved by `readlink -f .venv/bin/python` must live in a location the service can read, such as `/opt/crawllama/python` or `/usr/bin`. If an existing virtual environment points into a home directory, move it aside and recreate it before starting the service.
+
+Set `CRAWLLAMA_API_KEY`, `RATE_LIMIT_SECRET`, a dedicated `HMAC_KEY` and any provider credentials in the root-owned, mode-0600 file `/etc/crawllama/crawllama.env`. The unit loads this file through systemd and disables loading the project's `.env`. The `HMAC_KEY` lets the service derive private identifiers without creating a key in the read-only installation directory. Preserve the existing HMAC key value during a migration when stored identifiers must remain stable. Keep development mode disabled. The unit uses route-template logging and serves `config.json` read-only. Edit it on the host and restart the service to apply changes.
+
+## Examples
 
 ```bash
-# .env
-CRAWLLAMA_DEV_MODE=true # Disables auth/CSRF for testing
+API=http://localhost:8000
+
+# Check your role
+curl "$API/admin/roles/me" -H "X-API-Key: $API_KEY"
+
+# Get a CSRF token, then use it for a protected request (here: rotate a managed key)
+CSRF_TOKEN=$(curl -s -X POST "$API/csrf-token" -H "X-API-Key: $API_KEY" | jq -r '.csrf_token')
+curl -X POST "$API/admin/api-keys/rotate" \
+  -H "X-API-Key: $API_KEY" \
+  -H "X-CSRF-Token: $CSRF_TOKEN" \
+  -H "Origin: $API"
+
+# Query failed requests in the audit log (admin)
+curl "$API/admin/audit/logs?event_type=api_request&status=failure&limit=50" -H "X-API-Key: $ADMIN_KEY"
 ```
 
----
+## Tests
 
-## Usage Examples
+`uv run pytest tests/security/ -v` runs all security tests:
 
-### 1. Basic Authentication
-
-```bash
-# Set API key
-export API_KEY="your-api-key"
-
-# Make authenticated request
-curl -X GET http://localhost:8000/api \
- -H "X-API-Key: $API_KEY"
-```
-
-### 2. CSRF-Protected Request
-
-```bash
-# Step 1: Get CSRF token
-CSRF_TOKEN=$(curl -X POST http://localhost:8000/csrf-token \
- -H "X-API-Key: $API_KEY" | jq -r '.csrf_token')
-
-# Step 2: Use token in protected request
-curl -X POST http://localhost:8000/cache/clear \
- -H "X-API-Key: $API_KEY" \
- -H "X-CSRF-Token: $CSRF_TOKEN" \
- -H "Origin: http://localhost:3000"
-```
-
-### 3. Check Your Role
-
-```bash
-curl -X GET http://localhost:8000/admin/roles/me \
- -H "X-API-Key: $API_KEY"
-```
-
-### 4. Rotate API Key
-
-```bash
-# Get CSRF token first
-CSRF_TOKEN=$(curl -X POST http://localhost:8000/csrf-token \
- -H "X-API-Key: $API_KEY" | jq -r '.csrf_token')
-
-# Rotate key
-NEW_KEY=$(curl -X POST http://localhost:8000/admin/api-keys/rotate \
- -H "X-API-Key: $API_KEY" \
- -H "X-CSRF-Token: $CSRF_TOKEN" | jq -r '.new_api_key')
-
-echo "New API key: $NEW_KEY"
-echo "Save this key - it won't be shown again!"
-```
-
-### 5. Query Audit Logs (Admin Only)
-
-```bash
-# Get failed authentication attempts
-curl -X GET "http://localhost:8000/admin/audit/logs?event_type=authentication&status=failure&limit=50" \
- -H "X-API-Key: $ADMIN_KEY"
-```
-
----
-
-## Security Improvements Summary
-
-| Category | Before | Current (v1.4.12) |
-|----------|--------|-------------------|
-| CSRF Protection | None | Token + Origin/Referer middleware validation |
-| Authorization | Flat (API key) | Role-based (3 levels: `admin`, `user`, `read_only`) + principal-bound managed keys |
-| Audit Logging | Basic request logs | Structured JSON audit trail (`0o600` across rotations) |
-| API Key Management | Static | Dynamic rotation (`0o600` key store) & per-IP auth failure throttling |
-| Session Management | Shared global session | Per-principal isolated sessions (`api/sessions.py`) |
-| Rate Limiting | Local only | Atomic Redis token bucket (`WATCH`/`MULTI`) with in-memory fallback |
-| Security Headers | Good | Strengthened CSP, CORS wildcard guard, preserved on `403`/`429` |
-| Configuration | Manual | Validated on startup + loopback-enforced `DEV_MODE` |
-
----
+| Area | Test modules in `tests/security/` |
+|------|-----------------------------------|
+| CSRF, roles, managed keys | `test_csrf_protection.py`, `test_rbac.py`, `test_managed_key_principal.py`, `test_api_key_hashing.py`, `test_api_key_storage.py` |
+| Sessions, stores, files | `test_principal_sessions.py`, `test_security_store_outages.py`, `test_private_file_permissions.py`, `test_config_redaction.py` |
+| Middleware, headers, limits | `test_middleware_order.py`, `test_security_headers.py`, `test_request_body_limit.py`, `test_app_rate_limiting.py`, `test_redis_rate_limiting.py`, `test_memory_exhaustion.py`, `test_memory_store_limits.py` |
+| SSRF and outgoing requests | `test_ssrf_protection.py`, `test_ssrf_special_ranges.py`, `test_osint_domain_ssrf.py`, `test_redirect_validation.py`, `test_provider_http.py` |
+| Untrusted input and content | `test_query_input_sanitization.py`, `test_xss_protection.py`, `test_path_traversal.py`, `test_prompt_injection.py`, `test_prompt_injection_bypass.py`, `test_redos_crawled_content.py`, `test_terminal_escape_injection.py` |
 
 ## Related Documentation
 
-- [`SECURITY.md`](../../SECURITY.md) — Security policy and vulnerability reporting
-- [`docs/guides/API_USAGE.md`](../guides/API_USAGE.md) — Full REST API reference
-- [`docs/SECURITY_AUDIT_2026-07-23.md`](../SECURITY_AUDIT_2026-07-23.md) — Multi-domain static security audit report
-- [`docs/security/SECRET_LEAK_RESPONSE.md`](SECRET_LEAK_RESPONSE.md) — Secret leak incident runbook
+- [SECURITY.md](../../SECURITY.md): security policy and vulnerability reporting
+- [Security audit of 2026-07-23](../SECURITY_AUDIT_2026-07-23.md)
+- [SECRET_LEAK_RESPONSE.md](SECRET_LEAK_RESPONSE.md): runbook for leaked secrets

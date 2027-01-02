@@ -3,18 +3,26 @@
 An uncalibrated judge cannot be a CI gate. :func:`calibrate` runs the judge over
 labelled samples and reports agreement, a per-bucket confusion matrix and the
 sample count; ``calibrated`` is true only when agreement meets a threshold on a
-minimum number of samples. Results must be attached to any judged report.
+minimum number of samples that contain both labels. Results must be attached to any judged report.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from arena.scoring.judge import Judge
 
-# A labelled sample: (question, answer, human_label) where label is "good"/"bad".
-LabelledSample = tuple[str, str, str]
+
+class LabelledSample(NamedTuple):
+    question: str
+    answer: str
+    label: str  # "good" or "bad", given by a person
+    reference: str | None = None
+    tool_trace: list[str] | None = None
+
 
 MIN_SAMPLES = 5
 DEFAULT_THRESHOLD = 0.7
@@ -42,14 +50,21 @@ def calibrate(
     *,
     threshold: float = DEFAULT_THRESHOLD,
     boundary: float = 0.5,
+    workers: int = 1,
 ) -> CalibrationResult:
     confusion = {"good_good": 0, "good_bad": 0, "bad_good": 0, "bad_bad": 0}
     matches = 0
     scored = 0
     failures = 0
 
-    for question, answer, human in samples:
-        result = judge.pointwise(question, answer)
+    def grade(sample: LabelledSample):
+        return judge.pointwise(sample.question, sample.answer, sample.reference, tool_trace=sample.tool_trace)
+
+    labelled = [LabelledSample(*sample) for sample in samples]
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(grade, labelled))
+
+    for (_, _, human, *_), result in zip(labelled, results, strict=True):
         if result.failed or result.score is None:
             failures += 1
             continue
@@ -60,7 +75,9 @@ def calibrate(
             matches += 1
 
     agreement = (matches / scored) if scored else 0.0
-    calibrated = scored >= MIN_SAMPLES and agreement >= threshold and failures == 0
+    # with one label only, a judge that always answers the same would agree fully
+    both_labels = {sample.label for sample in labelled} >= {"good", "bad"}
+    calibrated = scored >= MIN_SAMPLES and both_labels and agreement >= threshold and failures == 0
     return CalibrationResult(
         judge_model=judge.model,
         prompt_version=judge.prompt_version,

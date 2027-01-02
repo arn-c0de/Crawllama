@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from api import runtime
 from api.app_config import config
+from api.chat_runs import drain_chat_runs
 from api.security_config import (
     API_KEY,
     RATE_LIMIT_SECRET_EPHEMERAL,
@@ -33,16 +34,19 @@ from core.plugins import get_plugin_manager
 from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
 from core.rbac_manager import Role, get_rbac_manager
 from utils.redis_rate_limiter import RedisRateLimiter
-from utils.redis_utils import DEFAULT_REDIS_URL
-from utils.tor_mode import TorError, initialize_tor_mode
+from utils.redis_utils import DEFAULT_REDIS_URL, require_local_redis
+from utils.tor_mode import TorError, initialize_tor_mode, load_tor_config
 
 logger = logging.getLogger("crawllama")
 
 rbac_manager = get_rbac_manager()
 
 
-# Shorter bootstrap keys are reported as a security configuration issue
-_MIN_API_KEY_LENGTH = 32
+_MIN_SECRET_LENGTH = 32
+_EXAMPLE_API_KEYS = frozenset({
+    "your_secure_api_key_here_min_32_chars",
+    "your-strong-api-key-minimum-32-characters-long",
+})
 _BANNER_RULE = "=" * 60
 
 
@@ -58,22 +62,28 @@ def _log_banner(log, title: str, lines: list[str]) -> None:
 def validate_security_configuration():
     """Validate security configuration on startup.
 
-    Checks for insecure configurations and logs warnings/errors.
-    Only validates, does not block startup (except in strict mode).
+    Reject documented placeholders and enforce minimum credentials in strict mode.
     """
     issues = []
     warnings = []
 
     dev_mode = is_dev_mode()
+    strict_mode = env_true("SECURITY_STRICT_MODE")
     if dev_mode:
         warnings.append("⚠️  DEV_MODE is enabled - Security checks are relaxed")
+        if strict_mode:
+            issues.append("❌ CRAWLLAMA_DEV_MODE must be disabled in strict mode")
 
     api_key = os.getenv("CRAWLLAMA_API_KEY")
+    if api_key and api_key.strip() in _EXAMPLE_API_KEYS:
+        raise RuntimeError("CRAWLLAMA_API_KEY must be replaced with a unique, generated key")
     if not api_key:
-        if not dev_mode:
+        if strict_mode:
+            issues.append("❌ CRAWLLAMA_API_KEY is required in strict mode")
+        elif not dev_mode:
             warnings.append("⚠️  No CRAWLLAMA_API_KEY set - Using temporary key (insecure for production)")
-    elif len(api_key) < _MIN_API_KEY_LENGTH:
-        issues.append(f"❌ CRAWLLAMA_API_KEY is too short (min {_MIN_API_KEY_LENGTH} characters recommended)")
+    elif len(api_key.strip()) < _MIN_SECRET_LENGTH:
+        issues.append(f"❌ CRAWLLAMA_API_KEY is too short (min {_MIN_SECRET_LENGTH} characters recommended)")
 
     if not os.getenv("ALLOWED_HOSTS"):
         warnings.append("⚠️  No ALLOWED_HOSTS set - Using defaults (configure for production)")
@@ -81,8 +91,15 @@ def validate_security_configuration():
     if not os.getenv("ALLOWED_ORIGINS"):
         warnings.append("⚠️  No ALLOWED_ORIGINS set - Using defaults (configure for production)")
 
-    if not os.getenv("RATE_LIMIT_SECRET"):
+    rate_limit_secret = os.getenv("RATE_LIMIT_SECRET")
+    if rate_limit_secret and rate_limit_secret.strip() == "your-secret-for-hmac-rate-limiting-minimum-32-chars":
+        raise RuntimeError("RATE_LIMIT_SECRET must be replaced with a unique, generated secret")
+    if not rate_limit_secret:
         warnings.append("⚠️  No RATE_LIMIT_SECRET set - Using temporary secret")
+    elif len(rate_limit_secret.strip()) < _MIN_SECRET_LENGTH:
+        issues.append(f"❌ RATE_LIMIT_SECRET is too short (min {_MIN_SECRET_LENGTH} characters recommended)")
+    elif rate_limit_secret == api_key:
+        issues.append("❌ RATE_LIMIT_SECRET must differ from CRAWLLAMA_API_KEY")
 
     if not os.getenv("REDIS_URL"):
         warnings.append("ℹ️  No REDIS_URL set - Using in-memory fallbacks (not distributed)")
@@ -97,7 +114,6 @@ def validate_security_configuration():
         logger.info("✅ Security configuration validation passed")
 
     # In production strict mode, block startup on issues
-    strict_mode = env_true("SECURITY_STRICT_MODE")
     if strict_mode and issues:
         logger.critical("SECURITY_STRICT_MODE enabled - Blocking startup due to security issues")
         raise RuntimeError("Security configuration validation failed in strict mode")
@@ -157,17 +173,23 @@ def _grant_bootstrap_admin_role() -> None:
     """
     try:
         bootstrap_user_id = derive_key_identity(API_KEY)
-        rbac_manager.assign_role(bootstrap_user_id, Role.ADMIN, user_info="bootstrap")
-        logger.info("Bootstrap API key granted ADMIN role")
+        if not rbac_manager.assign_role(bootstrap_user_id, Role.ADMIN, user_info="bootstrap"):
+            raise RuntimeError("The role store refused the bootstrap role")
     except Exception as e:
-        logger.error(f"Failed to assign bootstrap admin role: {e}", exc_info=True)
+        logger.error("Failed to assign bootstrap admin role (%s)", type(e).__name__)
+        if env_true("SECURITY_STRICT_MODE"):
+            raise RuntimeError("Could not establish the bootstrap admin role") from None
+    else:
+        logger.info("Bootstrap API key granted ADMIN role")
 
 
 def _create_redis_rate_limiter() -> RedisRateLimiter | None:
     """Initialize the Redis rate limiter; return None to fall back to in-memory limiting."""
+    redis_url = os.getenv("REDIS_URL")
+    if redis_url == "" or (not redis_url and env_true("SECURITY_STRICT_MODE")):
+        return None
     try:
-        redis_url = os.getenv("REDIS_URL", DEFAULT_REDIS_URL)
-        limiter = RedisRateLimiter(redis_url=redis_url)
+        limiter = RedisRateLimiter(redis_url=redis_url or DEFAULT_REDIS_URL)
         logger.info("Redis rate limiter initialized")
         return limiter
     except Exception as e:
@@ -216,11 +238,11 @@ def _create_multihop_agent() -> MultiHopReasoningAgent | None:
     return _init_component("multi-hop agent", lambda: create_multihop_agent(config))
 
 
-def _create_adaptive_system(search_agent, reasoning_agent, monitor, tracker) -> tuple:
+def _create_adaptive_system(search_agent, reasoning_agent, monitor) -> tuple:
     """Initialize the Adaptive Hopping System; return (manager, processor) or (None, None)."""
     return _init_component(
         "Adaptive Hopping System",
-        lambda: build_adaptive_system(config, search_agent, reasoning_agent, monitor, tracker),
+        lambda: build_adaptive_system(config, search_agent, reasoning_agent, monitor),
         default=(None, None),
         fallback_note="API will continue without adaptive features",
     )
@@ -233,6 +255,9 @@ async def startup(app: FastAPI):
     # Tor mode must be active (and verified) before any component can make a
     # web request; an unreachable Tor network aborts startup (fail fast).
     try:
+        require_local_redis(
+            os.getenv("REDIS_URL") or DEFAULT_REDIS_URL, tor_required=load_tor_config(config).enabled,
+        )
         tor_config = initialize_tor_mode(config)
     except TorError as e:
         logger.critical(f"Startup aborted: {e}")
@@ -281,7 +306,7 @@ def _initialize_components() -> None:
         logger.warning("WARNING: No agents initialized! API will have limited functionality.")
 
     runtime.adaptive_manager, runtime.adaptive_query_processor = _create_adaptive_system(
-        runtime.agent, runtime.multihop_agent, runtime.system_monitor, runtime.performance_tracker
+        runtime.agent, runtime.multihop_agent, runtime.system_monitor
     )
 
     _load_enabled_plugins()
@@ -324,6 +349,7 @@ def _shutdown_components() -> None:
 async def shutdown() -> None:
     """Finish in-flight operations before closing their shared resources."""
     logger.info("Shutting down CrawlLama API...")
+    await drain_chat_runs()
     await drain_workers()
     await asyncio.to_thread(_shutdown_components)
     logger.info("CrawlLama API shutdown complete")

@@ -14,15 +14,17 @@ with a paired bootstrap CI. Judging works on stored runs only, so the agent
 model (Ollama) and the judge model (e.g. B1G) never need the GPU at once.
 
 Gate: ``regression`` is set when the after run loses at least ``min_margin``
-more pairwise comparisons than it wins, or the CI of the pointwise delta lies
-entirely below zero. The margin (default 2) absorbs single flips on live-web
-scenarios; an A/A run showed one such flip with nothing changed.
+more scenarios than it wins, or the CI of the pointwise delta lies entirely
+below zero. The margin (default 2) absorbs single flips on live-web scenarios;
+an A/A run showed one such flip with nothing changed. The scenario is the unit
+in both checks: its repeats are averaged, so they cannot trip the gate alone.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable
 from typing import Literal
 
 from pydantic import Field
@@ -99,6 +101,9 @@ class JudgeReport(_Strict):
 _VERDICT_BY_WINNER: dict[str, Verdict] = {"A": "before_better", "B": "after_better", "tie": "tie"}
 #: without a baseline, answers scoring below this are listed as the weakest
 _WEAK_SCORE = 0.6
+#: below this many scenarios a bootstrap CI excludes zero too easily (always, for
+#: a single one), so it is reported but neither called significant nor gated on
+MIN_CI_SCENARIOS = 5
 
 
 def _key(r: RunResult) -> tuple[str, int]:
@@ -204,6 +209,9 @@ def _compare_answers(
         return "after_better"
     if not after:
         return "before_better"
+    if before == after:  # nothing to prefer, so do not pay for two judge calls
+        js.rationale_ab = "identical answers"
+        return "tie"
 
     blind = judge.pairwise_blind(query, before, after, reference)
     js.rationale_ab = blind.order_ab.rationale
@@ -252,7 +260,9 @@ def _judge_one(
         js.score_after, js.rationale_after = grade.score, grade.rationale
         js.criteria_after, js.hallucination_after = grade.criteria, grade.hallucination
         if before is not None:
-            grade = _grade_answer(judge, shown_query, before, reference, js.tools_before)
+            # same answer and tools means the same prompt: reuse the grade
+            if before != after or js.tools_before != js.tools_after:
+                grade = _grade_answer(judge, shown_query, before, reference, js.tools_before)
             js.score_before, js.rationale_before = grade.score, grade.rationale
             js.criteria_before, js.hallucination_before = grade.criteria, grade.hallucination
     if not after:
@@ -305,13 +315,20 @@ def judge_runs(
         report.warnings.append("scenario sets differ - only scenarios present in both runs are compared")
 
     jobs = []
+    changed: set[str] = set()
     for a in sorted(after_results, key=_key):
         if not str(a.structured_output.get("query") or ""):
             continue
         b = before_by.get(_key(a))
         if before_manifest is not None and b is None:
             continue
+        if b is not None and b.structured_output.get("query") != a.structured_output["query"]:
+            changed.add(a.scenario_id)  # the old answer belongs to another question
+            continue
         jobs.append((b, a))
+
+    if changed:
+        report.warnings.append("question changed since the baseline, not compared: " + ", ".join(sorted(changed)))
 
     def run(job: tuple[RunResult | None, RunResult]) -> JudgedScenario:
         b, a = job
@@ -340,23 +357,50 @@ def _aggregate(report: JudgeReport, *, seed: int, min_margin: int, has_baseline:
         report.failed = counts["failed"]
 
     stable = [s for s in report.scenarios if s.scenario_id not in volatile]
-    report.mean_score_before = _mean_of(stable, "score_before")
-    report.mean_score_after = _mean_of(stable, "score_after")
-    deltas = [s.score_after - s.score_before for s in stable
-              if s.score_after is not None and s.score_before is not None]
+    scored = _scored(stable, has_baseline=has_baseline)
+    report.mean_score_before = _mean_of(scored, "score_before")
+    report.mean_score_after = _mean_of(scored, "score_after")
+    deltas = _per_scenario(
+        (s.scenario_id, s.score_after - s.score_before) for s in scored
+        if s.score_after is not None and s.score_before is not None
+    )
     ci_regressed = False
     if deltas:
         ci = paired_bootstrap_ci(deltas, seed=seed)
         report.score_delta_ci = ci
-        report.score_delta_significant = ci_excludes_zero(ci)
-        ci_regressed = ci[1] < 0
-    report.regression = has_baseline and ((report.loss - report.win) >= min_margin or ci_regressed)
+        report.score_delta_significant = len(deltas) >= MIN_CI_SCENARIOS and ci_excludes_zero(ci)
+        ci_regressed = report.score_delta_significant and ci[1] < 0
+    net_lost = sum(_per_scenario((s.scenario_id, _LOSS_POINTS.get(s.verdict, 0.0)) for s in report.scenarios))
+    report.regression = has_baseline and (net_lost >= min_margin - 1e-9 or ci_regressed)
 
     by_cat: dict[str, list[JudgedScenario]] = {}
     for s in report.scenarios:
         by_cat.setdefault(s.category, []).append(s)
     for cat, items in sorted(by_cat.items()):
         report.categories[cat] = _category_rollup(items, has_baseline=has_baseline, volatile=volatile)
+
+
+#: contribution of one verdict to the net number of lost scenarios
+_LOSS_POINTS: dict[str, float] = {"before_better": 1.0, "after_better": -1.0}
+
+
+def _per_scenario(values: Iterable[tuple[str, float]]) -> list[float]:
+    """Mean value of each scenario over its repeats, in first-seen order."""
+    grouped: dict[str, list[float]] = {}
+    for scenario_id, value in values:
+        grouped.setdefault(scenario_id, []).append(value)
+    return [sum(v) / len(v) for v in grouped.values()]
+
+
+def _scored(items: list[JudgedScenario], *, has_baseline: bool) -> list[JudgedScenario]:
+    """Rows the score means are taken over.
+
+    With a baseline only rows graded on both sides count; otherwise a failed
+    judge call on one side would shift one mean and look like a change.
+    """
+    if not has_baseline:
+        return items
+    return [s for s in items if s.score_before is not None and s.score_after is not None]
 
 
 def _mean_of(items: list[JudgedScenario], attr: str) -> float | None:
@@ -368,7 +412,7 @@ def _category_rollup(
     items: list[JudgedScenario], *, has_baseline: bool, volatile: set[str]
 ) -> dict[str, float | int | None]:
     verdicts = Counter(s.verdict for s in items) if has_baseline else Counter()
-    stable = [s for s in items if s.scenario_id not in volatile]
+    stable = _scored([s for s in items if s.scenario_id not in volatile], has_baseline=has_baseline)
     return {
         "n": len(items),
         "win": verdicts["after_better"],
@@ -413,6 +457,15 @@ def _judge_stats_text(stats: dict[str, float]) -> str:
             + (f", ${stats['cost_usd']:.2f}" if stats.get("cost_usd") else ""))
 
 
+def newly_failing(report: JudgeReport) -> list[str]:
+    """Scenarios whose hard gates passed in the baseline and fail now.
+
+    Shown for information: the judge verdicts decide about a regression.
+    """
+    return sorted({s.scenario_id for s in report.scenarios
+                   if s.gates_passed_before and s.gates_passed_after is False})
+
+
 def _header_lines(report: JudgeReport, has_base: bool) -> list[str]:
     lines = [
         (f"# Answer eval: {report.before_run_id} (A, baseline) vs {report.after_run_id} (B)"
@@ -437,6 +490,8 @@ def _header_lines(report: JudgeReport, has_base: bool) -> list[str]:
                if report.score_delta_ci else ""),
             f"**Verdict:** {'REGRESSION' if report.regression else 'no regression'}",
         ]
+        if flipped := newly_failing(report):
+            lines.append(f"**Hard gates newly failing:** {', '.join(flipped)}")
     else:
         lines.append(f"**Score:** {_f(report.mean_score_after)}")
     lines += [f"\n> WARNING: {w}" for w in report.warnings]

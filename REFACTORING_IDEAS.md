@@ -1,6 +1,6 @@
 # CrawlLama – Refactoring-Ideen
 
-> **Status:** Teilweise umgesetzt | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Teilweise umgesetzt | **Version:** v1.4.12 | **Last Updated:** 2027-01-02 | **Last Reviewed:** 2027-01-02
 
 Ergebnis einer Analyse der gesamten Codebasis vom 2026-07-23 (rund 52.000 Zeilen
 Python), seitdem in mehreren Durchläufen umgesetzt. Am 2027-01-01 wurde jede Idee
@@ -25,67 +25,24 @@ Format: **Ort** · **Problem** · **Vorschlag** · **Aufwand** (S/M/L) · **Impa
 
 | Thema | Aufwand | Impact | Warum noch offen |
 |---|---|---|---|
-| `StorageBackend`-Strategie (C2) | L | high | Umfang |
-| `IntelModule`-Basis | L | high | Umfang |
-| Settings-Editor als Schema | L | high | Umfang |
-| `SearchAgent` weiter zerlegen | L | med | Kollaboratoren sind schon getrennt |
-| `LLMClient`-Abstraktion | M | med | Umfang |
-| Zwei Rate-Limiter zusammenlegen | M | med | Verhaltensänderung |
-| Query-Routing zusammenlegen | M | med | CLI und API weichen ab |
-| Component-State als `Services` | M | med | Tests setzen `api.runtime` direkt |
-| Naive Timestamps (C1) | S | low | ändert gespeicherte und ausgegebene Formate |
-| `netloc` → `hostname` (C6) | S | med | ändert Rate-Limit-Schlüssel |
-| Übrige S-Ideen | S | low–med | siehe Abschnitte |
+| `SearchAgent`: Rückrufe der Flows | S | low | Verbleibende Rückrufe sind echte Agent-Logik |
+| Component-State als `Services` | M | med | rund 80 Test-Stellen setzen `api.runtime` direkt |
 
 ---
 
 ## Übergreifende Muster
 
-### C1 – Verbleibende naive `datetime.now()`
-- **Ort:** `core/memory/constants.py:42`, `core/memory/export.py:65`, `core/agent/session.py:169`, `core/agent/intel_flow.py:69`, `core/osint/compliance.py:241,263`, `core/cache.py`, `core/report_exporter.py:23,122`, `api/routers/system.py:125` und mehrere Stellen in `core/health/`.
-- **Problem:** Lokale Zeit ohne Zeitzone; über Hosts und Zeitumstellung hinweg mehrdeutig. Sicherheitsrelevante Stellen (API-Keys, RBAC, Audit-Log) nutzen bereits `utils/datetime_utils.utcnow`.
-- **Vorschlag:** Auch diese Stellen auf `utcnow()` umstellen. Gespeicherte Altwerte beim Lesen mit `ensure_aware` behandeln; reine Anzeigezeiten können lokal bleiben.
-- **Aufwand:** S · **Impact:** low
+Keine offenen Punkte. Am 2027-01-02 geprüft und bewusst verworfen:
 
-### C2 – Redis-oder-Fallback-Verzweigung je Storage-Methode
-- **Ort:** `core/api_key_manager.py:421-507`, `core/rbac_manager.py:146-214`, `core/csrf_manager.py:70-100`.
-- **Problem:** Jeder Zugriff verzweigt selbst mit `if self.redis_client is not None`. Verbindungsaufbau, Fehlerbehandlung und Transaktionen sind schon geteilt (`connect_redis`, `security_store_errors`, `watched_transaction` in `utils/redis_utils.py`).
-- **Vorschlag:** `StorageBackend`-Strategie (`RedisBackend`, `FileBackend`, `MemoryBackend`), gegen die die Manager ihre Logik einmal formulieren. Der `FileBackend` kann auch die linearen Scans des Key-Speichers durch einen Index ersetzen.
-- **Aufwand:** L · **Impact:** high
-
-### C6 – Host-Extraktion mischt `netloc` und `hostname`
-- **Ort:** `utils/rate_limiter.py:71,222`, `utils/safe_fetch.py:194` (`netloc`) gegenüber `:280` (`hostname`), `tools/page_reader.py:56,63`, `core/osint/social_intel.py:275`.
-- **Problem:** `netloc` enthält Port und Zugangsdaten und unterscheidet Groß- und Kleinschreibung. Derselbe Host kann dadurch mehrere Rate-Limit- und Circuit-Breaker-Einträge bekommen.
-- **Vorschlag:** `url_host()` aus `utils/validators.py` verwenden. `robots.txt`-URLs (`utils/rate_limiter.py:108`) brauchen den Port weiterhin.
-- **Aufwand:** S · **Impact:** med
-
-### C7 – Mehrere LRU-Caches und Singleton-Accessoren
-- **Ort:** LRU: `core/hallu/cache.py`, `core/unified_loader.py`, `core/cache.py`, `api/sessions.py`. `global`-Singletons: `core/hallu/detector.py:460`, `utils/safe_fetch.py:795,823`, `core/memory/store.py:87`, `cli/config.py:115`, `utils/cli_input.py:39`, `utils/tor_mode.py`.
-- **Problem:** Mehrere eigene LRU-Implementierungen; `lazy_singleton` existiert, wird aber nicht überall genutzt.
-- **Vorschlag:** `LRUCache` nach `utils/` verschieben und teilen, wo die Semantik passt. Singletons mit Reset-Funktion nur umstellen, wenn `lazy_singleton` das abdeckt.
-- **Aufwand:** S · **Impact:** low
+- **C1, naive `datetime.now()`:** Die verbliebenen Werte (Memory-Einträge, Session, Exporte, Health-Anzeige) werden nur angezeigt oder als Dateiname genutzt, nie mit aware-Zeiten verglichen. UTC würde gespeicherte Dateien mischen und dem Nutzer `+00:00` statt Ortszeit zeigen. Der Festplatten-Cache vergleicht naiv mit naiv; eine Umstellung würde bestehende Einträge um den UTC-Versatz falsch altern lassen.
+- **C6, `netloc` in `extract_links`** (`tools/page_reader.py`): Der Port gehört dort zur Herkunft; Links auf andere Ports desselben Hosts sollen nicht als dieselbe Seite gelten.
+- **C7, gemeinsame LRU-Klasse:** Die vier Stellen sind je etwa fünf Zeilen auf `OrderedDict` mit eigener Semantik (Sperre, Kapazität null, `touch`). Die verbliebenen `global`-Singletons haben Reset- oder Umschaltfunktionen, die `lazy_singleton` nicht abdeckt.
 
 ---
 
 ## 1. Entry-Points
 
-### Zwei Rate-Limiter pro Request
-- **Ort:** `api/dependencies.py:282-329` (`check_rate_limit`)
-- **Problem:** Ein Request durchläuft zuerst ein Sliding-Window im Prozess (`RATE_LIMIT`, Standard 60 pro Minute) und danach, falls Redis aktiv ist, das Limit je Endpoint. Beide liegen inzwischen in einer Dependency, haben aber eigene Limits und Semantik.
-- **Vorschlag:** Entscheiden, ob das globale Limit bei aktivem Redis entfällt oder als bewusste zweite Grenze dokumentiert bleibt.
-- **Aufwand:** M · **Impact:** med
-
-### Settings-Editor: imperative Prompt-Blöcke
-- **Ort:** `cli/settings_editor.py` (548 Zeilen), Funktionen `_edit_*`
-- **Problem:** Die Anzeige ist tabellengesteuert und es gibt Helfer wie `_prompt_number`, Ranges, Auswahlwerte und Defaults stecken aber noch im Code der einzelnen `_edit_*`-Funktionen.
-- **Vorschlag:** Settings als deklaratives Schema (Pfad, Typ, Label, Range oder Auswahl, Default) und daraus Anzeige und Bearbeitung ableiten.
-- **Aufwand:** L · **Impact:** high
-
-### Query-Routing zwischen CLI und API dupliziert
-- **Ort:** `main.py:196` (`_route_query`), `api/routers/query.py:75,103`, `core/adaptive_integration.py:122`
-- **Problem:** `session_route` (`core/agent/intents.py`) wird geteilt, die Entscheidung zwischen `SearchAgent`, OSINT, Multi-Hop und Adaptive trifft aber jeder Aufrufer selbst.
-- **Vorschlag:** Zentrales `route_query(agent, adaptive_processor, query)` in `core`, das Antwort und Strategie-Metadaten liefert.
-- **Aufwand:** M · **Impact:** med
+Entschieden (2027-01-02): Die zwei Rate-Limiter je Request bleiben. Das Limit je Principal gilt ohne Redis und bei Redis-Ausfall, das Redis-Limit je Endpoint begrenzt teure Endpoints über alle Worker; so steht es auch in `docs/guides/API_USAGE.md`.
 
 ### Globaler Component-State
 - **Ort:** `api/runtime.py`
@@ -97,94 +54,52 @@ Format: **Ort** · **Problem** · **Vorschlag** · **Aufwand** (S/M/L) · **Impa
 
 ## 2. Agent-Core
 
-### `SearchAgent` weiter entkoppeln
-- **Ort:** `core/agent/agent.py` (621 Zeilen, ursprünglich rund 1960)
-- **Problem:** `ToolsFlow`, `OSINTFlow`, `ResultFlow`, `ContextBuilder` und `MemoryIntelFlow` sind ausgelagert. Es bleiben etwa 15 private Methoden, die nur weiterreichen, und die Flows rufen etwa zehn davon über `self.agent._…` zurück (Kopplung in beide Richtungen).
-- **Vorschlag:** Flows direkt miteinander oder über ein kleines Interface verbinden und die Weiterleitungen entfernen. Tests patchen einige davon.
-- **Aufwand:** L · **Impact:** med
+### `SearchAgent`: verbleibende Rückrufe der Flows
+- **Ort:** `core/agent/agent.py` (568 Zeilen, ursprünglich rund 1960), `core/agent/answers.py`
+- **Problem:** Die Weiterleitungen sind entfernt, die Flows rufen einander direkt über öffentliche Methoden. Es bleiben zwei Rückrufe in den Agenten: `agent.query_direct` (`ToolsFlow`, wenn kein Tool passt) und `depends_on_conversation` (inzwischen öffentlich), das `conversation_args` per `getattr` liest. Beides ist Agent-Logik (Prompt, Retry, Follow-up-Erkennung), keine Weiterleitung. Zustand (`session`, `llm`, `config`, `context_manager`, Limits) lesen die Flows weiter über `self.agent`.
+- **Vorschlag:** Direktantwort und Follow-up-Erkennung in einen eigenen Kollaborator ziehen. Sechs Tests in drei Dateien setzen `depends_on_conversation`, auch auf Agent-Attrappen außerhalb von `core/agent`.
+- **Aufwand:** S · **Impact:** low
 
-### Kleinere Punkte
-- **Web-Search-Tool pro Aufruf neu aufgelöst:** `core/langgraph_agent.py:127` (`_web_search_tool`) → einmal cachen; dabei beachten, dass die Registry Tools zur Laufzeit ändern kann. S · low
-- **Stream-Flag:** `core/agent/tools_flow.py:471` liest `llm.stream` direkt aus der Config statt über `agent._stream_enabled()`. S · low
+Verworfen: `_web_search_tool` in `core/langgraph_agent.py` cachen. Die Auflösung kostet Mikrosekunden vor einer Websuche, ein Cache könnte nach einem Registry-Wechsel ein altes Tool halten.
 
 ---
 
 ## 3. OSINT-Subsystem
 
-### Keine gemeinsame Basis für die Intel-Module
-- **Ort:** `core/osint/{email,phone,domain,ip,social,company}_intel.py`; `tools/osint_tool.py:150-191`; `tools/osint_formatting.py`
-- **Problem:** Uneinheitliche Einstiege: `analyze_email`, `analyze_phone`, `analyze_domain` und `analyze_company` sind synchron, `lookup_ip` und `analyze_username` asynchron. Formatiert wird teils in Funktionen, teils in Methoden (`format_results`, `format_report`, `generate_social_report`). `_collect_intelligence` braucht deshalb einen Sonderfall je Modul.
-- **Vorschlag:** `IntelModule`-Protocol mit `analyze(target)` und `format(result)`, Module in einer Tabelle je Query-Typ registrieren.
-- **Aufwand:** L · **Impact:** high
-
-### Kleinere Punkte
-- **Cloud-Erkennung über Adresspräfixe:** `core/osint/ip_intel.py:35,399`. Der frühere Substring-Fehler ist behoben, aber ganze /8-Netze wie `3.` oder `54.` gelten pauschal als Cloud-Hosting, IPv6 wird nie erkannt → `ipaddress`-Netze der Anbieter prüfen. S · med
-- **Social-Report per String-Verkettung:** `core/osint/social_intel.py:614-671` → Zeilenliste und `section_header` wie in den anderen Reports. S · low
+Keine offenen Punkte. Außerhalb des `IntelModule`-Protocols bleiben bewusst: der kurze Social-Abschnitt des Tools (`format()` ist der lange Report), die `region` der Telefonanalyse und `analyze_social_username(platforms=…)`.
 
 ---
 
 ## 4. Tools und Utils
 
-### Mehrere External-Content-Marker pro Seite
-- **Ort:** `tools/page_reader.py`, `read_page`
-- **Problem:** Text, Kontaktblock und jeder Linkblock werden einzeln mit `sanitize_crawled_content_for_llm` umschlossen. Das kostet Tokens und filtert mehrfach.
-- **Vorschlag:** Alles zusammensetzen und einmal umschließen. Achtung: `core/agent/context_builder.py` liest die Blocküberschriften, und `max_length` gilt bisher je Block.
-- **Aufwand:** S · **Impact:** med
-
-### Zu breites `except` im Redis-Limiter
-- **Ort:** `utils/redis_rate_limiter.py:216`
-- **Problem:** `except Exception` meldet auch Programmierfehler als Redis-Fehler. Der Rückfall auf den lokalen Token-Bucket selbst ist gewollt, weil das Limit bei einem Redis-Ausfall nicht entfallen darf.
-- **Vorschlag:** `redis.RedisError`, `ConnectionError` und `TimeoutError` getrennt behandeln; andere Fehler mit Traceback loggen und trotzdem begrenzen.
-- **Aufwand:** S · **Impact:** med
-
-### Kleinere Punkte
-- **Überlappende Muster für verdächtige Queries:** `utils/sanitize.py:9-34` pflegt drei Listen; `validate_query` gibt `bool` zurück, `sanitize_query` wirft → eine vorkompilierte Liste. S · low
-- **`wiki_lookup`:** `tools/wiki_lookup.py` lädt erst `page`, dann `summary` → ein Request weniger, wenn die Zusammenfassung aus `page` stammt. S · low
+Keine offenen Punkte. Verworfen: ein einziger External-Content-Marker je Seite in `read_page`. Das spart rund vier Zeilen Prompt, verschiebt aber die Längengrenze je Block an der Prompt-Injection-Grenze.
 
 ---
 
 ## 5. Core-Services
 
-### Kein gemeinsames LLM-Interface
-- **Ort:** `core/llm_client.py` (`OllamaClient`), `core/cloud_llm_client.py`
-- **Problem:** Die HTTP- und Stream-Duplikate sind beseitigt (`_post`, `_iter_stream`), aber beide Clients haben nur zufällig dieselben Methoden.
-- **Vorschlag:** `LLMClient`-Protocol mit den Methoden, die der Agent nutzt (`generate`, Streaming, Modellinformationen).
-- **Aufwand:** M · **Impact:** med
-
-### `get_stats` ignoriert rotierte Audit-Logs
-- **Ort:** `core/audit_logger.py:480`
-- **Problem:** `search_logs` liest auch rotierte Dateien, `get_stats` nur die aktuelle. Nach einer Rotation fallen die Zahlen zurück.
-- **Vorschlag:** `_log_files_newest_first()` auch in `get_stats` verwenden oder die Beschränkung im Ergebnis benennen.
-- **Aufwand:** S · **Impact:** med
+Keine offenen Punkte. `OllamaClient.chat` steht unter „ungenutzte API".
 
 ---
 
 ## Entscheidung nötig: ungenutzte API
 
-Diese Teile haben keinen Aufrufer im Produktivcode. Implementieren, entfernen oder
-bewusst als öffentliche API behalten:
+Am 2027-01-02 bereinigt: was keinen Aufrufer im Produktivcode hatte, ist entfernt.
+Bewusst behalten, weiterhin ohne Aufrufer im Produktivcode:
 
-| Ort | Ungenutzt |
-|---|---|
-| `core/osint/social_intel.py` | `generate_social_report` |
-| `core/osint/email_intel.py` | `search_email_online`, `find_company_pattern`, `generate_breach_report` |
-| `core/osint/phone_intel.py` | `search_phone_online` |
-| `core/osint/email_vuln.py` | `generate_vulnerability_report` |
-| `core/osint/query_enhancer.py` | `expand_context` |
-| `core/osint/sources/` | `health_check`, `health_check_all` |
-| `tools/osint_tool.py` | `enhance_query`, `discover_social_profiles_by_email` |
-| `core/llm_client.py` | `chat`, `stream_generate`, `get_embeddings` |
-| `utils/sanitize.py` | `sanitize_llm_output` |
-| `core/rbac_manager.py` | `ENDPOINT_PERMISSIONS`, `get_endpoint_required_role` |
-| `core/hallu/context_analyzer.py` | Config-Schlüssel `min_context_overlap`, `contradiction_threshold` (gelesen, nie ausgewertet) |
+| Ort | Behalten | Grund |
+|---|---|---|
+| `core/llm_client.py` | `OllamaClient.chat` | `docs/guides/CLOUD_LLM_INTEGRATION.md` zeigt `client.chat(...)` für jeden Client aus `get_llm_client`, auch `"ollama"` |
+| `core/hallu/` | `fact_checker.web_search_check`, `fact_checker.min_claim_length` | Weiter ohne Wirkung und so dokumentiert |
 
-Vor dem Löschen die Erreichbarkeit erneut prüfen: Einige Module werden dynamisch
-geladen, und mehrere dieser Funktionen haben Tests.
+Entfernt wurden auch `ENDPOINT_PERMISSIONS` samt `get_endpoint_required_role` (nirgends durchgesetzt und abweichend von den Routen und von `docs/guides/API_USAGE.md`) und `sanitize_llm_output` (nirgends angewendet; die Web-UI escapt im Markdown-Renderer). Was jede Route verlangt, hält jetzt `tests/security/test_route_authorization.py` fest.
 
 ---
 
 ## Erledigt
 
+- **2027-01-02:** Storage-Backends der Security-Manager (`core/security_storage.py`, C2); `IntelModule`-Protocol mit Registry und tabellengesteuertem `_collect_intelligence`; OSINT-Tool sammelt und formatiert über `analyze()`/`format()` (`OSINTTool._analyze`, Tabellenzeilen nur noch Daten; der kurze Social-Abschnitt und `region` bei Telefonnummern bleiben Tool-eigen); Settings-Editor als Schema (`SETTINGS`); `LLMClient`-Protocol (`core/llm_protocol.py`); `/query-adaptive` nutzt `route_query` (`core/agent/routing.py`), Unterschiede zur CLI sind Parameter; Circuit-Breaker-Schlüssel normalisiert (C6); Redis-Limiter trennt Ausfälle von Programmierfehlern; Query-Muster in `utils/sanitize.py` bauen aufeinander auf; Social-Report als Zeilenliste; 14 Weiterleitungen im `SearchAgent` entfernt, Flows rufen einander über öffentliche Methoden (`handle_result_reference`, `memory_store_context`, …), `is_connection_analysis` und `stream_enabled(config)` sind Funktionen. Bereits vorher erledigt und nur noch als offen geführt: Cloud-Erkennung über AS-Nummern, `get_stats` über rotierte Audit-Logs, `wiki_lookup` mit einem Request je Treffer.
+- **2027-01-02, Durchsicht je Bereich:** gemeinsames `_collect_reply` für gestreamte Ollama-Antworten; `command_arguments` für Plugin-Befehle in CLI und Web-UI; `compare_runs`, `_run_one`, `_cmd_judge_calibrate`, `_cmd_model` und die Redirect-Schleife in `safe_fetch` zerlegt; vorkompilierte Muster in `content_sanitizer`, `text_cleaner`, `api/validation.py` und im Health-`TestRunner`; ungenutzte Parameter entfernt; ungenutzte API entfernt (OSINT-Platzhalter und Reports ohne Aufrufer, `health_check` der Breach-Quellen, `stream_generate`, `get_embeddings`, wirkungslose Hallucination-Schlüssel samt Editor-Einträgen, `detect(metadata=)`, `performance_tracker` des Adaptive-Systems, `chat(stream=)`).
 - **Entry-Points:** `app.py` ist in das Package `api/` aufgeteilt (110 statt 2734 Zeilen); `http_errors` und `require_available` ersetzen die Fehler-Boilerplate; Memory-Kategorien kommen aus einer Registry; `build_adaptive_system`, atomarer Config-Write (`utils/config_file.py`), Provider-Registry (`cli/providers.py`) und `derive_key_identity` sind geteilt; `validate_url`-Duplikat und `refresh_session`-Stub sind entfernt.
 - **Agent-Core:** verwaister SQLite-`SessionManager` entfernt; Retry umschließt nur noch die Generierung; Token-Budget in `core/prompt_budget.py` (C5); `OSINTComponents` statt 8-Tupel; geteilte Helfer für Ergebnis-Kompaktierung, Seitenladen und Suchbegriffe; Forget-Befehl und Tool-Entscheidung zerlegt; wirkungsloser LLM-Aufruf im Router entfernt; Konstanten ausgelagert.
 - **OSINT:** zentraler Tor-DNS-Guard, `reverse_dns`, `ip_api_geo`, `weighted_confidence`, `classify_severity`, `section_header`; geteilte Firmensignale, Leerergebnisse, Compliance-Prüfung und Batch-Schleife.

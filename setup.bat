@@ -2,12 +2,15 @@
 REM Setup script for CrawlLama on Windows (uv-based).
 setlocal enabledelayedexpansion
 
-REM Cleanup problematic NUL file if it exists (Windows filesystem bug)
-if exist "nul" del /F /Q "\\?\%CD%\nul" 2>NUL
-
 REM Absolute path to this project (used for the generated crawllama launcher).
 set "PROJECT_DIR=%~dp0"
 if "%PROJECT_DIR:~-1%"=="\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
+REM Everything below (uv sync, data\, .env, config.json) belongs into the project,
+REM not into the directory the script happened to be called from.
+cd /d "%~dp0" || exit /b 1
+
+REM Cleanup problematic NUL file if it exists (Windows filesystem bug)
+if exist "nul" del /F /Q "\\?\%CD%\nul" 2>NUL
 
 echo ================================
 echo CrawlLama Setup for Windows
@@ -17,25 +20,20 @@ echo.
 REM Ensure uv is installed. uv manages the Python interpreter (pinned in
 REM .python-version), the virtual environment (.venv) and all dependencies
 REM from pyproject.toml + uv.lock.
-echo [1/6] Checking for uv...
+echo [1/7] Checking for uv...
 where uv >NUL 2>NUL
 if errorlevel 1 (
-    echo [INFO] uv not found - installing it...
-    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-    set "PATH=%USERPROFILE%\.local\bin;%PATH%"
-    where uv >NUL 2>NUL
-    if errorlevel 1 (
-        echo [ERROR] uv installed but not on PATH. Open a new terminal and re-run setup.bat
-        pause
-        exit /b 1
-    )
+    echo [ERROR] Install uv and open a terminal with uv on PATH:
+    echo   https://docs.astral.sh/uv/getting-started/installation/
+    pause
+    exit /b 1
 )
 for /f "tokens=2" %%v in ('uv --version') do set UV_VERSION=%%v
 echo [OK] uv !UV_VERSION!
 echo.
 
 REM Feature Selection - maps to optional-dependency extras in pyproject.toml.
-echo [2/6] Feature Selection...
+echo [2/7] Feature Selection...
 echo ================================
 echo Select features to install:
 echo ================================
@@ -78,7 +76,7 @@ set /p INSTALL_TESTING="Install Testing Tools? (y/n) [n] [ENTER to skip]: "
 if /i "!INSTALL_TESTING:~0,1!"=="y" set "EXTRAS=!EXTRAS! --extra testing"
 
 echo.
-echo [3/6] Installing dependencies with uv...
+echo [3/7] Installing dependencies with uv...
 if "!EXTRAS!"=="" (
     echo [INFO] No optional features selected - installing core only.
     echo          Running: uv sync
@@ -112,17 +110,12 @@ echo [5/7] Setting up configuration...
 REM Setup .env
 if not exist .env (
     if exist .env.example (
-        copy .env.example .env
-        echo [OK] Created .env from template
-
-        REM Generate secure API key
-        echo [INFO] Generating secure API key...
-        for /f "delims=" %%i in ('uv run python -c "import secrets; print(secrets.token_urlsafe(32))"') do set GENERATED_API_KEY=%%i
-
-        REM Replace placeholder with generated key in .env
-        powershell -Command "(Get-Content .env) -replace 'your_secure_api_key_here_min_32_chars', '!GENERATED_API_KEY!' | Set-Content .env"
-
-        echo [OK] Generated secure API key and saved to .env
+        uv run --no-sync python scripts/init_env.py
+        if errorlevel 1 (
+            echo [ERROR] Could not create .env
+            exit /b 1
+        )
+        echo [OK] Created .env with a generated API key and rate-limit secret
         echo [ACTION REQUIRED] Please edit .env and add other API keys if needed
     ) else (
         echo [INFO] No .env.example found, skipping
@@ -134,7 +127,10 @@ if not exist .env (
 REM Setup config.json
 if not exist config.json (
     if exist config\config.json.example (
-        copy config\config.json.example config.json
+        copy config\config.json.example config.json >NUL || (
+            echo [ERROR] Could not create config.json
+            exit /b 1
+        )
         echo [OK] Created config.json from template
     ) else (
         echo [WARNING] No config\config.json.example found
@@ -203,4 +199,4 @@ echo   uv sync --extra ^<feature^>    # add a feature later (api, osint, openai,
 echo   uv run pytest                # run the test suite (after --extra testing)
 echo.
 pause
-exit
+exit /b 0

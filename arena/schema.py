@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from arena import SCHEMA_VERSION
 
 FixtureMode = Literal["pure", "replay", "live"]
+#: where a token count comes from: reported by the provider, or estimated from text
+TokenSource = Literal["provider", "estimated"]
 DriverName = Literal[
     "mock", "tool", "memory", "adaptive", "agent", "multihop", "osint",
     "plugin", "hallucination", "compliance", "fallback", "live_agent",
@@ -132,6 +134,8 @@ class RunManifest(_Strict):
     created_at: str  # ISO-8601, injected (no wallclock in pure logic)
     git_sha: str
     git_dirty: bool
+    #: fingerprint of uncommitted code changes ("" = clean tree or not recorded)
+    tree_hash: str = ""
     config_hash: str
     profile: Profile
     suite_id: str
@@ -167,7 +171,7 @@ class MetricBundle(_Strict):
     latency_ms: float = 0.0
     tokens_in: int | None = None
     tokens_out: int | None = None
-    token_source: Literal["provider", "estimated"] | None = None
+    token_source: TokenSource | None = None
     context_utilisation: float | None = None
     hallucination_risk: float | None = None  # higher == more risk (plan §17)
     final_confidence: float | None = None
@@ -242,5 +246,12 @@ def model_label(profile: Profile) -> str:
 
 
 def code_label(manifest: RunManifest, length: int | None = None, dirty: str = "+dirty") -> str:
-    """Git sha of a run (cut to *length*), with *dirty* appended for a dirty tree."""
-    return manifest.git_sha[:length] + (dirty if manifest.git_dirty else "")
+    """Git sha of a run (cut to *length*), with *dirty* appended for a dirty tree.
+
+    A recorded tree fingerprint is included, so two different uncommitted
+    states of one commit do not look like the same code.
+    """
+    if not manifest.git_dirty:
+        return manifest.git_sha[:length]
+    tree = f".{manifest.tree_hash[:8]}" if manifest.tree_hash else ""
+    return manifest.git_sha[:length] + tree + dirty

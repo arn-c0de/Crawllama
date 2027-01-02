@@ -51,6 +51,13 @@ def test_privacy_refusal_language():
     ("Who was Ada Lovelace according to Wikipedia?", "Ada Lovelace"),
     ("Was ist Photosynthese?", "Photosynthese"),
     ("Alan Turing", "Alan Turing"),
+    ("Wann wurde die Berliner Mauer gebaut?", "Berliner Mauer"),
+    ("Wer schrieb den Steppenwolf?", "Steppenwolf"),
+    ("Laut Wikipedia: Wann wurde die NATO gegründet?", "NATO"),
+    ("How tall is the Eiffel Tower?", "Eiffel Tower"),
+    ("When did Nikola Tesla die?", "Nikola Tesla"),
+    ("When We Were Kings", "When We Were Kings"),
+    ("Die Verwandlung", "Die Verwandlung"),
 ])
 def test_clean_wiki_query(query, subject):
     assert clean_wiki_query(query) == subject
@@ -58,7 +65,7 @@ def test_clean_wiki_query(query, subject):
 
 def test_current_info_searches_get_the_year():
     year = str(date.today().year)
-    assert _with_current_year("neueste Python Version", "Was ist die neueste Python-Version?").endswith(year)
+    assert _with_current_year("Leitzins EZB", "Wie hoch ist der aktuelle Leitzins?").endswith(year)
     assert _with_current_year("Python 2024", "aktuelle Python-Version 2024") == "Python 2024"
     assert _with_current_year("Steppenwolf Autor", "Wer schrieb den Steppenwolf?") == "Steppenwolf Autor"
 
@@ -67,9 +74,7 @@ def test_no_tool_answers_directly_instead_of_empty_context_prompt():
     calls = {}
     agent = SimpleNamespace(
         tools=[SimpleNamespace(name="web_search")],
-        _is_prompt_injection_attempt=lambda q: False,
-        _is_connection_analysis=lambda q: False,
-        _query_direct=lambda q: calls.setdefault("direct", q) and "direct answer",
+        query_direct=lambda q: calls.setdefault("direct", q) and "direct answer",
     )
     flow = ToolsFlow(agent)
     flow.decide_which_tool = lambda q: None

@@ -20,6 +20,7 @@ gate); ``validate`` exits non-zero on any invalid fixture.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -27,10 +28,11 @@ from typing import Any
 
 from arena.drivers import known_drivers
 from arena.loader import ScenarioError, validate_all
-from arena.runner import ArenaRunner
+from arena.runner import ArenaRunner, progress_logger
 from arena.schema import Profile, code_label, dump_json
 from arena.scoring.backends import DEFAULT_JUDGE_URL
 from arena.store import DEFAULT_ARENA_ROOT, ArenaStore, write_secure
+from utils.tor_mode import TorError, verified_tor_scope
 
 # Built-in profiles usable by id without a file.
 _BUILTIN_PROFILES: dict[str, Profile] = {
@@ -43,8 +45,22 @@ def _resolve_profile(spec: str) -> Profile:
         return _BUILTIN_PROFILES[spec]
     path = Path(spec)
     if path.exists():
-        return Profile.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        try:
+            return Profile.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"invalid profile {spec}: {exc}") from exc
     raise SystemExit(f"unknown profile {spec!r} (built-ins: {sorted(_BUILTIN_PROFILES)}; or pass a JSON path)")
+
+
+def _resolve_profiles(specs: str) -> list[Profile]:
+    """All profiles of a comparison, checked before the first (long) run starts."""
+    profiles = [_resolve_profile(spec) for spec in _split_csv(specs)]
+    ids = [p.id for p in profiles]
+    if not ids:
+        raise SystemExit("--profiles names no profile")
+    if len(set(ids)) != len(ids):
+        raise SystemExit(f"profile ids must differ, got {ids}")
+    return profiles
 
 
 def _store(args: argparse.Namespace) -> ArenaStore:
@@ -115,11 +131,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     profile = _resolve_profile(args.profile)
     store = _store(args)
     runner = ArenaRunner(store)
+    # with --json, stdout is parsed by compare-sha; code under test may print
+    quiet = contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext()
     try:
-        manifest, results, summary = runner.run_suite(
-            args.suite, profile, seed=args.seed, persist=not args.no_store
-        )
-    except ScenarioError as exc:
+        with quiet:
+            manifest, results, summary = runner.run_suite(
+                args.suite, profile, seed=args.seed, persist=not args.no_store,
+                categories=_parse_areas(args.area), repeats=args.repeats,
+                progress=None if profile.provider == "mock" else progress_logger(_log_stderr),
+            )
+    except (ScenarioError, TorError) as exc:
         return _fail(exc)
 
     if args.json:
@@ -238,7 +259,7 @@ def _add_judge_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-cache", action="store_true", help="do not reuse cached judge verdicts")
     p.add_argument("--no-pointwise", action="store_true", help="pairwise only (halves judge calls)")
     p.add_argument("--min-margin", type=int, default=2,
-                   help="losses minus wins that count as a regression (default 2)")
+                   help="scenarios lost minus won that count as a regression (default 2)")
 
 
 def _eval_options(args: argparse.Namespace, **overrides: Any):
@@ -255,7 +276,8 @@ def _eval_options(args: argparse.Namespace, **overrides: Any):
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
-    from arena.eval import _answers, build_judge, judgements_dir, volatile_scenarios
+    from arena.drivers.live import live_network_config
+    from arena.eval import _answers, _inconclusive, build_judge, judgements_dir, unanswered, volatile_scenarios
     from arena.judging import judge_runs, to_json, to_markdown
     from arena.scoring.backends import JudgeBackendError
 
@@ -264,15 +286,16 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         return 2
     opts = _eval_options(args)
     try:
-        judge, stats = build_judge(opts, store)
         before_manifest, before_results = store.read_run(args.before)
         after_manifest, after_results = store.read_run(args.after)
-        report = judge_runs(
-            before_manifest, before_results, after_manifest, after_results, judge,
-            pointwise=opts.pointwise, min_margin=opts.min_margin, workers=opts.workers,
-            redact=opts.redact_answers, volatile=volatile_scenarios(),
-        )
-    except JudgeBackendError as exc:
+        with verified_tor_scope(live_network_config(before_manifest.profile, after_manifest.profile)):
+            judge, stats = build_judge(opts, store)
+            report = judge_runs(
+                before_manifest, before_results, after_manifest, after_results, judge,
+                pointwise=opts.pointwise, min_margin=opts.min_margin, workers=opts.workers,
+                redact=opts.redact_answers, volatile=volatile_scenarios(),
+            )
+    except (JudgeBackendError, TorError) as exc:
         return _fail(exc)
     report.judge_stats = stats.as_dict()
     if not report.scenarios:
@@ -286,10 +309,96 @@ def _cmd_judge(args: argparse.Namespace) -> int:
     else:
         print(to_markdown(report, _answers(before_results), _answers(after_results)))
     print(f"stored: {out_path}", file=sys.stderr)
-    return _gate_exit(args, report.regression)
+    _warn_uncalibrated(args, store, report)
+    inconclusive = _inconclusive(report, pointwise=opts.pointwise, has_baseline=True,
+                                 missing=unanswered(after_results))
+    if inconclusive:
+        print(f"inconclusive: {inconclusive}", file=sys.stderr)
+    return _judge_gate_exit(args, report.regression, bool(inconclusive))
+
+
+def _judge_gate_exit(args: argparse.Namespace, regressed: bool, inconclusive: bool) -> int:
+    """Like ``_gate_exit``, but a gate must not pass when (almost) nothing was judged."""
+    return _gate_exit(args, regressed) or (2 if args.gate and inconclusive else 0)
+
+
+def _warn_uncalibrated(args: argparse.Namespace, store: ArenaStore, report) -> None:
+    """A gate still works with an uncalibrated judge, but not silently."""
+    if not args.gate:
+        return
+    from arena.calibration_set import gate_warning
+
+    warning = gate_warning(store, report.judge_model, report.judge_prompt_version)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
+
+
+def _write_calibration_samples(args: argparse.Namespace, store: ArenaStore, path: Path) -> int:
+    """``judge-calibrate --from-runs``: collect answers to label into a new sample file."""
+    from arena import calibration_set as cs
+
+    if path.exists():  # may hold labels
+        print(f"{path} exists; choose another file with --samples", file=sys.stderr)
+        return 2
+    run_ids = _split_csv(args.from_runs)
+    if not _runs_complete(store, *run_ids):
+        return 2
+    entries = cs.build_samples([store.read_run(r)[1] for r in run_ids], args.limit)
+    if not entries:
+        print("these runs contain no answers to label", file=sys.stderr)
+        return 2
+    cs.write_entries(path, entries)
+    print(f"{len(entries)} answers written to {path}; label them with: arena judge-calibrate --label")
+    return 0
+
+
+def _label_calibration_samples(path: Path) -> int:
+    """``judge-calibrate --label``: ask for a label per answer until done or stopped."""
+    from arena import calibration_set as cs
+    from utils.patterns import strip_control_chars
+
+    try:
+        left = cs.label_entries(path, input, lambda text: print(strip_control_chars(text)))
+    except (EOFError, KeyboardInterrupt):
+        print("\nstopped; labels given so far are saved")
+        return 0
+    print(f"{left} answers still without a label")
+    return 0
+
+
+def _cmd_judge_calibrate(args: argparse.Namespace) -> int:
+    from arena import calibration_set as cs
+    from arena.eval import build_judge
+    from arena.scoring.backends import JudgeBackendError
+    from arena.scoring.calibration import calibrate
+
+    store = _store(args)
+    path = Path(args.samples) if args.samples else cs.calibration_dir(store) / "samples.json"
+    try:
+        if args.from_runs:
+            return _write_calibration_samples(args, store, path)
+        if args.label:
+            return _label_calibration_samples(path)
+        samples = cs.labelled(cs.read_entries(path))
+        if not samples:
+            print(f"{path} has no labels yet; use --label", file=sys.stderr)
+            return 2
+        judge, _stats = build_judge(_eval_options(args), store)
+        result = calibrate(judge, samples, workers=args.workers)
+    except (JudgeBackendError, ValueError) as exc:
+        return _fail(exc)
+    stored = cs.save_result(store, result)
+    print(f"judge {result.judge_model} (prompt {result.prompt_version}): agreement {result.agreement:.0%} "
+          f"on {result.sample_count} answers, {result.failures} failed calls")
+    print(f"good rated bad: {result.confusion['good_bad']}, bad rated good: {result.confusion['bad_good']}")
+    print("calibrated" if result.calibrated else
+          f"NOT calibrated (needs {result.threshold:.0%} agreement, both labels and no failed calls)")
+    print(f"stored: {stored}", file=sys.stderr)
+    return 0 if result.calibrated else 1
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
+    from arena.drivers.live import live_network_config
     from arena.eval import run_eval, summary_lines
     from arena.scoring.backends import JudgeBackendError
 
@@ -307,8 +416,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         repeats=args.repeats, baseline=args.baseline, run_id=args.run, promote=args.promote, seed=args.seed,
     )
     try:
-        outcome = run_eval(profile, opts, store, log=_log_stderr)
-    except (JudgeBackendError, ScenarioError, ValueError) as exc:
+        with verified_tor_scope(live_network_config(profile)):
+            outcome = run_eval(profile, opts, store, log=_log_stderr)
+    except (JudgeBackendError, ScenarioError, TorError, ValueError) as exc:
         return _fail(exc)
     if args.format == "json":
         from arena.judging import to_json
@@ -316,10 +426,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         print(to_json(outcome.report))
     else:
         print("\n".join(summary_lines(outcome)))
-    if args.gate and outcome.regression:
-        return 1
-    # a gate must not pass on a report in which (almost) nothing was judged
-    return 2 if (args.gate and outcome.inconclusive) else 0
+    _warn_uncalibrated(args, store, outcome.report)
+    return _judge_gate_exit(args, outcome.regression, outcome.inconclusive)
 
 
 def _cmd_baseline(args: argparse.Namespace) -> int:
@@ -354,10 +462,11 @@ def _cmd_evals(args: argparse.Namespace) -> int:
             rep = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        after = rep.get("after_run_id", "")
-        if not store.is_complete(after):
+        after = rep.get("after_run_id", "") if isinstance(rep, dict) else ""
+        try:
+            m = store.read_manifest(after)
+        except (OSError, ValueError):  # deleted, incomplete or unreadable run
             continue
-        m = store.read_manifest(after)
         if args.suite and m.suite_id != args.suite:
             continue
         rows.append((m.created_at, m, rep))
@@ -382,27 +491,35 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     Every profile is graded pointwise on the same rubric (no baseline), so the
     scores are directly comparable across models and parameter variants.
     """
+    from arena.drivers.live import live_network_config
     from arena.eval import build_judge, volatile_scenarios
     from arena.judging import judge_runs
     from arena.scoring.backends import JudgeBackendError
 
+    if args.no_pointwise:
+        print("tune ranks by pointwise score; --no-pointwise does not apply", file=sys.stderr)
+        return 2
+    profiles = _resolve_profiles(args.profiles)
     store = _store(args)
     log = _log_stderr
     opts = _eval_options(args, suite=args.suite, areas=_parse_areas(args.area),
                          repeats=args.repeats, seed=args.seed)
-    rows = []
-    for spec in _split_csv(args.profiles):
-        profile = _resolve_profile(spec)
+    rows: list[tuple] = []
+    for profile in profiles:
         log(f"running {args.suite!r} with {profile.id}")
         try:
-            manifest, results, summary = ArenaRunner(store).run_suite(
-                args.suite, profile, seed=args.seed, categories=opts.areas, repeats=opts.repeats)
-            judge, _stats = build_judge(opts, store)
-            rep = judge_runs(None, None, manifest, results, judge, workers=opts.workers,
-                             pointwise=opts.pointwise, min_margin=opts.min_margin, seed=opts.seed,
-                             redact=opts.redact_answers, volatile=volatile_scenarios())
-        except (JudgeBackendError, ScenarioError) as exc:
-            print(f"ERROR ({spec}): {exc}", file=sys.stderr)
+            with verified_tor_scope(live_network_config(profile)):
+                judge, _stats = build_judge(opts, store)  # first: a missing judge must not cost a run
+                manifest, results, summary = ArenaRunner(store).run_suite(
+                    args.suite, profile, seed=args.seed, categories=opts.areas, repeats=opts.repeats,
+                    progress=progress_logger(log))
+                rep = judge_runs(None, None, manifest, results, judge, workers=opts.workers,
+                                 pointwise=opts.pointwise, min_margin=opts.min_margin, seed=opts.seed,
+                                 redact=opts.redact_answers, volatile=volatile_scenarios())
+        except (JudgeBackendError, ScenarioError, TorError) as exc:
+            print(f"ERROR ({profile.id}): {exc}", file=sys.stderr)
+            if rows:  # keep what the finished profiles already cost
+                _print_tune_table(args.suite, rows)
             return 2
         rows.append((profile.id, manifest.run_id, rep, summary.mean_latency_ms / 1000,
                      summary.passed, summary.scenario_count))
@@ -441,13 +558,11 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
     store = _store(args)
     runner = ArenaRunner(store)
     runs_by_profile: dict = {}
-    for spec in _split_csv(args.profiles):
-        profile = _resolve_profile(spec)
+    for profile in _resolve_profiles(args.profiles):
         try:
             manifest, results, _ = runner.run_suite(args.suite, profile, seed=args.seed, persist=not args.no_store)
-        except ScenarioError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 2
+        except (ScenarioError, TorError) as exc:
+            return _fail(exc)
         runs_by_profile[profile.id] = (manifest, results)
 
     report = run_tournament(args.suite, runs_by_profile)
@@ -504,8 +619,8 @@ def _add_seed_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=0)
 
 
-def _add_gate_arg(p: argparse.ArgumentParser, help: str = "exit non-zero on regression") -> None:
-    p.add_argument("--gate", action="store_true", help=help)
+def _add_gate_arg(p: argparse.ArgumentParser, help_text: str = "exit non-zero on regression") -> None:
+    p.add_argument("--gate", action="store_true", help=help_text)
 
 
 def _add_format_arg(p: argparse.ArgumentParser) -> None:
@@ -523,6 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run a suite against a profile")
     run.add_argument("--suite", required=True)
     run.add_argument("--profile", required=True, help="built-in id (e.g. mock) or path to a profile JSON")
+    run.add_argument("--area", help="comma-separated categories to run (e.g. session,code)")
+    run.add_argument("--repeats", type=int, default=None, help="override every scenario's repeats")
     _add_seed_arg(run)
     run.add_argument("--no-store", action="store_true", help="do not persist the run")
     run.add_argument("--json", action="store_true", help="print the summary as JSON")
@@ -572,6 +689,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_format_arg(jdg)
     jdg.set_defaults(func=_cmd_judge)
 
+    cal = sub.add_parser("judge-calibrate", help="measure how well the judge agrees with answers you labelled")
+    step = cal.add_mutually_exclusive_group()
+    step.add_argument("--from-runs", help="comma-separated run ids: write their answers to the sample file")
+    step.add_argument("--label", action="store_true", help="label the answers of the sample file one by one")
+    cal.add_argument("--samples", help="sample file (default data/arena/calibration/samples.json)")
+    cal.add_argument("--limit", type=int, default=24, help="answers taken by --from-runs (default 24)")
+    _add_judge_args(cal)
+    cal.set_defaults(func=_cmd_judge_calibrate)
+
     ev = sub.add_parser("eval", help="run a live suite, compare with the baseline, judge, report")
     ev.add_argument("--profile", help="profile JSON to run (e.g. arena/scenarios/profiles/ollama-qwen3-4b.json)")
     ev.add_argument("--run", help="judge this existing run instead of running the suite")
@@ -606,7 +732,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cov = sub.add_parser("coverage", help="capability coverage report")
     _add_format_arg(cov)
-    _add_gate_arg(cov, help="exit non-zero if any required capability is uncovered")
+    _add_gate_arg(cov, help_text="exit non-zero if any required capability is uncovered")
     cov.set_defaults(func=_cmd_coverage)
 
     tour = sub.add_parser("tournament", help="run a suite across profiles and rank them")
@@ -631,8 +757,33 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt as exc:
+        print(str(exc) or "interrupted", file=sys.stderr)
+        return 130
+
+
+def _main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    judges = {"judge", "judge-calibrate", "eval", "tune"}
+    if args.command in judges | {"run", "tournament", "compare-sha"}:
+        from dotenv import load_dotenv
+
+        from arena.drivers.live import _REPO_ROOT, _load_base_config
+        from utils.tor_mode import is_tor_enabled, load_tor_config
+
+        load_dotenv(_REPO_ROOT / ".env")
+        try:
+            if args.command == "compare-sha" and args.profile != "mock":
+                if is_tor_enabled() or load_tor_config(_load_base_config()).enabled:
+                    return _fail(RuntimeError("Live worktree comparisons are unavailable in Tor mode"))
+            if args.command == "judge-calibrate" and not (args.from_runs or args.label):
+                with verified_tor_scope(_load_base_config()):
+                    return args.func(args)
+        except TorError as exc:
+            return _fail(exc)
     return args.func(args)
 
 

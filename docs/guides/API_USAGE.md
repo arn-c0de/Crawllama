@@ -12,6 +12,8 @@ REST API reference with examples. Hardening details are in the [API Security Gui
 - [Endpoints](#endpoints)
   - [Health & Info](#health--info)
   - [Query Endpoints](#query-endpoints)
+  - [Web UI and Chats](#web-ui-and-chats)
+  - [Local Documents](#local-documents)
   - [Memory Store](#memory-store)
   - [Cache Management](#cache-management)
   - [Session Management](#session-management)
@@ -32,13 +34,14 @@ REST API reference with examples. Hardening details are in the [API Security Gui
 ./run_api.sh                          # Linux/macOS
 run_api.bat                           # Windows
 uv run --extra api python app.py      # manually
+./run_api.sh --no-ui                  # REST API only, without the web UI
 ```
 
 The server binds to `127.0.0.1:8000` by default (change it with `CRAWLLAMA_HOST` / `CRAWLLAMA_PORT`).
 
-- Web interface: http://localhost:8000
-- Swagger UI: http://localhost:8000/docs
-- ReDoc: http://localhost:8000/redoc
+- Web interface: http://localhost:8000 (with `--no-ui` or `CRAWLLAMA_NO_UI=true`, `/` returns the API information as JSON and `/static` is not served; all API endpoints stay available)
+- Local API reference: http://localhost:8000/docs (`/redoc` also opens the reference)
+- OpenAPI JSON for API clients: http://localhost:8000/openapi.json
 
 Outside development mode, `RATE_LIMIT_SECRET` must be set in `.env` or the server refuses to start. Use HTTPS in production.
 
@@ -191,9 +194,55 @@ The [Adaptive Hopping System](ADAPTIVE_HOPS.md) selects the agent by query compl
 | `force_complexity` | string | `null` | `low`, `mid` or `high`; overrides the automatic detection |
 | `enable_escalation` | boolean | `true` | Allow escalation to a stronger agent |
 
-**Response:** `answer`, `confidence`, `strategy` (`complexity`, `agent_type`, `use_multihop`, `use_tools`, `max_hops`, `reasoning`) and `metadata` (`complexity_analysis`, `resource_status`, `attempts`, `escalation_history`, `elapsed_time`, optionally `fallback`). Multi-hop answers also fill `steps`, `search_queries` and `reasoning_path`.
+**Response:** `answer`, `confidence`, `strategy` (`complexity`, `agent_type`, `use_multihop`, `use_tools`, `max_hops`, `reasoning`) and `metadata` (`complexity_analysis`, `resource_status`, `attempts`, `escalation_history`, `elapsed_time`, optionally `fallback` and `degraded`: the computer was busy and a simpler strategy was used). Multi-hop answers also fill `steps`, `search_queries` and `reasoning_path`.
 
 ---
+
+### Web UI and Chats
+
+The web UI at `/` uses these endpoints. Chats belong to the calling principal.
+Run the web UI and `/chats` on a single API worker. Live answers, stream reconnections and stop requests use the same process. The bundled launcher uses one worker. For a custom deployment, use `uvicorn app:app --workers 1` and direct all chat requests to that instance.
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `GET /chats` | any | List chats, newest first |
+| `GET /chats/search?q=text` | any | Find chats by the text of their messages |
+| `POST /chats` | user | Create an empty chat |
+| `GET /chats/{id}` | any | Chat with all messages |
+| `PATCH /chats/{id}` | user | Change `title` or `pinned` |
+| `DELETE /chats/{id}`, `DELETE /chats` | user | Delete one or all chats |
+| `POST /chats/{id}/messages` | user | Ask a question (streamed, see below) |
+| `GET /chats/{id}/events` | any | Follow an answer in progress |
+| `POST /chats/{id}/stop` | user | Stop an answer. An Ollama call ends at once, a download or cloud request finishes first |
+| `POST /chats/{id}/clear` | user | Remove messages and context |
+| `GET /chats/{id}/context` | any | Context usage |
+| `GET /chats/{id}/messages/{message_id}/report?format=md` | any | Export an answer (`md` or `txt`) |
+| `GET /webui/state` | any | Role, model and version for the page |
+| `GET /webui/system` | any | Load of the computer and uptime; does not wait for an answer in progress |
+| `GET /webui/models`, `POST /webui/model` | admin | List or switch models |
+| `POST /webui/model/unload` | admin | Free the memory of the Ollama model |
+| `GET /webui/settings`, `PUT /webui/settings` | admin | Read or change settings in `config.json` |
+| `POST /webui/restart` | admin | Load `config.json` again and restart agents and plugins |
+| `POST /webui/plugin-command` | admin | Run a plugin command |
+| `GET /webui/osint-terms`, `POST /webui/osint-terms/accept` | any / admin | Terms of use for OSINT lookups |
+
+`POST /chats/{id}/messages` takes `text`, `mode` (`auto`, `low`, `mid`, `high`, `offline`) and optionally `replace_from`, the ID of an earlier question that is replaced together with everything after it. The reply is newline-delimited JSON: `user`, then `step` and `draft` events, then `done` with the saved answer, or `error`. Empty lines keep the connection open. With Ollama, `draft` carries the next piece of the unchecked answer in `text`; `reset: true` means it replaces the draft so far. The checked answer arrives complete in `done`, and it is saved even if the client disconnects.
+
+### Local Documents
+
+Text documents for the local document search. All users of the installation share them: everyone who may ask questions can get answers from them. All endpoints need the admin role.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /documents` | List documents with `passages`, `characters` and `added` |
+| `POST /documents` | Add a document: `{"name": "notes.md", "text": "..."}` |
+| `DELETE /documents` | Delete a document: `{"name": "notes.md"}` |
+
+A document with the same name replaces the earlier one. One request takes up to 40,000 characters within the 128 KiB request body limit. For longer text, send up to 100 parts in order using `part` (from 0) and `parts`. Include the `upload` ID from the first response with later parts. The same admin can resend an accepted part with identical text.
+
+An unfinished upload is hidden from search and document lists. The old version stays searchable until the final part and replacement commit together. Only the admin who started the upload can cancel it using `DELETE` with `name` and `upload`. The upload API counts published and staged passages against a combined limit of 50,000. It allows eight unfinished uploads, which expire after one hour of inactivity.
+
+The first document downloads the embedding model (about 83 MB) unless it is already on the computer.
 
 ### Memory Store
 
@@ -443,6 +492,7 @@ query();
 | `AUTH_FAILURE_LIMIT` | `20` | Failed logins per minute and IP address |
 | `ALLOWED_ORIGINS` | localhost ports 3000 and 8000 | Comma-separated CORS origins; `*` is ignored |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Accepted `Host` values; `*` stops the startup |
+| `CRAWLLAMA_NO_UI` | `false` | `true` serves only the REST API, like `--no-ui` |
 | `CRAWLLAMA_HOST`, `CRAWLLAMA_PORT` | `127.0.0.1`, `8000` | Bind address; `HOST` and `PORT` are fallbacks |
 | `CRAWLLAMA_DEV_MODE` | `false` | See [Development Mode](#development-mode) |
 | `SECURITY_STRICT_MODE` | `false` | Refuse to start on security configuration issues |
@@ -457,7 +507,7 @@ See [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) for all settings.
 
 | Problem | Check |
 |---------|-------|
-| API does not start | `RATE_LIMIT_SECRET` is set; port 8000 is free; `config.json` is valid; Tor is reachable if Tor mode is on; see the log |
+| API does not start | `RATE_LIMIT_SECRET` is set; example values for the key or secret were replaced; port 8000 is free; `config.json` is valid; Tor is reachable if Tor mode is on; see the log |
 | `401` | `X-API-Key` header is set and the key has not expired |
 | `403` | `Origin` header, CSRF token and role (`GET /admin/roles/me`) |
 | `429` | Wait, or raise `RATE_LIMIT`. Per-endpoint Redis limits are fixed in `utils/redis_rate_limiter.py` |

@@ -92,3 +92,14 @@ def test_multi_aspect_search_keeps_its_result_keys():
         "combined_result", "aspect_results", "errors", "elapsed_time", "aspects_completed", "total_aspects",
     ]
     assert timed["aspects_completed"] == 1 and timed["total_aspects"] == 1
+
+
+def test_sanitize_for_output_blocks_every_scheme_in_one_pass():
+    text = "JavaScript:alert(1) data:x VBSCRIPT:y ms-its:z jar:file:about:res:mhtml: metadata: a<b"
+    assert content_sanitizer.sanitize_for_output(text) == (
+        "blocked:alert(1) blocked:x blocked:y blocked:z blocked:blocked:blocked:blocked:blocked: metablocked: a&lt;b"
+    )
+    # The replacement never forms a new scheme, so a second pass changes nothing.
+    once = content_sanitizer.sanitize_for_output("javajavascript:script:")
+    assert once == "javablocked:script:"
+    assert content_sanitizer._DANGEROUS_PROTOCOL_RE.sub("blocked:", once) == once

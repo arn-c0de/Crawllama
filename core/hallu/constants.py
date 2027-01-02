@@ -52,9 +52,8 @@ FACTUAL_CLAIM_PATTERNS = [
 CITATION_PATTERNS = [
     r'\b(according to|as reported by|studies show|research indicates)\b',
     r'\b(Source|Reference|Citation):',
-    # Numbered "[1]" markers are the citation style the prompts ask for, so
-    # only bare "(2019)"-style references are treated as suspicious.
-    r'\(\d{4}\)',
+    # Numbered "[1]" markers are the citation style the prompts ask for, and
+    # "(2019)" is nearly always a date, so neither is suspicious.
 ]
 
 # Patterns for overly specific information that should be backed by context.
@@ -89,9 +88,12 @@ MAX_REPORTED_UNVERIFIED_CLAIMS = 3  # claims listed in an "unverified_facts" vio
 
 # --- Confidence score ----------------------------------------------------------
 # Share of the missing context alignment that is added to the score.
-CONTEXT_ALIGNMENT_PENALTY_WEIGHT = 0.4
+CONTEXT_ALIGNMENT_PENALTY_WEIGHT = 0.3
 # Unique-word ratio below which a response counts as repetitive.
 REPETITION_SCORE_THRESHOLD = 0.5
+# Measured per block of this many words: over a whole text the ratio falls with
+# its length, so every long answer looked repetitive.
+REPETITION_BLOCK_WORDS = 100
 REPETITION_PENALTY = 0.2
 # Vague-language score above which hedging is penalised.
 VAGUE_LANGUAGE_THRESHOLD = 0.7

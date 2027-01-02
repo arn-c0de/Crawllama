@@ -4,6 +4,7 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 """
 import logging
 
+from core.agent.session import AgentHost
 from core.osint.formatting import format_phone_intelligence
 from core.robustness import safe_execute
 from tools.search_options import MAX_PARALLEL_SEARCHES, search_options
@@ -24,6 +25,8 @@ _PHONE_TYPE_LABELS = {
 
 
 class PhoneOSINTMixin:
+    agent: AgentHost  # set by OSINTFlow.__init__
+
     def _process_phone_intelligence(self, phone: str, phone_intel) -> list:
         logger.info(f"Processing phone intelligence: {pii_log_id(phone, 'phone')}")
         success, phone_result = safe_execute(phone_intel.analyze_phone, phone, default=None, log_error=True)

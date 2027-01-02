@@ -13,6 +13,7 @@ import logging
 import re
 
 from core.osint._common import weighted_confidence
+from core.osint.formatting import format_phone_intelligence
 from utils.validators import sanitize_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -123,6 +124,14 @@ class PhoneIntelligence:
         logger.info(f"Phone analysis complete: {sanitize_for_logging(phone, 'generic')} (confidence: {results['confidence']:.2f})")
         return results
 
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point."""
+        return self.analyze_phone(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return "\n".join(format_phone_intelligence(result))
+
     @staticmethod
     def _empty_result(phone: str, region: str | None) -> dict:
         """Result skeleton for a number that has not (yet) been validated."""
@@ -189,7 +198,7 @@ class PhoneIntelligence:
             # Get country/location
             results['country'] = (
                 geocoder.country_name_for_number(parsed, 'en')
-                or geocoder.region_code_for_number(parsed)  # e.g. toll-free numbers
+                or phonenumbers.region_code_for_number(parsed)  # e.g. toll-free numbers
             )
             # The area of a landline; for other numbers only the country again
             area = geocoder.description_for_number(parsed, 'en')
@@ -303,10 +312,11 @@ class PhoneIntelligence:
             '0301234567'
         """
         # Remove everything except digits and +
-        main_number = re.split(r"\s*(?:ext(?:ension)?\.?|x|#)\s*\d+\s*$", phone, flags=re.I)[0]
+        main_number = re.split(r"\s*(?:ext(?:ension)?\.?|x|#)\s*\d+\s*$", phone, flags=re.IGNORECASE)[0]
         normalized = re.sub(r'[^\d+]', '', main_number)
         # "0049..." is the international dialing prefix for "+49..."
-        if normalized.startswith('00'):
+        # (no country code starts with 0: "0000000" is not "+00000")
+        if re.match(r'00[1-9]', normalized):
             normalized = '+' + normalized[2:]
         return normalized
 
@@ -507,28 +517,3 @@ class PhoneIntelligence:
             (results['carrier'], 0.2),           # only with phonenumbers library
             (results['type'] != 'unknown', 0.2),
         ])
-
-    def search_phone_online(self, phone: str, max_results: int = 5) -> list[dict]:
-        """
-        Search for phone number across online sources.
-
-        Args:
-            phone: Phone number
-            max_results: Maximum results
-
-        Returns:
-            List of found mentions
-
-        Note:
-            Placeholder for future implementation
-        """
-        logger.info(f"Searching online for phone: {sanitize_for_logging(phone, 'generic')}")
-
-        # Placeholder - would search:
-        # - Various phone lookup services
-        # - Social media (if public)
-        # - Business directories
-        # - Respecting rate limits and privacy laws
-
-        logger.warning("Phone online search not yet implemented")
-        return []

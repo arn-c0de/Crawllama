@@ -1,15 +1,14 @@
 """Text cleaning and processing utilities."""
 import logging
-import os
 import re
 import warnings
 from functools import lru_cache
 
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
+from bs4.element import PageElement
 
 from utils.patterns import EMAIL_RE, HTML_PARSER, has_min_phone_digits
 from utils.tokens import CHARS_PER_TOKEN, rough_token_count
-from utils.units import mb_to_bytes
 
 logger = logging.getLogger("crawllama")
 
@@ -28,10 +27,14 @@ _SLASH_PHONE = re.compile(
     r"(?:[- ]\d{2,5}(?!\d|[.:/]\d)){0,4}"
 )
 
-_URL_RE = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
+# Loose phone patterns, tried on the text left over by _SLASH_PHONE
+_PHONE_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    r'\+?\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}',
+    r'\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}',
+    r'\d{4,5}[-.\s]?\d{4,}',
+))
 
-# Default size limit for DOCX text extraction
-_MAX_DOCUMENT_SIZE_MB = 20
+_URL_RE = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
 
 _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li",
                          "article", "footer", "header", "address", "div"})
@@ -46,7 +49,7 @@ def parse_html(html: str | BeautifulSoup) -> BeautifulSoup:
 def _block_text(soup: BeautifulSoup) -> list[str]:
     """Collect consecutive text runs in document order, filtering by enclosing block size."""
     runs: list[tuple[int, list[str]]] = []
-    stack = [(soup, -1)]
+    stack: list[tuple[PageElement, int]] = [(soup, -1)]
     lengths: list[int] = []
     while stack:
         node, block = stack.pop()
@@ -58,7 +61,9 @@ def _block_text(soup: BeautifulSoup) -> list[str]:
                         runs.append((block, []))
                     runs[-1][1].append(text)
             continue
-        if isinstance(node, Tag) and node.name in _BLOCK_TAGS:
+        if not isinstance(node, Tag):
+            continue
+        if node.name in _BLOCK_TAGS:
             block = len(lengths)
             lengths.append(0)
         stack.extend((child, block) for child in reversed(node.contents))
@@ -104,6 +109,7 @@ class TextCleaner:
             model_name: Model name for tokenizer selection (for token-based operations)
         """
         self.model_name = model_name
+        self.encoding: tiktoken.Encoding | None
         
         # Initialize tokenizer if tiktoken is available
         if TIKTOKEN_AVAILABLE:
@@ -251,9 +257,7 @@ class TextCleaner:
         text = re.sub(r'\n\s*\n+', '\n\n', text)
         
         # Remove leading/trailing whitespace
-        text = text.strip()
-        
-        return text
+        return text.strip()
     
     def extract_contact_info(self, html: str | BeautifulSoup) -> dict:
         """
@@ -270,7 +274,7 @@ class TextCleaner:
         # "Impressum" became the address "info@firma.deImpressum").
         text = soup.get_text(" ")
         
-        contact_info = {
+        contact_info: dict[str, list[str]] = {
             "emails": [],
             "phones": [],
             "addresses": []
@@ -282,18 +286,13 @@ class TextCleaner:
         contact_info["emails"] = list(dict.fromkeys(emails))
         
         # Extract phone numbers
-        phone_patterns = [
-            r'\+?\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}',
-            r'\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}',
-            r'\d{4,5}[-.\s]?\d{4,}'
-        ]
         # The patterns overlap; keep the longest match at each place, so that
         # "+49 30 12345678" does not also yield "12345678"
         slash_matches = list(_SLASH_PHONE.finditer(text))
         # Hidden from the loose patterns, which would join them with what follows
         rest = _SLASH_PHONE.sub(lambda m: "|" * len(m.group(0)), text)
         matches = sorted(
-            [*slash_matches, *(m for pattern in phone_patterns for m in re.finditer(pattern, rest))],
+            [*slash_matches, *(m for pattern in _PHONE_PATTERNS for m in pattern.finditer(rest))],
             key=lambda m: (m.start(), -m.end()),
         )
         phones = []
@@ -361,32 +360,6 @@ def clean_whitespace(text: str) -> str:
     """
     _warn_deprecated("clean_whitespace", "clean_whitespace")
     return get_text_cleaner().clean_whitespace(text)
-
-
-# ============================================================================
-# DOCX extraction (kept as a standalone function)
-# ============================================================================
-
-
-def extract_text_from_docx(docx_path: str, max_size_mb: int = _MAX_DOCUMENT_SIZE_MB) -> str:
-    """
-    Extract text from a DOCX file using python-docx.
-    
-    Args:
-        docx_path: Path to DOCX file
-        max_size_mb: Maximum file size in MB
-        
-    Returns:
-        Extracted text content
-    """
-    if os.path.getsize(docx_path) > mb_to_bytes(max_size_mb):
-        raise RuntimeError(f"DOCX too large (>{max_size_mb}MB).")
-    try:
-        import docx  # type: ignore
-    except ImportError:
-        raise RuntimeError("python-docx not installed. Please add to requirements.txt.") from None
-    doc = docx.Document(docx_path)
-    return "\n".join([para.text for para in doc.paragraphs])
 
 
 def truncate_at_word(text: str, max_chars: int, *, rstrip: bool = False, ellipsis: str = "...") -> str:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from core import telemetry
+from core.llm_protocol import LLMClient
 from core.model_registry import (
     DEFAULT_OLLAMA_BASE_URL,
     claude_accepts_sampling_params,
@@ -17,8 +18,8 @@ from core.model_registry import (
     provider_name,
 )
 from core.ollama_response import retry_budget
-from core.prompt_budget import compute_token_budgets, fit_messages_to_budget
-from utils.tor_mode import sdk_http_client
+from core.prompt_budget import compute_token_budgets, fit_messages_to_budget, redact_message_urls
+from utils.sanitize import redact_urls_in_text
 
 logger = logging.getLogger("crawllama")
 
@@ -82,17 +83,19 @@ def _emit_anthropic_usage(response: Any, request_model: str, started_ns: int) ->
 
 
 class BaseLLMClient(ABC):
-    """Abstract base class for LLM clients."""
+    """Abstract base class of the cloud clients.
+
+    Code that accepts any client, including Ollama, annotates it as
+    :class:`core.llm_protocol.LLMClient`.
+    """
 
     @abstractmethod
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
-        pass
 
     @abstractmethod
     def chat(self, messages: list, **kwargs) -> str:
         """Chat completion with message history."""
-        pass
 
 
 class _CloudSDKClient(BaseLLMClient):
@@ -144,13 +147,15 @@ class _CloudSDKClient(BaseLLMClient):
         )
 
         try:
-            sdk_cls = getattr(importlib.import_module(self.sdk_module), self.sdk_class)
+            sdk_module = importlib.import_module(self.sdk_module)
+            sdk_cls = getattr(sdk_module, self.sdk_class)
         except ImportError:
             raise ImportError(
                 f"{self.sdk_module} package not installed. Run: pip install {self.sdk_module}"
             ) from None
-        # In Tor mode, route SDK traffic through the Tor SOCKS proxy
-        self.client = sdk_cls(api_key=self.api_key, http_client=sdk_http_client())
+        from core.cloud_http import create_cloud_sdk
+
+        self.client = create_cloud_sdk(sdk_cls, sdk_module.DefaultHttpxClient, api_key=self.api_key)
         logger.info(
             f"{self.display_name} client initialized: {self.model} "
             f"(context_window={self.context_window})"
@@ -166,6 +171,7 @@ class _CloudSDKClient(BaseLLMClient):
         """Reserve the same number of output tokens that the SDK will request."""
         limit = options.get("max_tokens", self.max_tokens)
         reserve = self.max_tokens if limit is None else limit
+        messages = [redact_message_urls(message) for message in messages]
         return {
             "model": self.model,
             "max_tokens": limit,
@@ -176,7 +182,7 @@ class _CloudSDKClient(BaseLLMClient):
 class _OpenAICompatibleClient(_CloudSDKClient):
     """Chat-completions API shared by OpenAI and Groq."""
 
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
         messages = []
         if system_prompt:
@@ -235,7 +241,7 @@ class AnthropicClient(_CloudSDKClient):
     sdk_class = "Anthropic"
     default_model = default_model_for("anthropic")
 
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
         messages = [{"role": "user", "content": prompt}]
         return self.chat(messages, system_prompt=system_prompt, **kwargs)
@@ -248,6 +254,8 @@ class AnthropicClient(_CloudSDKClient):
         of a few tokens would be used up before the first word of the answer.
         """
         thinks = claude_thinks_by_default(self.model)
+        if system_prompt:
+            system_prompt = redact_urls_in_text(system_prompt, for_sharing=True)
         decision = thinks and kwargs.get("purpose") == "decision"
         if decision:
             kwargs.pop("max_tokens", None)
@@ -288,7 +296,7 @@ class AnthropicClient(_CloudSDKClient):
         return text, getattr(response, "stop_reason", None)
 
 
-def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:
+def get_llm_client(provider: str, **kwargs) -> LLMClient:
     """
     Factory function to get LLM client by provider name.
 
@@ -307,15 +315,14 @@ def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:
 
     if provider == "openai":
         return OpenAIClient(**kwargs)
-    elif provider == "anthropic":
+    if provider == "anthropic":
         return AnthropicClient(**kwargs)
-    elif provider == "groq":
+    if provider == "groq":
         return GroqClient(**kwargs)
-    elif provider == "ollama":
+    if provider == "ollama":
         from core.llm_client import OllamaClient
         return OllamaClient(**kwargs)
-    else:
-        raise ValueError(f"Unknown provider: {provider}. Supported: openai, anthropic, groq, ollama")
+    raise ValueError(f"Unknown provider: {provider}. Supported: openai, anthropic, groq, ollama")
 
 
 def create_llm_client_from_config(
@@ -324,7 +331,7 @@ def create_llm_client_from_config(
     model: str | None = None,
     max_tokens: int | None = None,
     context_window: int | None = None,
-) -> BaseLLMClient:
+) -> LLMClient:
     """Create an Ollama or cloud LLM client from a config "llm" section.
 
     This is the single place that knows how to turn configuration into a
@@ -377,7 +384,7 @@ def create_llm_client_from_config(
     return get_llm_client(provider, **kwargs)
 
 
-def apply_hallucination_config(client: BaseLLMClient, config: dict[str, Any]) -> None:
+def apply_hallucination_config(client: LLMClient, config: dict[str, Any]) -> None:
     """Turn on answer checking if the "hallucination_detection" section enables it.
 
     Only the Ollama client has the check; cloud clients ignore the section.
@@ -395,7 +402,7 @@ def apply_hallucination_config(client: BaseLLMClient, config: dict[str, Any]) ->
 class BudgetedLLM(NamedTuple):
     """An LLM client together with the token budgets it was built with."""
 
-    client: BaseLLMClient
+    client: LLMClient
     provider: str  # as configured (not lower-cased)
     model_name: str
     context_window: int

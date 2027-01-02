@@ -73,13 +73,14 @@ def test_confirm(monkeypatch, answer, expected):
 
 def test_ask_toggle_only_writes_on_change(monkeypatch):
     monkeypatch.setattr(ui.Prompt, "ask", lambda *a, **k: "n")
+    toggle = settings_editor.Setting("enabled", "Thing", prompt="Enable?", default=True)
     section = {"enabled": True}
-    settings_editor._ask_toggle(section, "enabled", "Enable?", "Thing")
+    settings_editor._edit_toggle(section, toggle)
     assert section == {"enabled": False}
 
     untouched = {}
     monkeypatch.setattr(ui.Prompt, "ask", lambda *a, **k: "y")
-    settings_editor._ask_toggle(untouched, "enabled", "Enable?", "Thing")
+    settings_editor._edit_toggle(untouched, toggle)
     assert untouched == {}
 
 
@@ -90,13 +91,13 @@ def test_show_settings_renders_every_overview_row(monkeypatch):
     table = printed[1]
     labels = list(table.columns[1].cells)
     values = list(table.columns[2].cells)
-    assert len(labels) == sum(len(rows) for _, _, rows in settings_editor._SETTINGS_OVERVIEW)
+    assert len(labels) == sum(len(category.settings) for category in settings_editor.SETTINGS)
     assert values[0] == "ollama" and values[1] == "m"
-    assert values[labels.index("Embedding Model")] == "ChromaDB built-in (all-MiniLM-L6-v2)"
+    assert values[labels.index("Embedding Model")] == "Local ONNX (all-MiniLM-L6-v2)"
     assert values[labels.index("TTL Hours")] == "N/A"
 
 
-def test_prune_idle_keys_only_above_the_tracking_limit():
+def test_prune_idle_keys_at_the_tracking_limit():
     now = 1000.0
     small = {"idle": [now - 120], "empty": []}
     dependencies._prune_idle_keys(small, now)

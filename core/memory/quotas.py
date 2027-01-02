@@ -7,12 +7,13 @@ from collections import Counter
 
 from utils.logger import Logger
 
+from ._host import StoreHost
 from .constants import CATEGORIES, DEFAULT_USER_ID
 
 logger = Logger.get(__name__)
 
 
-class QuotaMixin:
+class QuotaMixin(StoreHost):
     """Mixin providing quota checks for memory categories."""
 
     def _check_user_limit(self, category: str, user_id: str) -> bool:

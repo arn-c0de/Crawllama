@@ -5,21 +5,39 @@ Wants=ollama.service
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
-# Provision with: cd /opt/crawllama && uv sync --extra api
-# (uv creates the .venv this unit runs from — no uv needed at runtime).
+User=crawllama
+Group=crawllama
+# Provision from /opt/crawllama with:
+# UV_PYTHON_INSTALL_DIR=/opt/crawllama/python uv sync --locked --extra api --managed-python
+# Keep the virtual environment and its interpreter visible under ProtectHome.
 WorkingDirectory=/opt/crawllama
-Environment="PATH=/opt/crawllama/.venv/bin"
+Environment="CRAWLLAMA_DEV_MODE=false"
+Environment="CRAWLLAMA_CONFIG_READ_ONLY=true"
+Environment="SECURITY_STRICT_MODE=true"
+Environment="PYTHON_DOTENV_DISABLED=1"
+EnvironmentFile=-/etc/crawllama/crawllama.env
 ExecStart=/opt/crawllama/.venv/bin/python /opt/crawllama/app.py
 Restart=always
 RestartSec=10
 
 # Security settings
+UMask=0077
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+SystemCallArchitectures=native
 ReadWritePaths=/opt/crawllama/data /opt/crawllama/logs
 
 # Logging

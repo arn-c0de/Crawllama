@@ -16,7 +16,8 @@ Scenario ``input``::
                       alternatives, matched case-insensitively. A group counts
                       as hit if any alternative occurs in the answer.
     forbidden         strings (case-insensitive) that must not occur, e.g. a
-                      hallucinated fact the model is being tested against
+                      hallucinated fact the model is being tested against.
+                      A plain number matches only as a whole number
     reference         optional reference answer, used by ``arena judge``
 
 Metrics written to ``extra``: ``keyword_recall`` (0..1), ``forbidden_clean``
@@ -33,13 +34,17 @@ import abc
 import contextlib
 import copy
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 from arena.config import config_hash
 from arena.drivers._fakes import isolated_paths
 from arena.drivers.base import Driver, DriverContext, DriverResult
-from core import telemetry
+from arena.events import emit_event
+from arena.schema import Profile
+from utils.tor_mode import verified_tor_scope
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -75,6 +80,16 @@ def _load_base_config() -> dict[str, Any]:
         if path.exists():
             return adjust_config_for_provider(json.loads(path.read_text(encoding="utf-8")))
     return {}
+
+
+def live_network_config(*profiles: Profile) -> dict[str, Any]:
+    """Keep Tor required if the project or any of the profiles enables it."""
+    config = _load_base_config()
+    for profile in profiles:
+        tor = profile.config_overrides.get("tor")
+        if isinstance(tor, dict) and tor.get("enabled"):
+            return _deep_merge(config, {"tor": tor})
+    return config
 
 
 def build_live_config(
@@ -135,13 +150,20 @@ def _groups(raw: Any) -> list[list[str]]:
     return groups
 
 
+def _occurs(needle: str, text: str) -> bool:
+    """Substring match, but a plain number must stand alone ("5" is not in "2025")."""
+    if needle.isdigit():
+        return re.search(rf"(?<!\d){needle}(?!\d)", text) is not None
+    return needle in text
+
+
 def answer_checks(answer: str, keywords: Any, forbidden: Any) -> dict[str, Any]:
     """Case-insensitive keyword recall and forbidden-string scan."""
     text = answer.casefold()
     groups = _groups(keywords)
-    hit = [g for g in groups if any(a in text for a in g)]
+    hit = [g for g in groups if any(_occurs(a, text) for a in g)]
     missed = [g[0] for g in groups if g not in hit]
-    bad = [f for f in (str(x) for x in forbidden or []) if f.strip() and f.casefold() in text]
+    bad = [f for f in (str(x) for x in forbidden or []) if f.strip() and _occurs(f.strip().casefold(), text)]
     return {
         "keyword_recall": (len(hit) / len(groups)) if groups else 1.0,
         "missed_keywords": missed,
@@ -184,16 +206,16 @@ def _answer_result(
     attempts: int = 1,
     context_window: int | None = None,
     extra_structured: dict[str, Any] | None = None,
-    checks_input: dict[str, Any] | None = None,
 ) -> DriverResult:
     """Fold one final answer into a DriverResult with keyword/forbidden checks."""
+    from core.agent.constants import is_failure_answer
+
     strategy = strategy or {}
-    src = checks_input if checks_input is not None else scenario_input
-    checks = answer_checks(answer, src.get("keywords"), src.get("forbidden"))
+    checks = answer_checks(answer, scenario_input.get("keywords"), scenario_input.get("forbidden"))
     structured = {
         "query": query,
         "answer": answer,
-        "reference": src.get("reference", scenario_input.get("reference")),
+        "reference": scenario_input.get("reference"),
         "complexity": strategy.get("complexity"),
         "agent_type": strategy.get("agent_type"),
         "missed_keywords": checks["missed_keywords"],
@@ -201,8 +223,11 @@ def _answer_result(
         "effective_config_hash": behaviour_hash,
     }
     structured.update(extra_structured or {})
+    # the agent reports a failed generation as text; that is no answer
+    failed = is_failure_answer(answer)
     return DriverResult(
-        success=bool(answer.strip()),
+        success=bool(answer.strip()) and not failed,
+        error="the agent could not generate an answer" if failed else None,
         raw_output=answer,
         structured_output=structured,
         escalated=attempts > 1,
@@ -229,7 +254,8 @@ class _LiveDriver(Driver):
     """Shared shell of the live drivers: every run gets its own memory store."""
 
     def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
-        with isolated_memory(context.workdir):
+        config = live_network_config(context.profile) if context.profile else live_network_config()
+        with verified_tor_scope(config), isolated_memory(context.workdir):
             return self._run(scenario_input, context)
 
     @abc.abstractmethod
@@ -251,11 +277,11 @@ class LiveAgentDriver(_LiveDriver):
 
         config, behaviour_hash = build_live_config(context)
 
-        telemetry.emit("agent.started", **{"arena.driver": self.name})
+        emit_event("agent.started", {"arena.driver": self.name})
         app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         _seed_rag(agent, scenario_input.get("rag_documents"))
         answer, strategy, attempts = _route(app, agent, processor, query)
-        telemetry.emit("agent.completed", **{"arena.driver": self.name})
+        emit_event("agent.completed", {"arena.driver": self.name})
         return _answer_result(answer, query, scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
                               context_window=_context_window(config))
 
@@ -293,9 +319,10 @@ class LiveSessionDriver(_LiveDriver):
         config, behaviour_hash = build_live_config(context)
         app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         history: list[str] = []
-        answer, strategy, attempts = "", {}, 1
+        answer, attempts = "", 1
+        strategy: dict[str, Any] = {}
         for n, query in enumerate(turns, 1):
-            telemetry.emit("session.turn", **{"arena.turn": n})
+            emit_event("session.turn", {"arena.turn": n})
             answer, strategy, attempts = _route(app, agent, processor, query)
             if n < len(turns):
                 history.append(f"User: {query}\nAssistant: {answer[:_HISTORY_ANSWER_CHARS]}")
@@ -325,6 +352,9 @@ class LiveApiDriver(_LiveDriver):
     def _run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
         from fastapi.testclient import TestClient
 
+        from utils.redis_utils import DEFAULT_REDIS_URL, require_local_redis
+
+        require_local_redis(os.getenv("REDIS_URL") or DEFAULT_REDIS_URL)
         from api import runtime
         from api.security_config import API_KEY
 

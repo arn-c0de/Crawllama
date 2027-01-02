@@ -1,10 +1,11 @@
 """Memory intel storage and memory-store context formatting for SearchAgent.
 
-Extracted from agent.py as a delegation collaborator (same pattern as
-ToolsFlow / OSINTFlow / ResultFlow / ContextBuilder): SearchAgent holds a
-MemoryIntelFlow(self) and forwards the entry points (_auto_store_intel,
-_get_memory_store_context). Methods reach back into the agent via self.agent.
+Collaborator of SearchAgent (same pattern as ToolsFlow / OSINTFlow /
+ResultFlow / ContextBuilder). The agent and ToolsFlow call the public entry
+points (auto_store_intel, memory_store_context) directly; the session comes
+from self.agent.
 """
+import ipaddress
 import logging
 import re
 from datetime import datetime
@@ -46,7 +47,8 @@ _SLASH_PHONE = r'\d{3,5}/\d{2,4}(?:\s?\d{2,4}){1,3}'  # 04321/99 00 000
 
 def _local_phone(separators: str) -> str:
     """Local number such as "040 822268-0" with the given separator class."""
-    return rf'\d{{3,5}}[{separators}]\d{{3,4}}[{separators}]?\d{{3,5}}(?:[-]?\d{{1,4}})?'
+    # The last group also takes a dotted one: "030.123.456.78" lost its "78"
+    return rf'\d{{3,5}}[{separators}]\d{{3,4}}[{separators}]?\d{{3,5}}(?:[-.]?\d{{1,4}})?'
 
 
 CONTEXT_PHONE_PATTERNS = [_INTL_PHONE, _PAREN_PHONE, _SLASH_PHONE, _local_phone(r'\s/.-')]
@@ -60,8 +62,73 @@ _PLAIN_MEMORY_CATEGORIES = (
     ('domains', '🔗 Domains'),
 )
 
+# Characters of a note shown in the memory context
+_NOTE_PREVIEW_CHARS = 100
+
 NOTE_URL_PATTERN = re.compile(r'https?://[^\s<>"\']+')
 LOOSE_PHONE_PATTERN = re.compile(r'\+?\d[\d\s.-]{6,}')
+_IPV4_CANDIDATE = re.compile(r'(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)')
+# IBAN, also a leading part of one: "DE89 3704 0044 0532 0130 00"
+_IBAN_CANDIDATE = re.compile(r'\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b')
+# A label in front of a digit run that names it as something else than a phone
+# number: "Bestellung 4711-2024-00815", "order no. ...", "Version ...". German
+# compounds need their number word, since "Kundenservice 030 ..." is a phone.
+_NON_PHONE_LABEL = re.compile(
+    r'(?:\b(?:version|build|release|tracking|serial|sku|isbn|iban|aktenzeichen)'
+    r'(?:[\s-]+(?:number|num|no|nr|id))?'
+    r'|\b(?:order|invoice|ticket|reference|ref|bestellung|rechnung|auftrag|sendung|vorgang'
+    r'|customer|account|contract|case|item|article)[\s-]+(?:number|num|no|nr|id)'
+    r'|\b(?:bestell|rechnungs|auftrags|kunden|artikel|sendungs|versions|serien|vertrags|konto|steuer|vorgangs|ticket)'
+    r'-?(?:nummer|nr|id)'
+    r')[\s.:#]*$',
+    re.IGNORECASE,
+)
+# A department in front of digits names an identifier ("Bestellung 4711-2024-00815")
+# unless the digits have the shape of a phone number ("Fragen zur Rechnung: 030 1234567").
+_DEPARTMENT_LABEL = re.compile(
+    r'\b(?:order|invoice|ticket|reference|ref|bestellung|rechnung|auftrag|sendung|vorgang)[\s.:#]*$',
+    re.IGNORECASE,
+)
+# Digits glued to a word are part of an identifier: "RE-2024-001234", "AB123 456 7890"
+_ATTACHED_BEFORE = re.compile(r'(?:[^\W\d_][-_]?|[\d#])$')
+# ... unless that word announces a phone number: "Tel030 1234567", "Fax-030 ..."
+_PHONE_WORD_BEFORE = re.compile(r'\b(?:tel|telefon|phone|fon|fax|mobil|mobile|handy)[-_.:]?$', re.IGNORECASE)
+
+
+def _non_phone_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of URLs, IBANs and IPv4 addresses: digit groups inside them are no phone numbers.
+
+    "192.168.100.200" was stored as the phone number "192.168.100", and so
+    was the item number in a link of the previous answer.
+    """
+    spans = [match.span() for match in NOTE_URL_PATTERN.finditer(text)]
+    spans.extend(match.span() for match in _IBAN_CANDIDATE.finditer(text))
+    for match in _IPV4_CANDIDATE.finditer(text):
+        try:
+            ipaddress.IPv4Address(match.group())
+        except ValueError:
+            continue  # e.g. "030.123.456.78": a dotted phone number
+        spans.append(match.span())
+    return spans
+
+
+def _is_other_number(text: str, start: int, end: int) -> bool:
+    """True if the digits at ``text[start:end]`` belong to an identifier, not a phone number.
+
+    Auto-store keeps what it finds, so an order number or a version stored
+    as somebody's phone number stays in the memory store.
+    """
+    number = text[start:end]
+    if number.startswith(('+', '(')):
+        return False  # international and "(030) ..." spellings are never identifiers
+    before = text[max(0, start - 40):start]
+    if _ATTACHED_BEFORE.search(before) and not _PHONE_WORD_BEFORE.search(before):
+        return True
+    if _NON_PHONE_LABEL.search(before):
+        return True
+    if _DEPARTMENT_LABEL.search(before) and not number.startswith('0'):
+        return True
+    return text[end:end + 1].isalnum()
 
 
 def _store_metadata(source: str) -> dict[str, str]:
@@ -84,7 +151,7 @@ class MemoryIntelFlow:
     def __init__(self, agent):
         self.agent = agent
 
-    def _auto_store_intel(self, query: str) -> None:
+    def auto_store_intel(self, query: str) -> None:
         """
         Automatically extract and store emails, phones, URLs from query.
 
@@ -187,7 +254,7 @@ class MemoryIntelFlow:
     @staticmethod
     def _extract_phones(text: str, phone_patterns: list[str]) -> list[str]:
         """Phone numbers in ``text``: no overlapping fragments, no duplicates."""
-        taken: list[tuple[int, int]] = []
+        taken = _non_phone_spans(text)
         phones: list[str] = []
         for pattern in phone_patterns:
             for match in re.finditer(pattern, text):
@@ -195,6 +262,8 @@ class MemoryIntelFlow:
                 if any(start < t_end and t_start < end for t_start, t_end in taken):
                     continue  # part of a number an earlier pattern already took
                 taken.append((start, end))
+                if _is_other_number(text, start, end):
+                    continue
                 phone = match.group().strip()
                 # Only keep it if it looks like a real phone (at least 6 digits)
                 if has_min_phone_digits(phone) and phone not in phones:
@@ -211,7 +280,7 @@ class MemoryIntelFlow:
                 stored_count += 1
         return stored_count
 
-    def _get_memory_store_context(self) -> str:
+    def memory_store_context(self) -> str:
         """
         Get formatted context from Memory Store.
 
@@ -295,16 +364,24 @@ class MemoryIntelFlow:
             return []
 
         lines = [f"\n{header} ({count}):"]
-        for item in memory.data.get(key, [])[:max_items]:
-            lines.append(format_item(item) if format_item else f"  • {item['value']}")
+        lines.extend(
+            format_item(item) if format_item else f"  • {item['value']}"
+            for item in memory.data.get(key, [])[:max_items]
+        )
         if count > max_items:
             lines.append(f"  ... and {count - max_items} more")
         return lines
+
+    @staticmethod
+    def _format_note_entry(item: dict[str, Any]) -> str:
+        """One stored note; "..." only marks a note that was cut."""
+        text = item.get('text', '')
+        return f"  • {text[:_NOTE_PREVIEW_CHARS]}{'...' if len(text) > _NOTE_PREVIEW_CHARS else ''}"
 
     @staticmethod
     def _format_memory_notes(memory, summary: dict[str, Any]) -> list[str]:
         """Format the notes section (max 5 entries, truncated content)."""
         return MemoryIntelFlow._format_memory_category(
             memory, summary, 'notes', "📝 Notes", max_items=5,
-            format_item=lambda item: f"  • {item.get('text', '')[:100]}...",
+            format_item=MemoryIntelFlow._format_note_entry,
         )

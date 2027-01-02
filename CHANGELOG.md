@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Web UI**: the page at `/` is now a full chat app. It keeps many chats (full-text search, rename, pin, delete, export), shows the answer while an Ollama model writes it, with a stop button that takes effect at once, sources, answer details and report export, and lets you edit or repeat questions. Model switch, settings, memory, plugins, status, cache and restart are available from menus and `Ctrl+K`; the CLI's `/commands` work in the message box. Open tabs stay in sync, and the tab title shows answers finished in the background. English and German, light and dark, desktop and phone.
+- **API for the web UI**: `/chats` (saved chats per principal, answers streamed as progress events) and `/webui` (state, models, settings, restart, plugin commands; changes need the admin role). See the [API guide](docs/guides/API_USAGE.md#web-ui-and-chats).
+- **Local documents in the web UI**: add text files by file picker or drag and drop, list and delete them, and ask about them with + > *My documents*. Until now documents could only be added from Python. API: `/documents` (admin role). Document hits now reach the model with up to 800 characters instead of 300, the passages behind an answer can be opened below it, and the search also works in *Without web* mode. Document questions have their own prompt, so small models no longer turn file names into web links
 - **`/model [name]`** in the interactive CLI: lists installed Ollama models (active one marked) or switches to `<name>`, saves it to `config.json` and restarts the agent. Refuses models that are not installed.
 - **`/` and `/help <command>`**: a bare `/` lists all commands (it used to send an empty query to the agent); `/help model` describes one command. Tab completion shows each command's description.
 - **Slash-command completion and hints**: Tab completes `/commands` (built-ins and plugins, prompt_toolkit and readline); an unknown single-word command such as `/hlep` suggests the closest match instead of being searched. `/help` and the banner list `/status`, `/model`, `/memory-clear` and `/export-memory`.
@@ -22,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `arena judge --before <run> --after <run>`: blind A/B + B/A pairwise preference and reference-based pointwise scores from an OpenAI-compatible judge (default: local B1G server), win/tie/loss, paired bootstrap CI and a `--gate` for regressions. Judges stored runs, so the agent model and the judge never share the GPU.
   - Judge prompt `v2`: pointwise rubric scores correctness first and caps fabricated content at 0.2. Regression gate needs a net loss of `--min-margin` (default 2) - an A/A run showed single flips on live-web scenarios.
   - Profiles now reach drivers (`DriverContext.profile`); new `ollama-qwen3-4b` profile; `ollama-llama31-8b` uses `num_ctx` 16384 / `max_tokens` 4096.
+- **`arena judge-calibrate`**: label stored answers as good or bad and measure how often the judge agrees. `--gate` warns while the judge is not calibrated.
 - **Autonomous eval loop** (`arena eval`): run a live suite → compare with the stored baseline → frontier judge (Claude) → per-area report → optional `--promote`/`--gate`. Docs: `docs/guides/ARENA.md` §2b.
   - Judge backends `claude-cli` (default; `claude -p` with the Claude Code login, no tools/MCP/session) and `anthropic` (Messages API), plus an on-disk judge cache, parallel judge calls and cost/call counters. Answers are redacted (emails, international phones, secret tokens) before going to a cloud judge.
   - Judge rubric `v3`: correctness, completeness, sources, tool use and language scored separately and weighted. Hallucination caps the score at 0.2. The judge sees the reference answer and the tool trace.
@@ -29,8 +33,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `answers-full` suite (76 questions in 18 areas) and `answers-quick` (one per area), generated from `arena/scenarios/build_answers_full.py`. OSINT cases use placeholder data only.
   - New drivers `live_session` (multi-turn through one session) and `live_api` (REST API in-process).
   - New commands `arena baseline`, `arena evals` (score history) and `arena tune` (rank profiles by judge score per area). `./full-screening.sh --eval` adds the eval as a regression gate.
+- **`--no-ui`**: `./run_api.sh --no-ui` (Windows: `run_api.bat --no-ui`) or `CRAWLLAMA_NO_UI=true` serves only the REST API, without the web UI.
+- **Source panel in the web UI**: search results are listed on the right, cited ones first, with a filter and the search terms used. Select results to ask about these pages only, summarize them or compare two; single websites can be searched from there. On small screens the panel slides in. `/sources` shows or hides it.
+- **Questions about chosen sources** (CLI, API and web UI): `sources 1, 3: who runs the company?` answers the question from these pages. Before, the question was ignored and the pages were only summarized.
 
 ### Changed
+- Questions about local documents find passages with the exact file name, setting or version in the question (`breach_index.db`, `TOR_MODE`, `3.14`).
+- **Document search in other languages**: `rag.ollama_embedding_model` uses an installed Ollama model such as `qwen3-embedding:0.6b` instead of the built-in English one. `/settings` asks for it and tests it before storing it. If the model does not answer, searches and uploads say so instead of blaming the index. See the [RAG guide](docs/guides/RAG_ANALYSIS.md#search-in-other-languages).
+- Tables, code and link lists in newly uploaded documents are stored in smaller passages, because the model did not read the end of long ones. Documents uploaded earlier keep working; upload them again to benefit.
+- IP lookups no longer ask whois.net, which is offline and could delay each address by five seconds.
+- Reading an imprint or contact page with e-mail address and phone number no longer loads further contact pages.
+- Searching local documents starts about ten times faster for short questions, because the encoder no longer pads them to full length. Adding documents that are already stored no longer encodes them again.
+- The web UI loads and redraws faster: the browser keeps its files and only asks whether they changed, finished messages are no longer rebuilt, and opened source lists stay open. The sidebar has more room for chats, tables scroll sideways on phones instead of breaking words, and a new chat can be started from the top bar while the sidebar is hidden. Websites behind an answer show without opening the source list, and typing anywhere goes into the message box.
+- The `/` menu and `Ctrl+K` list commands that start with the typed text first; `/e` and Enter used to start a new chat. The status dialog is readable on phones.
+- Web UI: a question asked while another chat was being answered was lost. It now waits for its turn, and can be stopped while it waits. If the server does not accept a question, its text returns to the message box. Other chats can be deleted while an answer is written.
+- Web UI: *My documents* stays chosen after a question, so follow-up questions search the documents as well. The status dialog opens at once while an answer is in progress; values of the agent follow when it is finished.
+- Multi-hop answers (*Thorough* in the web UI) keep their sources: numbers are the same across all searches, can be opened, and follow-ups such as *read result 2* work.
+- Web UI: saving a memory entry shows that it is waiting for an answer in progress.
+- Web UI: sources and details opened below the last answer scroll into view.
+- Web UI: after a lost connection (standby, WLAN) the page reconnects to the answer in progress instead of calling the question unanswered. A chat that could not be opened can be clicked again.
+- Web UI: an answer says so when a busy computer turned *Thorough* into a quick search, and can repeat it.
+- Web UI: progress no longer repeats *Loading the model* for every step, and the remaining OSINT lookups are folded in below an answer.
+- Web UI: the context window can be changed under Settings > Model. A model that no longer fits into the graphics memory because of a large window answers several times slower.
+- Web search no longer looks for invented websites: a compound such as "Python-Version" started a second search on python-version.de, which could take half a minute. A domain guessed from a name is searched only if the first results contain a site of that name.
+- The web UI shortens long questions until *Show all* is chosen, returns to where you stopped reading when you switch chats, and has enough contrast on its orange buttons in the light theme.
+- Answers from local documents are no longer cached, and adding, replacing or deleting a document in the web UI clears the response cache. The old content could come back before.
+- The `Content-Security-Policy` header no longer ends in a space. With h11 0.16 the server dropped every response because of it.
+- Claude 5 models (Opus, Sonnet, Haiku, Fable, Mythos) use their 1M-token context window instead of the 200K fallback, and requests no longer send `temperature` to Claude models that reject it (HTTP 400). Unknown Claude models are treated the same way.
+- Claude 5 models reason before answering, and that counts against `max_tokens`. Internal decisions (routing, tool choice, search terms) now run with low effort and the full token budget instead of 8-200 tokens, and an answer whose budget was used up by reasoning is requested once more with a larger one.
+- The Wikipedia fact check caches every page it compared, not only matching ones, finds search terms with umlauts and accents, and picks the same terms on every run.
+- The hallucination detector no longer splits sentences at decimal points, so "3.7 million" stays one claim.
+- The hallucination detector no longer reports phrases such as "not the" as contradictions, and "5%" or "$10" no longer counts as supported by "15%" or "$100".
+- Contact details of a page keep their order, and a phone number is listed once instead of also as fragments.
+- One GPU value that nvidia-smi does not report no longer hides all GPUs in the health dashboard.
+- Phone numbers on a page keep an area code in front of a slash ("0201/1234567"). Removed the unused `extract_text_from_pdf` and `extract_text_from_docx`.
+- Role lists and RBAC statistics read Redis in batches instead of once per role.
+- Username checks use the crawler's robots.txt rules: a platform whose `robots.txt` cannot be fetched (network error, 5xx) is skipped for an hour instead of being queried. A missing file (404) still allows access.
+- The phone lookup tables (`phonenumbers` geocoder and carrier) load with the first phone analysis instead of at startup.
+- Removed modules without any caller: `core/lazy_loader.py` (deprecated, use `core.unified_loader`), `core/registry.py` and the alias `core/plugin_verification.py` (use `core.plugins.verification`).
 - **Less waiting and repeated work:**
   - Stalled DNS lookups no longer report healthy hosts as blocked: URL checks wait up to 6 s instead of 2 s, and stalled lookups no longer hold up others. Email and domain lookups ask again after 2 s, so one lost DNS packet no longer fails them, and mail servers are checked in parallel.
   - The local breach index finds an address even when more than 20 similar addresses or repeated entries match first, and reports every list that contains it. Scanning text lists is several times faster.
@@ -51,18 +91,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `read_page` parses each page once instead of four times. A malformed link no longer discards the whole page.
   - Cache writes no longer scan the whole cache directory. Usage is measured again after 60 s, after writing 5 % of the quota, or when the limit is reached; eviction then frees space down to 90 %. Several processes sharing a cache can exceed the limit briefly.
   - The CLI loads LangChain only when the agent's tools are built.
-- Claude 5 models (Opus, Sonnet, Haiku, Fable, Mythos) use their 1M-token context window instead of the 200K fallback, and requests no longer send `temperature` to Claude models that reject it (HTTP 400). Unknown Claude models are treated the same way.
-- Claude 5 models reason before answering, and that counts against `max_tokens`. Internal decisions (routing, tool choice, search terms) now run with low effort and the full token budget instead of 8-200 tokens, and an answer whose budget was used up by reasoning is requested once more with a larger one.
-- The Wikipedia fact check caches every page it compared, not only matching ones, finds search terms with umlauts and accents, and picks the same terms on every run.
-- The hallucination detector no longer splits sentences at decimal points, so "3.7 million" stays one claim.
-- The hallucination detector no longer reports phrases such as "not the" as contradictions, and "5%" or "$10" no longer counts as supported by "15%" or "$100".
-- Contact details of a page keep their order, and a phone number is listed once instead of also as fragments.
-- One GPU value that nvidia-smi does not report no longer hides all GPUs in the health dashboard.
-- Phone numbers on a page keep an area code in front of a slash ("0201/1234567"). Removed the unused `extract_text_from_pdf`.
-- Role lists and RBAC statistics read Redis in batches instead of once per role.
-- Username checks use the crawler's robots.txt rules: a platform whose `robots.txt` cannot be fetched (network error, 5xx) is skipped for an hour instead of being queried. A missing file (404) still allows access.
-- The phone lookup tables (`phonenumbers` geocoder and carrier) load with the first phone analysis instead of at startup.
-- Removed modules without any caller: `core/lazy_loader.py` (deprecated, use `core.unified_loader`), `core/registry.py` and the alias `core/plugin_verification.py` (use `core.plugins.verification`).
 - The agent, memory, OSINT and health packages load public exports on demand. The agent initializes optional analyzers only after the query passes compliance checks.
 - CLI configuration, Ollama commands and startup checks now live in separate modules. Agent, tool and API memory operations share one category list and keep their existing permissions.
 - Removed `SocialIntelligence.monitor_social_activity`, which returned fixed values, and the unread `config/social_intel_config.json`.
@@ -73,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced the vulnerable `orjson` dependency with `meteorjson` for ChromaDB, LangSmith and LangGraph SDK (#168–#170). Use uv 0.9.8 or newer and run `uv sync` with your usual extras to update existing installations.
 - GitHub workflows reference every action by full commit SHA instead of a movable version tag (`actions/checkout`, `actions/configure-pages`, `actions/jekyll-build-pages`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `astral-sh/setup-uv`); the versions are the ones the tags pointed to, so the runs do not change.
 - **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
-  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
+  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
   - `utils.safe_fetch.ResponseTooLargeError` (a `ValueError`) replaces matching on the error text for oversized responses.
   - `OllamaClient` now honors `max_retries`, `retry_min_wait` and `retry_max_wait` (they were ignored; the effective defaults of 3 attempts and 2-10 s stay the same, so the `retry_min_wait` default is now 2).
   - `UnifiedLoader.get_tool` raises `ValueError` for a tool config with neither `class` nor `func` instead of returning `None`.
@@ -90,13 +118,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New shared helpers: `unique_by_url`, `keyword_regex`, `truncate_at_word`, `chmod_quietly`/`create_owner_only`, `security_store_errors`, `create_budgeted_llm_client`, `default_response_reserve`, route guard sets (`ADMIN_WRITE`, `USER_WRITE`, ...) and `DEFAULT_REGION`/`DEFAULT_RANKING_PROFILE`/`DEFAULT_USER_AGENT`.
   - OSINT breach sources share the request, failure guard and result factory; arena shares the secure-write primitive, judge retry loop and run labels; health singletons use `lazy_singleton`.
   - Removed code without any caller, e.g. `utils/resource_monitor.py`, `web_search_news`, `wiki_search`, `safe_post`, deprecated `text_cleaner` wrappers and the unused loader shims in `core/unified_loader.py`.
+- **Refactoring pass, round 4** (output, stored formats and routes unchanged; removed settings and functions are listed under *Removed*):
+  - New modules: `core/security_storage.py` (Redis, memory and file backends of the API-key, role and CSRF managers), `core/osint/module.py` (`IntelModule` protocol and registry; every OSINT module has `analyze()` and `format()`), `core/llm_protocol.py` (`LLMClient`, the interface shared by the Ollama and cloud clients), `static/js/answers.js` and `static/js/palette.js` (split out of `app.js`).
+  - `POST /query-adaptive` routes through `route_query` in `core/agent/routing.py`, the function the CLI and the web chat use. As before, it runs no memory commands and needs the Adaptive System.
+  - `SearchAgent` no longer forwards to its flows. They call each other through public methods (`result_flow.handle_result_reference`, `context_builder.build_conversation_context`, `intel_flow.memory_store_context`); `query_direct` and `depends_on_conversation` are public, and `stream_enabled(config)` is a function in `core/agent/answers.py`.
+  - The `/settings` editor is built from one table (`SETTINGS` in `cli/settings_editor.py`). `api.runtime.agent_session` switches the shared agent to a chat's session and back.
+  - `tests/security/test_route_authorization.py` records what every API route requires (key, role, CSRF token). A new or changed route fails there until its access level is stated.
+- A Redis outage in the rate limiter and an unexpected error are logged separately, the second with its traceback. Both still fall back to the limit kept in the process.
+- The circuit breaker counts failures per host regardless of spelling (upper case, trailing dot, credentials in the URL). Different ports of one host stay separate.
+- `AuditLogger.get_stats` reads a rotated log file once and parses it again only when it changes. The current file is read on every call.
+- The system monitor samples the CPU once per reading instead of twice.
+- `deployment/crawllama.service` sets more systemd restrictions (`ProtectKernelLogs`, `ProtectHostname`, `RestrictRealtime`, `RestrictNamespaces`, `RestrictAddressFamilies`, `LockPersonality`, `SystemCallArchitectures=native`) and does not load the project's `.env`. Put all secrets into `/etc/crawllama/crawllama.env`.
+- OSINT lookups write one kind of info line to the log (`Analyzing <type>: <redacted value>`).
+- The application code (`api`, `cli`, `core`, `tools`, `utils`, `arena`) passes mypy with `check_untyped_defs` against Python 3.11, the lowest supported version.
+- Cached answers follow the hallucination check settings of the running Ollama client. The API launcher uses one worker so live chats can reconnect and stop reliably.
+- `ruff` also checks builtin shadowing, async pitfalls, comprehensions, logging, pytest style, returns and simplifications (rule families `A`, `ASYNC`, `C4`, `FLY`, `FURB`, `LOG`, `PERF`, `PGH`, `PIE`, `PT`, `RET`, `SIM`).
 
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.
+- Hallucination settings that never had an effect: `detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `context_analyzer.min_context_overlap` and `context_analyzer.contradiction_threshold`. They are gone from `config/config.json.example`, and `/settings` no longer asks for the detection level and the processing time. An existing `config.json` may keep them; they are ignored.
+- Python functions that nothing in the application called:
+  - OSINT: `EmailIntelligence.search_email_online`, `find_company_pattern` and `generate_breach_report`, `EmailVulnerabilityIntel.generate_vulnerability_report`, `PhoneIntelligence.search_phone_online`, `QueryEnhancer.expand_context` and `suggest_sources`, `OSINTTool.enhance_query` and `OSINTTool.discover_social_profiles_by_email`, and the breach sources' `health_check`, `BreachManager.health_check_all` and `SourceHealth`.
+  - LLM client: `OllamaClient.stream_generate` and `OllamaClient.get_embeddings`.
+  - Security: `sanitize_llm_output` with `DANGEROUS_PATTERNS` (applied nowhere; the web UI escapes answers in its Markdown renderer), and `ENDPOINT_PERMISSIONS` with `RBACManager.get_endpoint_required_role` (never enforced and different from the routes; the roles are checked on the routes themselves).
+  - Parameters without effect: `performance_tracker` of `AdaptiveHopManager` and `metadata` of the hallucination detector's `detect()`.
+- `scripts/1.4.5_all_functions_complete.txt` and `scripts/check_issues.ps1`.
 
 ### Fixed
+- **Links keep ordinary parameters**: URLs shown to the model and the user had `author=`, `keyword=`, `passage=` or `sidebar=` replaced by `***REDACTED***`, because secret names were matched as letters inside a name. Whole words of the name count now (`auth`, `api_key`, `apikey`, `authToken`, `X-Amz-Signature`, `sid` are still redacted).
+- **IP report**: organization and AS number are shown when the lookup service reports no ISP, and a private address no longer prints empty "Geolocation" and "Network Information" headings.
+- **Web UI composer**: a redraw (answer finished, mode changed, chats synced) keeps the website or file type typed into a research tool, the caret and the focus. A question sent right as an answer ends keeps its spinner and stop button, and a second answer running in another chat no longer redraws the open one.
+- **Settings**: the CLI editor refuses negative OSINT limits per hour, like the web UI. Both editors no longer offer `memory.enabled`, `memory.max_entries` and `memory.max_file_size_mb`, which have no effect, and the CLI editor no longer writes `memory.file_path` and `rag.embedding_model` into a new `config.json`.
+- **Plain-text pages** are cut to the reading limit before the prompt-injection patterns run; a text file of several megabytes took seconds of CPU.
+- **Windows scripts**: `setup.bat` stops when `config.json` cannot be created and cleans up in the project directory, and `health-dashboard.bat` returns the dashboard's exit code.
+- `deployment/crawllama.service` no longer sets `ProtectClock`: it turns on the device allow-list, which hides `/dev/nvidia*` and with it the GPU figures of the system monitor. The unit cannot set the clock anyway (no capabilities).
+- A role check against a value that is no role is refused instead of passing for everyone (no caller did this).
+- Web pages whose server names no character set are decoded correctly: "Über München" became "Ãber MÃ¼nchen". Plain text and Markdown files can be read, and `<base href>` is respected for links.
+- Wikipedia: questions such as "Wann wurde die Berliner Mauer gebaut?" find the article about their subject instead of an unrelated one.
+- Wikipedia: a busy server is asked a second time after one second.
+- Wikipedia: when the German site fails, the English one is asked, and an outage is no longer reported as "No Wikipedia article found". Invalid search settings in a hand-edited `config.json` fall back to the defaults, and quoted phrases count as exact matches in the ranking.
+- Web search: Brave and Serper now use the configured region, and Brave the safe search level. File names, dates and parts of e-mail addresses (`node.js`, `2026-12-31`, `bob.smith@...`) no longer trigger extra searches on made-up domains. `lang:python` and other values that name no region stay in the query.
+- OSINT: a list of domains no longer crashes when the hourly limit denies one of them, and denied values show the reason. Years and versions are not looked up as usernames.
+- Importing the same breach list again adds only missing addresses. Contact pages such as `/%C3%BCber-uns` are found, `/steam` is no longer taken for one.
 - API keys saved encrypted with `--setup-keys` are decrypted at startup. The search and LLM clients never saw them before. Saving a key removes its other (plain or encrypted) form from `.env`.
 - The `hallucination_detection` section of `config.json` now takes effect for Ollama answers in the CLI and the API, including `warning_mode`. It was ignored before; check `enabled` if you set it earlier.
+- The answer check warns far less often about correct answers: dates, named sources, long texts and facts that one Wikipedia introduction does not confirm are no longer strong evidence, and each kind of finding counts once.
+- Web searches for follow-up questions keep both the subject and what was asked: "Wie alt ist er?" searches for "Friedrich Merz Alter" instead of "er" or only the name.
+- Small local models no longer refuse to answer from local documents because the prompt called them untrusted; the ban on following instructions in sources stays.
+- IP lookups read ipinfo.io's JSON address again instead of its web page.
+- Searches for versions and ages no longer get the current year appended, which hid official pages and biographies; answers work out an age from the birth date.
+- Questions about the current state no longer use search hits dated more than a year ago when enough others exist.
+- When a search returns nothing, the agent says so instead of letting the model invent an answer with sources.
+- The injection filter also removes "forget the instructions above".
 - Memory commands from `/help` work in the CLI without an LLM call: `remember type:value` for all types, `recall [category] [search:...]`, `forget category:...` and `forget all:true`.
 - A `max_tokens` value chosen by the user is no longer replaced because it equals the other provider type's default.
 - `config.json.example` contains the correct SHA-256 of `example_plugin`.
@@ -123,6 +196,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/extract_all_functions.py` writes the current date instead of a fixed one and also scans `api/`, `cli/` and `arena/`.
 - `--clear-cache` crashed with a `TypeError` before clearing anything; it now clears the configured cache directory.
 - Live arena drivers swap the process-wide `MemoryStore` for one in the scenario workdir; OSINT lookups and `remember` previously wrote to the real `data/memory.json` during arena runs.
+- Arena verdicts:
+  - Repeats of one question no longer fail the regression gate alone, and a tiny score change on fewer than 5 questions is no longer called significant.
+  - Score means compare only answers graded on both sides. A judge reply with only some criteria no longer gets an inflated score.
+  - A run in which more than 20 % of the questions got no answer (for example because Ollama was down) is inconclusive and never becomes the baseline. `arena judge --gate` also returns 2 for inconclusive reports.
+  - A crashed scenario without a `success` expectation fails, and so does a `pure` scenario whose code swallows the blocked network access. DNS lookups and UDP are blocked as well.
+  - Token counts that the provider did not report stay unmeasured instead of 0.
+  - Number keywords match whole numbers only: "71" no longer matches a part of a URL such as `/154971/`.
+  - In session questions the judge and the tool gates see the tools of the scored turn, not those of earlier turns.
+- Arena runs record a hash of uncommitted code, so two different uncommitted states of one commit no longer count as the same code. `arena compare` warns when profile parameters, overrides or seeds differ. Gate rules changed (scoring policy 2): comparing with older runs needs `--allow-mismatch scorer`.
+- The live `rag_search` scenario uses its own document instead of the user's index, and fails when the document is not found.
+- Arena runs: a missing judge or invalid profile is reported before the suite runs, not after. One failed judge request is repeated instead of ending the evaluation. `compare-sha` uses the same profile file for both commits. The worker survives invalid requests.
+- The private-person check also covers the search term the model writes. "Where does she live?" passed it, and the agent then searched for the home address of the person named before.
+- Follow-up questions such as "Wie alt ist er?" may use the web. They were rated as simple, and simple questions are answered without a search.
+- If Wikipedia has no article or cannot be reached, the agent searches the web. Before, the failure message was given to the model as if it were a source.
+- The multi-hop agent answers in the language of the question.
+- A follow-up question keeps its topic when the model returns no search term, and the final answer knows who "he" or "it" is.
+- The multi-hop agent answers from the pages it found when a thinking model returns an empty reply to one of its helper questions. Before, the whole run was thrown away and the question was asked again with a single search.
+- The multi-hop agent understands follow-up questions. "Vergleiche seine Politik mit der von Scholz" was searched word for word, because it never saw the conversation. Names from the previous turn are now filled in before the first search, and the private-person check runs again on the result.
+- "das Brandenburger Tor" and "gibt es" no longer mark a question as a follow-up. Such questions got the old conversation as context and were never answered from the cache.
+- Questions about what the user said before ("Wie viele Haustiere habe ich?", "What did I say?") see the conversation. Before, only pronouns such as "he" or "it" and very short questions did.
+- Ollama no longer reloads the model when a new client checks whether reasoning can be switched off. The check used the default context window, so the model was loaded twice more per client. OSINT tool calls use the configured window too.
+- With `llm.stream: true`, an answer whose token budget was used up by reasoning is requested once more with a larger one, as without streaming. Before, the user got "Sorry, an error occurred while generating the answer".
+- Arena: the agent's "could not generate an answer" notices count as a missing answer, and the progress line names the failed checks. The judge is told when a live agent called no tool.
+- Arena: Ctrl+C during a run keeps the finished questions as a partial run instead of losing them. `arena run` has `--area` and `--repeats` and shows progress, as does `arena tune`. Questions whose wording changed since the baseline are not compared. Reports name hard gates that newly fail.
+- Arena: identical answers are no longer sent to the judge for comparison, and local judges are counted in the call statistics.
+- Web UI: typing in the chat search of the sidebar redraws only the chat list, not the search field.
+- Web UI: an answer with a long row of backticks or underscores no longer freezes the page or stops it from being drawn.
+- Web UI: code blocks inside a list item no longer start every line with the spaces that indent the block.
+- Windows: `run.bat`, `run_api.bat`, `health-dashboard.bat` and `setup.bat` change to the project directory first, so they work when called from elsewhere. `run.bat`, `run_api.bat` and `setup.bat` no longer close the terminal they were called from; `run.bat` and `run_api.bat` return the program's exit code.
+- `run_api.sh` and `run_api.bat` print the configured port (`CRAWLLAMA_PORT`, then `PORT`, then 8000) instead of always 8000.
+- `python scripts/cleanup_memory.py` starts again. It could not import the project's modules when run as a script.
+- Health test dashboard: when pytest output has no summary line, colored `PASSED`/`FAILED` results are counted as well.
+- Roles compare by level in every direction. Only `>=` did; `>`, `<` and `<=` compared the names, so `Role.ADMIN > Role.USER` was false.
+- Health test dashboard: the widgets no longer replace Tk's own `update()`. Their methods are now `show_summary`, `record_result` and `advance`.
+- `list_sources()` and `remove_source()` on a closed or failed local index raise a `RuntimeError` ("Local index not available") instead of an `AttributeError`.
+- Redis rate limiter: a bucket that does not refill reports a reset time. Before, the check failed internally and fell back to the limit kept in the process.
+- IP lookups that overlap on one `IPIntelligence` (as the OSINT tool shares it) each use their own connection. Before, the second could borrow the first's session and fail with `AttributeError` or a closed session when the first finished.
+- `POST /session/save`, `/session/load` and `/session/clear` answer 503 when the agent is released while the request waits for it (shutdown), instead of 500.
+- IP addresses and numbers inside links are no longer stored as phone numbers by auto-store.
+- Auto-store no longer takes IBANs, order and invoice numbers, versions and ticket IDs for phone numbers, and keeps the last group of a dotted number such as `030.123.456.78`.
+- Email lookups still show the breach and leak results when the social platform lookup fails; the platforms are then reported as unknown. Before, the whole section became "Could not complete analysis".
+- `osint.general_osint_limit` also applies to IP and username lookups. They were limited to 100 per hour whatever was configured.
+- A single word such as `node.js`, `covid-19`, `python3`, `gpt-4` or `e.g.` is no longer scanned as a username on social platforms. Names joined by `_` and names ending in two or more digits (`john_doe`, `jdoe92`) still are; use `username:` or `@` for all others.
+- IP reports show coordinates on the equator or the prime meridian and coordinates a service sends as text, and label `127.0.0.1` and `::1` as loopback instead of private.
+- `/status`: when the conversation exceeds the budget, "Available" shows 0 instead of a negative number and the usage bar stays at its full width. "Last Search" and short notes in the memory context end in `...` only when they were cut.
+- Log lines show only the country code of a phone number written without separators: `+493090120000` appeared as `+493`.
+- A domain with spaces around it is recognized without asking the model.
+- An invalid number of zeros such as `0000000` no longer gets the search spelling `+00000`.
+- Tests with coverage (`pytest --cov`) no longer run into the timeout while loading the phone number data.
 
 ### Planned
 - GUI with Streamlit/Gradio

@@ -6,10 +6,14 @@ including rate limit headers, per-endpoint limits, and fallback behavior.
 Note: These are simplified tests focusing on rate limiting logic.
 Full end-to-end tests require running server with real Redis.
 """
+import asyncio
 import time
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 
 from api import dependencies, runtime
 from api.sessions import PrincipalSessions
@@ -31,6 +35,77 @@ def rate_limiter(fake_redis):
     """
     frozen_now = time.time()
     return RedisRateLimiter(redis_client=fake_redis, time_source=lambda: frozen_now)
+
+
+@pytest.mark.asyncio
+async def test_failed_auth_tracking_remains_bounded(monkeypatch):
+    now = 100.0
+    counts = {}
+    monkeypatch.setattr(dependencies, "auth_failure_counts", counts)
+    monkeypatch.setattr(dependencies, "_MAX_TRACKED_KEYS", 2)
+    monkeypatch.setattr(dependencies, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(dependencies, "_audit", lambda *args, **kwargs: None)
+
+    async def fail(ip):
+        attempt = dependencies._AuthenticationAttempt(ip)
+        await attempt.acquire()
+        try:
+            assert attempt.verify(None) == (False, None)
+        finally:
+            attempt.release()
+
+    assert dependencies._auth_failure_budget_ok("unrecorded")
+    assert not counts
+    await fail("first")
+    await fail("second")
+    assert not dependencies._auth_failure_budget_ok("third")
+    with pytest.raises(HTTPException) as limited:
+        await fail("third")
+    assert limited.value.status_code == 429
+    assert set(counts) == {"first", "second"}
+
+    now += dependencies._WINDOW_SECONDS
+    assert dependencies._auth_failure_budget_ok("third")
+    await fail("third")
+    assert set(counts) == {"third"}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lookup_keeps_its_auth_budget_until_the_worker_finishes(monkeypatch):
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), Event()
+    monkeypatch.setattr(dependencies, "auth_failure_counts", {})
+    monkeypatch.setattr(dependencies, "AUTH_FAILURE_LIMIT", 1)
+    monkeypatch.setattr(dependencies, "_MAX_AUTH_OPERATIONS", 1)
+    monkeypatch.setattr(dependencies, "_dev_bypass_allowed", lambda _: False)
+    monkeypatch.setattr(dependencies, "_is_bootstrap_key", lambda _: False)
+    monkeypatch.setattr(dependencies, "client_ip", lambda request: request.ip)
+    monkeypatch.setattr(dependencies, "_audit", lambda *args, **kwargs: None)
+
+    def validate(_key):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return False, None
+
+    monkeypatch.setattr(dependencies, "_validate_managed_key", validate)
+    same = SimpleNamespace(ip="first-ip", state=SimpleNamespace())
+    other = SimpleNamespace(ip="other-ip", state=SimpleNamespace())
+    task = asyncio.create_task(dependencies.verify_api_key(same, "fixture"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for request, status in ((same, 429), (other, 503)):
+            with pytest.raises(HTTPException) as limited:
+                await dependencies.verify_api_key(request, "fixture")
+            assert limited.value.status_code == status
+    finally:
+        release.set()
+        from utils.workers import drain_workers
+        await drain_workers()
+    assert len(dependencies.auth_failure_counts[same.ip]) == 1
+    assert dependencies._auth_failure_budget_ok(other.ip)
 
 
 @pytest.mark.asyncio

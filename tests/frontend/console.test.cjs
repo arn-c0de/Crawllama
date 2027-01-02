@@ -1,91 +1,103 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 const test = require('node:test');
+const {pathToFileURL} = require('node:url');
 
-function mountConsole(reply, token = 'token', confirmed = true) {
-    const notices = [];
-    const directory = path.join(__dirname, '../../static');
-    const html = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
-    assert.match(html, /<script src="\/static\/console.js" defer>/);
-    assert.doesNotMatch(html, /onclick=/);
+const directory = path.resolve(__dirname, '../../static');
+const importModule = name => import(pathToFileURL(path.join(directory, 'js', name)));
+const origin = 'http://localhost:8000';
+const reply = (data, status = 200) => Response.json(data, {status});
 
-    const legacy = ['api_key', 'input_query', 'input_osint', 'input_memory'];
-    const storage = new Map(legacy.map(key => ['crawllama_' + key, 'private']));
-    const elements = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) =>
-        [id, {style: {}, value: '', addEventListener(event, callback) { this[event] = callback; }}]));
-    const requests = [];
-    let initialize;
-    vm.runInNewContext(fs.readFileSync(path.join(directory, 'console.js'), 'utf8'), {
-        document: {
-            getElementById: id => elements.get(id),
-            createElement: () => ({style: {}}),
-            documentElement: {setAttribute() {}},
-            head: {appendChild() {}}, body: {appendChild(node) { notices.push(node.textContent); }},
-        },
-        window: {addEventListener(event, callback) { initialize = callback; }},
-        localStorage: {
-            removeItem: key => storage.delete(key), getItem: key => storage.get(key),
-            setItem: (key, value) => storage.set(key, value),
-        },
-        setTimeout() {}, confirm: () => confirmed, prompt: () => 'temporary-key',
-        fetch: async (url, options) => {
-            requests.push({url, ...options});
-            if (url === '/csrf-token') return {ok: true, json: async () => ({csrf_token: token})};
-            return reply;
-        },
+async function client(t, fetch) {
+    const before = globalThis.window;
+    globalThis.window = {location: new URL('/', origin)};
+    t.after(() => {
+        if (before === undefined) delete globalThis.window;
+        else globalThis.window = before;
     });
-    initialize();
-    elements.get('memory-category').value = 'email';
-    return {elements, requests, storage, notices};
+    t.mock.method(globalThis, 'fetch', fetch);
+    const module = await importModule('api.js');
+    module.setApiKey('test-key');
+    return module;
 }
 
-test('console clears legacy secrets and authorizes category-only deletion', async () => {
-    const {elements, requests, storage, notices} = mountConsole({ok: true, json: async () => ({status: 'success'})});
-    await elements.get('action-forgetValue').click();
-    assert.deepEqual(notices, ['Memory deleted']);
-    assert.deepEqual(requests.map(r => r.url), ['/csrf-token', '/memory/forget']);
-    assert.equal(requests[1].headers['X-CSRF-Token'], 'token');
-    assert.equal(requests[1].headers['X-API-Key'], 'temporary-key');
-    assert.deepEqual(JSON.parse(requests[1].body), {category: 'email', value: null});
-    assert.equal(storage.size, 0);
-});
-
-for (const [action, success, failure] of [
-    ['rememberValue', 'Memory saved', 'Failed to save'],
-    ['forgetValue', 'Memory deleted', 'Delete failed'],
-]) {
-    for (const [label, reply, expected] of [
-        ['confirmed', {ok: true, json: async () => ({status: 'success'})}, success],
-        ['declined', {ok: true, json: async () => ({status: 'failed', message: 'Not changed'})}, failure],
-        ['missing status', {ok: true, json: async () => ({})}, failure],
-        ['http error', {ok: false, status: 401}, failure],
-        ['invalid json', {ok: true, json: async () => JSON.parse('invalid')}, failure],
-    ]) {
-        test(`${action} reports ${label}`, async () => {
-            const {elements, notices} = mountConsole(reply);
-            elements.get('memory-value').value = 'entry';
-            await elements.get('action-' + action).click();
-            assert.deepEqual(notices, [expected]);
-            if (label === 'declined') {
-                assert.equal(elements.get('memory-response').textContent, 'Error: Not changed');
-            }
-        });
+test('the console entrypoint loads its local module without inline handlers', () => {
+    const html = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
+    assert.match(html, /<script type="module" src="\/static\/js\/app\.js"><\/script>/);
+    assert.doesNotMatch(html, /onclick=/);
+    for (const asset of html.matchAll(/(?:src|href)="\/static\/([^"]+)"/g)) {
+        assert.ok(fs.existsSync(path.join(directory, asset[1])), asset[1]);
     }
-}
-
-test('an empty CSRF response stops the request before a write', async () => {
-    const {elements, requests, notices} = mountConsole(null, '');
-    elements.get('memory-value').value = 'entry';
-    await elements.get('action-rememberValue').click();
-    assert.deepEqual(requests.map(r => r.url), ['/csrf-token']);
-    assert.deepEqual(notices, ['Failed to save']);
 });
 
-test('cancelling category deletion sends no request', async () => {
-    const {elements, requests, notices} = mountConsole(null, 'token', false);
-    await elements.get('action-forgetValue').click();
-    assert.deepEqual(requests, []);
-    assert.deepEqual(notices, []);
+test('memory deletion requests CSRF and keeps credentials on the same origin', async t => {
+    const requests = [];
+    const {api} = await client(t, async (url, options) => {
+        requests.push({url, ...options});
+        return url.endsWith('/csrf-token') ? reply({csrf_token: 'fixture-csrf'}) : reply({status: 'success'});
+    });
+    assert.deepEqual(await api.delete('/memory/forget', {category: 'email', value: null}), {status: 'success'});
+    assert.deepEqual(requests.map(request => request.url), [origin + '/csrf-token', origin + '/memory/forget']);
+    assert.equal(requests[1].headers['X-CSRF-Token'], 'fixture-csrf');
+    assert.equal(requests[1].headers['X-API-Key'], 'test-key');
+    assert.equal(requests[1].redirect, 'error');
+    assert.equal(requests[1].mode, 'same-origin');
+    assert.deepEqual(JSON.parse(requests[1].body), {category: 'email', value: null});
+});
+
+test('an empty CSRF response stops a write', async t => {
+    const requests = [];
+    const {api} = await client(t, async url => {
+        requests.push(url);
+        return reply({csrf_token: ''});
+    });
+    await assert.rejects(api.delete('/memory/forget', {category: 'email', value: null}), {status: 403});
+    assert.deepEqual(requests, [origin + '/csrf-token']);
+});
+
+test('cross-origin API addresses are rejected before fetch', async t => {
+    const {api} = await client(t, async () => assert.fail('Unexpected fetch'));
+    await assert.rejects(api.get('https://outside.example/chats'), {status: 400});
+});
+
+test('a write waiting on CSRF cannot be sent with a replacement API key', async t => {
+    let finish;
+    const requests = [];
+    const {api, setApiKey} = await client(t, (url, options) => {
+        requests.push({url, ...options});
+        return new Promise(resolve => { finish = resolve; });
+    });
+    const pending = api.post('/memory/remember', {category: 'note', value: 'sample'});
+    setApiKey('replacement-key');
+    finish(reply({csrf_token: 'old-token'}));
+    await assert.rejects(pending, {status: 401});
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].headers['X-API-Key'], 'test-key');
+});
+
+test('switching keys stops delivery of events already buffered for the old key', async t => {
+    const {setApiKey, stream} = await client(t, async () => new Response('{"event":1}\n{"event":2}\n'));
+    const events = [];
+    await assert.rejects(stream('GET', '/chats/example/run', undefined, event => {
+        events.push(event);
+        setApiKey('replacement-key');
+    }), {status: 401});
+    assert.deepEqual(events, [{event: 1}]);
+});
+
+test('the chat stream rejects truncated and oversized events', async t => {
+    let response = '{"event":';
+    const {stream} = await client(t, async () => new Response(response));
+    const onEvent = () => assert.fail('Unexpected chat event');
+    await assert.rejects(stream('GET', '/chats/example/run', undefined, onEvent), {status: 502});
+    response = 'x'.repeat(6 * 1024 * 1024) + '\n';
+    await assert.rejects(stream('GET', '/chats/example/run', undefined, onEvent), {status: 502});
+});
+
+test('source links allow public web schemes and omit credentials', async () => {
+    const {webHref} = await importModule('dom.js');
+    assert.equal(webHref('https://example.test/article'), 'https://example.test/article');
+    assert.equal(webHref('ftp://example.test/article'), null);
+    assert.equal(webHref('https://demo:pass@example.test/article'), null);
 });

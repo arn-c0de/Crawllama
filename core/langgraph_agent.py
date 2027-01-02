@@ -4,9 +4,21 @@ from enum import Enum
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from core.agent.answers import is_usable_answer, multihop_failure
-from core.agent.multihop_search import followup_query, search_evidence, web_search_refusal
+from core.agent.followups import has_reference
+from core.agent.multihop_search import (
+    followup_query,
+    is_same_question,
+    numbered_evidence,
+    question_with_topic,
+    search_evidence,
+    standalone_prompt,
+    standalone_question,
+    web_search_refusal,
+)
+from core.agent.result_formatting import format_source_urls
 from core.agent_runtime import close_clients
 from core.cloud_llm_client import apply_hallucination_config, create_budgeted_llm_client
 from core.decision_markers import marker_line as _marker_line
@@ -15,6 +27,7 @@ from core.decision_markers import parse_marker_score as _parse_marker_score
 from core.plugins.routing import consult_plugin_tools
 from core.robustness import normalize_query_text
 from tools.tool_registry import ToolRegistry
+from tools.web_search import collect_results
 from utils.content_sanitizer import EXTERNAL_CONTENT_INSTRUCTION
 from utils.text_cleaner import get_text_cleaner
 
@@ -25,6 +38,7 @@ _PROMPT_OVERHEAD_TOKENS = 200
 # Output budgets of the short helper calls (analysis/critique, follow-up query)
 _DECISION_MAX_TOKENS = 200
 _FOLLOWUP_QUERY_MAX_TOKENS = 48
+_STANDALONE_MAX_TOKENS = 160
 
 
 def _require_generation(value: object) -> str:
@@ -50,6 +64,7 @@ class ReasoningState(TypedDict):
     search_exhausted: bool
     answer: str | None
     search_queries: list[str]
+    sources: list[dict[str, str]]
     confidence: float
     reasoning_path: list[str]
 
@@ -124,7 +139,17 @@ class MultiHopReasoningAgent:
         return max(1, min(int(max_hops), cls.MAX_HOPS_CEILING))
 
     def _generate(self, prompt: str, **kwargs: Any) -> str:
-        return _require_generation(self.llm.generate(prompt, **kwargs))
+        """Generate text; only a helper decision may be empty.
+
+        Thinking models can spend the whole budget of a decision and return
+        nothing. Every caller treats "" as "stop searching". Failing the whole
+        graph instead would throw away the evidence already collected.
+        """
+        reply = self.llm.generate(prompt, **kwargs)
+        if kwargs.get("purpose") == "decision" and isinstance(reply, str) and not reply.strip():
+            logger.warning("The model returned an empty decision")
+            return ""
+        return _require_generation(reply)
 
     def _web_search_tool(self):
         """The registry's web search tool, or None if web search is unavailable."""
@@ -135,9 +160,11 @@ class MultiHopReasoningAgent:
         web_search = self._web_search_tool()
         if web_search is None:
             return False
-        evidence = search_evidence(web_search.func(query))
+        with collect_results() as hits:
+            evidence = search_evidence(web_search.func(query))
         if evidence is None:
             return False
+        evidence = numbered_evidence(hits, state.setdefault("sources", [])) or evidence
         state["context"].append(f"{label}: {evidence}")
         state["search_queries"].append(query)
         return True
@@ -176,7 +203,7 @@ class MultiHopReasoningAgent:
         )
         return truncated
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self) -> CompiledStateGraph:
         """
         Build the LangGraph workflow for multi-hop reasoning.
 
@@ -370,9 +397,7 @@ Previous information:
 Generate a specific follow-up search query to find missing information.
 Respond only with the search query."""
 
-        reply = self._generate(
-            followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS
-        )
+        reply = self._generate(followup_prompt, purpose="decision", max_tokens=_FOLLOWUP_QUERY_MAX_TOKENS)
         query = followup_query(reply, state["search_queries"])
         if not query or not self._search_into_state(state, query, "Follow-up search"):
             state["search_exhausted"] = True
@@ -407,6 +432,12 @@ Respond only with the search query."""
         # Intelligently truncate context to prevent token limit errors
         context = self._truncate_context(state["context"])
 
+        citing = (
+            "Cite a source by its number in square brackets, such as [1], using only the numbers above. "
+            "Do not add a list of sources; it is added for you."
+            if state.get("sources") else "Cite relevant sources."
+        )
+
         synthesis_prompt = f"""{EXTERNAL_CONTENT_INSTRUCTION}
 
 Question: {query}
@@ -416,7 +447,8 @@ Collected information from {len(state['search_queries'])} searches:
 
 Synthesize a comprehensive, precise answer to the original question.
 Use all available information and structure the answer clearly.
-Cite relevant sources."""
+Answer in the language of the question.
+{citing}"""
 
         answer = self._generate(synthesis_prompt)
         state["answer"] = answer
@@ -482,7 +514,21 @@ IMPROVEMENT: [what's missing]"""
             return "improve"
         return "end"
 
-    def query(self, user_query: str, max_hops: int | None = None) -> dict[str, Any]:
+    def _resolve_references(self, query: str, previous_turn: dict[str, Any]) -> str:
+        """Fill in what "he" or "it" means; the graph only ever sees one question."""
+        try:
+            reply = self._generate(standalone_prompt(query, previous_turn), purpose="decision", max_tokens=_STANDALONE_MAX_TOKENS)
+        except Exception as exc:
+            logger.warning("Could not resolve the follow-up question (%s)", type(exc).__name__)
+            reply = ""
+        # Small models sometimes leave the "he" in, or repeat the previous question.
+        if not reply or has_reference(reply) or is_same_question(reply, previous_turn.get("query")):
+            reply = question_with_topic(query, previous_turn)
+        return standalone_question(reply, query)
+
+    def query(
+        self, user_query: str, max_hops: int | None = None, *, previous_turn: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """
         Process query with multi-hop reasoning.
 
@@ -490,6 +536,8 @@ IMPROVEMENT: [what's missing]"""
             user_query: User's question
             max_hops: Hop limit for this query (default: the agent's
                 configured limit; clamped to 1..MAX_HOPS_CEILING)
+            previous_turn: Last question and answer ("query", "response") if
+                this question refers to them
 
         Returns:
             Dictionary with answer, reasoning path, and metadata
@@ -500,6 +548,13 @@ IMPROVEMENT: [what's missing]"""
         if not user_query:
             return multihop_failure("EmptyQuery")
         refusal = web_search_refusal(user_query)
+        reasoning_path = []
+        if previous_turn and not refusal:
+            question = self._resolve_references(user_query, previous_turn)
+            if question != user_query:
+                user_query = question
+                reasoning_path.append(f"Question with its references filled in: {question}")
+                refusal = web_search_refusal(question)
         if refusal:
             reason, message = refusal
             return {
@@ -521,8 +576,9 @@ IMPROVEMENT: [what's missing]"""
             "search_exhausted": False,
             "answer": None,
             "search_queries": [],
+            "sources": [],
             "confidence": 0.0,
-            "reasoning_path": []
+            "reasoning_path": reasoning_path
         }
 
         # Run graph
@@ -532,8 +588,10 @@ IMPROVEMENT: [what's missing]"""
             if final_state.get("error") or final_state.get("__interrupt__"):
                 raise RuntimeError("Incomplete multi-hop graph run")
 
+            sources = final_state.get("sources") or []
             return {
-                "answer": _require_generation(final_state.get("answer")),
+                "answer": _require_generation(final_state.get("answer")) + format_source_urls(sources),
+                "sources": sources,
                 "confidence": final_state.get("confidence", 0.0),
                 "steps": final_state.get("current_step", 0),
                 "search_queries": final_state.get("search_queries", []),

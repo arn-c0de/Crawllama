@@ -53,7 +53,7 @@ def test_synthesizes_when_some_pages_load(monkeypatch):
     monkeypatch.setattr("tools.page_reader.read_page", fake_read_page)
 
     agent, mock_llm = _make_agent()
-    resp = agent._handle_multiple_results("compare these sources", [1, 2, 3, 4])
+    resp = agent.result_flow.handle_multiple_results("compare these sources", [1, 2, 3, 4])
 
     # The synthesis must actually run and its answer must be returned.
     mock_llm.generate.assert_called_once()
@@ -67,7 +67,26 @@ def test_reports_error_only_when_all_pages_fail(monkeypatch):
     monkeypatch.setattr("tools.page_reader.read_page", lambda url, **kwargs: None)
 
     agent, mock_llm = _make_agent()
-    resp = agent._handle_multiple_results("compare these sources", [1, 2, 3, 4])
+    resp = agent.result_flow.handle_multiple_results("compare these sources", [1, 2, 3, 4])
 
     assert "All 4 pages could not be loaded" in resp
     mock_llm.generate.assert_not_called()
+
+
+def test_question_about_chosen_sources_reaches_the_model(monkeypatch):
+    """"sources 1, 2: ..." used to be answered with a summary of the pages."""
+    read = []
+    monkeypatch.setattr("tools.page_reader.read_page", lambda url, **_: read.append(url) or "Example page body. " * 40)
+    agent, mock_llm = _make_agent()
+
+    # Words that would otherwise start a comparison, a lookup or a search
+    for numbers, pages in (("1, 2", 2), ("2", 1)):
+        read.clear()
+        mock_llm.generate.reset_mock()
+        question = "Find the differences, and see https://example.net/ or site:example.com?"
+        agent.tools_flow.query_with_tools(f"Sources {numbers}: {question}")
+        mock_llm.generate.assert_called_once()
+        prompt = mock_llm.generate.call_args.kwargs["prompt"]
+        assert f"**Question:** {question}" in prompt
+        assert "Summarize" not in prompt
+        assert len(read) == pages

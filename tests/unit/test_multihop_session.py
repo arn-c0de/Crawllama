@@ -18,7 +18,8 @@ from core.agent.session import SessionManager
 def sessions(tmp_path, monkeypatch):
     store = PrincipalSessions(tmp_path / "sessions")
     monkeypatch.setattr(runtime, "sessions", store)
-    monkeypatch.setattr(runtime, "agent", SimpleNamespace(context_limit_small=5))
+    default_session = SessionManager(tmp_path / "default.json")
+    monkeypatch.setattr(runtime, "agent", SimpleNamespace(context_limit_small=5, session=default_session))
     monkeypatch.setattr(runtime, "multihop_agent", Mock())
     return store
 
@@ -31,7 +32,8 @@ async def test_graph_commits_only_to_callers_session(sessions):
     alice.last_content["subject"] = "previous"
 
     def run(query, max_hops):
-        assert not runtime.agent_lock.locked()
+        assert runtime.agent_lock.locked()
+        assert runtime.agent.session is alice
         return {"answer": "final answer [A]", "steps": max_hops, "search_queries": ["internal query"]}
 
     runtime.multihop_agent.query.side_effect = run
@@ -107,3 +109,61 @@ async def test_empty_collection_preserves_api_metadata_without_recording(session
     assert response.answer == ""
     assert response.steps == 2
     assert sessions.get("alice").conversation_history == []
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_response_tells_when_load_replaced_the_graph(tmp_path, monkeypatch, busy):
+    graph = Mock()
+    graph.query.return_value = {"answer": "graph answer"}
+    manager = AdaptiveHopManager(llm=None)
+    monkeypatch.setattr(manager, "check_resource_constraints", lambda: {"constrained": busy})
+    agent = SimpleNamespace(session=SessionManager(tmp_path / "s.json"), query=Mock(return_value="quick answer"))
+    result = AdaptiveQueryProcessor(agent, graph, manager).process_query("question", force_complexity="high")
+    assert result["answer"] == ("quick answer" if busy else "graph answer")
+    assert result["metadata"].get("degraded", False) is busy
+
+
+@pytest.mark.asyncio
+async def test_both_entry_points_hand_over_the_previous_turn(sessions):
+    session = sessions.get("alice")
+    session.record_history("Wer ist Kanzler?", "Merz", 100)
+    session.save()
+    turn = {"query": "Wer ist Kanzler?", "response": "Merz"}
+    graph = runtime.multihop_agent
+    graph.query.return_value = {"answer": "ok"}
+    runtime.agent.depends_on_conversation = lambda query: True
+    await query_endpoint(QueryRequest(query="Was verdient er?", use_multihop=True), "alice")
+    assert graph.query.call_args.kwargs["previous_turn"] == turn
+
+    session.clear_state()
+    session.record_history("Wer ist Kanzler?", "Merz", 100)
+    agent = SimpleNamespace(session=session, query=Mock(), depends_on_conversation=lambda query: True)
+    AdaptiveQueryProcessor(agent, graph, AdaptiveHopManager(llm=None)).process_query(
+        "Was verdient er?", force_complexity="high"
+    )
+    assert graph.query.call_args.kwargs["previous_turn"] == turn
+
+
+@pytest.mark.parametrize(("question", "history", "tools"), [
+    ("Wie alt ist er?", True, True),
+    ("Wie alt ist er?", False, False),
+    ("Wie viele Haustiere habe ich?", True, False),
+])
+def test_simple_looking_reference_may_use_tools(tmp_path, question, history, tools):
+    session = SessionManager(tmp_path / "s.json")
+    if history:
+        session.record_history("Wer ist Kanzler?", "Merz", 100)
+    agent = SimpleNamespace(
+        session=session, query=Mock(return_value="answer"), depends_on_conversation=lambda query: history)
+    manager = AdaptiveHopManager(llm=Mock(generate=Mock(return_value="LOW")))
+    AdaptiveQueryProcessor(agent, None, manager).process_query(question, enable_escalation=False)
+    agent.query.assert_called_once_with(question, use_tools=tools)
+
+
+def test_agent_session_restores_the_previous_session_after_an_error():
+    default, other = object(), object()
+    agent = SimpleNamespace(session=default)
+    with pytest.raises(RuntimeError), runtime.agent_session(agent, other):
+        assert agent.session is other
+        raise RuntimeError
+    assert agent.session is default

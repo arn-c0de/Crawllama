@@ -34,6 +34,17 @@ def provider_order(primary: str, fallbacks: list[str] | tuple[str, ...]) -> tupl
     return tuple(order)
 
 
+def _result_limit(value: object, default: int) -> int:
+    """A positive number of results, also for hand-edited config ("10", null)."""
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    return value if type(value) is int and value > 0 else default
+
+
+def _text(value: object, default: str) -> str:
+    return value.strip() if isinstance(value, str) and value.strip() else default
+
+
 def search_options(config: dict, *, osint: bool = False) -> SearchOptions:
     """Read the current search preferences for a single call."""
     search = config.get("search", {})
@@ -51,9 +62,9 @@ def search_options(config: dict, *, osint: bool = False) -> SearchOptions:
     if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
         timeout = DEFAULT_TIMEOUT
     return {
-        "max_results": section.get("max_results", 25 if osint else 10),
-        "region": search.get("region", DEFAULT_REGION),
-        "safesearch": section.get("safesearch", "strict" if osint else "moderate"),
+        "max_results": _result_limit(section.get("max_results"), 25 if osint else 10),
+        "region": _text(search.get("region"), DEFAULT_REGION),
+        "safesearch": _text(section.get("safesearch"), "strict" if osint else "moderate"),
         "ranking_profile": section.get("ranking_profile", profile),
         "providers": providers,
         "timeout": timeout,

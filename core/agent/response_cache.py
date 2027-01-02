@@ -13,7 +13,7 @@ from core.agent.session import SessionManager
 from core.agent.session_restore import MAX_RESTORED_RESULTS
 from core.cache import CacheManager
 from core.robustness import safe_execute
-from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS
 from tools.search_options import search_options
 
 logger = logging.getLogger("crawllama")
@@ -37,14 +37,16 @@ def needs_live_answer(query: str) -> bool:
 
 def response_key(
     query: str, namespace: str | None, tool_assisted: bool, model: tuple[str, str],
-    *, config: dict | None = None,
+    *, config: dict | None = None, review_settings: dict | None = None,
 ) -> str:
-    """Scope cached answers to the running model and effective web search settings."""
+    """Scope cached answers to the running model, answer review and web search settings."""
     settings = None
     if tool_assisted:
         config = config or {}
         settings = {**search_options(config), **compaction_limits(config.get("search", {}))}
-    return json.dumps(["agent-response-v4", namespace, tool_assisted, model, settings, query], sort_keys=True)
+    return json.dumps(
+        ["agent-response-v6", namespace, tool_assisted, model, review_settings, settings, query], sort_keys=True,
+    )
 
 
 def _copy_sources(rows: object) -> list[dict[str, str]] | None:
@@ -61,7 +63,7 @@ def _copy_sources(rows: object) -> list[dict[str, str]] | None:
 
 def _cacheable_answer(answer: object) -> TypeGuard[str]:
     """Retry temporary index failures and empty lookups after an index update."""
-    return is_usable_answer(answer) and answer.strip() not in (INDEX_ERROR, NO_DOCUMENTS)
+    return is_usable_answer(answer) and answer.strip() not in (EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS)
 
 
 def cache_entry(answer: str, session: SessionManager, *, searched: bool) -> str | dict | None:

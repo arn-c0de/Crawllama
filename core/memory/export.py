@@ -11,6 +11,7 @@ from typing import TextIO
 from utils.logger import Logger
 from utils.private_files import private_file_writer, read_private_json, regular_file_revision, reserve_export_paths
 
+from ._host import StoreHost
 from .constants import CATEGORIES
 from .operations import memory_summary
 from .persistence import serialized_update
@@ -21,7 +22,7 @@ logger = Logger.get(__name__)
 SNAPSHOT_DIVIDER = "═══════════════════════════════════════════════════════════"
 
 
-class ExportImportMixin:
+class ExportImportMixin(StoreHost):
     """Mixin providing export and import operations."""
 
     def export_to_json(self, filepath: str) -> bool:

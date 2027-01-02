@@ -6,6 +6,17 @@ from core.agent.session import SessionManager
 from core.agent.session_restore import restore_session
 
 
+def test_session_context_redacts_credentials_before_storing_excerpts(tmp_path):
+    session = SessionManager(tmp_path / "session.json")
+    address = "https://account:fixture-secret@example.org/?sig=fixture-signature"
+    session.record_history(address, f"See {address}", 25)
+    assert session.save()
+    payload = session.session_file.read_text()
+    assert "https://example.org/" in payload
+    assert "fixture-secret" not in payload
+    assert "fixture-signature" not in payload
+
+
 @pytest.mark.parametrize("raw", ["{", "null", "[]"])
 def test_failed_load_keeps_active_conversation(tmp_path, raw):
     session = SessionManager(tmp_path / "session.json")

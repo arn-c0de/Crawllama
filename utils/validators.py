@@ -58,6 +58,11 @@ BLOCKED_IPV6_NETWORKS = (
     (ipaddress.IPv6Network("fc00::/7"), "Blocked unique local IPv6"),
     # fec0::/10 (deprecated site-local, still routed internally on some networks)
     (ipaddress.IPv6Network("fec0::/10"), "Blocked site-local IPv6"),
+    # Translation and tunneling can route to IPv4 addresses the crawler blocks.
+    (ipaddress.IPv6Network("64:ff9b::/96"), "Blocked NAT64 IPv6"),
+    (ipaddress.IPv6Network("64:ff9b:1::/48"), "Blocked local-use NAT64 IPv6"),
+    (ipaddress.IPv6Network("2001::/32"), "Blocked Teredo IPv6"),
+    (ipaddress.IPv6Network("2002::/16"), "Blocked 6to4 IPv6"),
 )
 
 # General address categories checked after the special networks above, in this
@@ -95,6 +100,16 @@ def is_safe_url(url: str, allowed_domains: list[str] | None = None) -> bool:
         check_dns_rebinding=False,
     )
     return is_safe
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether *host* is ``localhost`` or a loopback address (no DNS lookup)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def url_host(url: str) -> str:
@@ -172,6 +187,8 @@ def validate_url_ssrf_safe_pinned(
     allowed_domains: list[str] | None = None,
     check_dns_rebinding: bool = True,
     dns_timeout: float = DNS_TIMEOUT,
+    *,
+    require_ip_literal: bool = False,
 ) -> tuple[bool, str | None, str | None]:
     """
     Like :func:`validate_url_ssrf_safe`, but also returns the validated IP to
@@ -184,7 +201,9 @@ def validate_url_ssrf_safe_pinned(
         in Tor mode (where the hostname is resolved remotely at the Tor exit and
         local pinning is neither possible nor desirable).
     """
-    return _validate_url_ssrf_core(url, allowed_domains, check_dns_rebinding, dns_timeout)
+    return _validate_url_ssrf_core(
+        url, allowed_domains, check_dns_rebinding, dns_timeout, require_ip_literal=require_ip_literal,
+    )
 
 
 def ascii_hostname(host: str) -> str:
@@ -197,6 +216,8 @@ def _validate_url_ssrf_core(
     allowed_domains: list[str] | None,
     check_dns_rebinding: bool,
     dns_timeout: float,
+    *,
+    require_ip_literal: bool = False,
 ) -> tuple[bool, str | None, str | None]:
     """Shared SSRF-validation body; returns (is_safe, error, pinned_ip)."""
     try:
@@ -217,9 +238,10 @@ def _validate_url_ssrf_core(
         hostname = ascii_hostname(hostname)
 
         # Check allowed domains first (fail fast)
-        if allowed_domains:
-            if not _hostname_in_allowlist(hostname, [ascii_hostname(d) for d in allowed_domains]):
-                return False, f"Domain '{hostname}' not in allowlist", None
+        if allowed_domains and not _hostname_in_allowlist(
+            hostname, [ascii_hostname(d) for d in allowed_domains]
+        ):
+            return False, f"Domain '{hostname}' not in allowlist", None
 
         # Tor mode: hostnames resolve remotely at the Tor exit (socks5h), so
         # resolving them here would leak every target hostname to the local
@@ -231,25 +253,31 @@ def _validate_url_ssrf_core(
             is_safe, error = _validate_without_local_dns(hostname)
             return is_safe, error, None
 
+        if require_ip_literal:
+            try:
+                address = str(ipaddress.ip_address(hostname))
+            except ValueError:
+                return False, "Proxy crawling by hostname requires verified Tor mode", None
+            error = _get_ip_block_reason(address, hostname)
+            return (False, error, None) if error else (True, None, address)
+
         # Resolve DNS and validate IPs (first check)
-        is_safe, error, pinned_ip = _validate_hostname_ips(hostname, url, dns_timeout=dns_timeout)
+        is_safe, error, pinned_ip = _validate_hostname_ips(hostname, dns_timeout=dns_timeout)
         if not is_safe:
             return False, error, None
 
         # DNS rebinding detection: wait 100ms and check again
         if check_dns_rebinding:
             time.sleep(0.1)  # 100ms delay
-            is_safe_second, error_second, _ip2 = _validate_hostname_ips(
-                hostname, url, dns_timeout=dns_timeout
-            )
+            is_safe_second, error_second, _ip2 = _validate_hostname_ips(hostname, dns_timeout=dns_timeout)
             if not is_safe_second:
                 return False, f"DNS rebinding detected: {error_second}", None
 
         return True, None, pinned_ip
 
-    except Exception:
+    except Exception as error:
         # SECURITY: Avoid logging exception details that may contain sensitive URLs
-        logger.error("URL validation error", exc_info=True)
+        logger.error("URL validation error (%s)", type(error).__name__)
         return False, "Validation error: URL check failed", None
 
 
@@ -285,6 +313,10 @@ def _get_ip_block_reason(ip_str: str, hostname: str) -> str | None:
     except ValueError as ve:
         logger.warning(f"Could not parse IP {ip_str}: {ve}")
         return f"Invalid IP address: {ip_str}"
+
+    # Apply the full IPv4 policy to mapped addresses on every Python version.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
 
     # Check specific ranges BEFORE general categories
     special_networks = (
@@ -362,14 +394,13 @@ def _validate_without_local_dns(hostname: str) -> tuple[bool, str | None]:
 
 
 def _validate_hostname_ips(
-    hostname: str, url: str, dns_timeout: float = DNS_TIMEOUT
+    hostname: str, dns_timeout: float = DNS_TIMEOUT
 ) -> tuple[bool, str | None, str | None]:
     """
     Internal helper: Resolve hostname and validate all IPs are safe.
 
     Args:
         hostname: Hostname to resolve
-        url: Original URL (for logging)
 
     Returns:
         Tuple of (is_safe, error_message, safe_ip). ``safe_ip`` is the first
@@ -415,12 +446,10 @@ def _validate_hostname_ips(
 
 # Re-exported for backwards compatibility (moved to utils.sanitize)
 from utils.sanitize import (  # noqa: E402,F401
-    DANGEROUS_PATTERNS,
     sanitize_exception_message,
     sanitize_filename,
     sanitize_for_log_injection,
     sanitize_for_logging,
-    sanitize_llm_output,
     sanitize_query,
     sanitize_url_for_logging,
     validate_query,

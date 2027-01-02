@@ -177,7 +177,10 @@ class ComponentHealthChecker:
     @_probe("RAG System")
     def _check_rag_system(self, settings: _Settings):
         directory = settings.directory(self.project_root, "embeddings_dir", "data/embeddings")
-        if not (directory / "chroma.sqlite3").is_file():
+        from tools.rag_legacy import LEGACY_INDEX_NAME
+        from tools.vector_index import INDEX_NAME
+
+        if not any((directory / name).is_file() for name in (INDEX_NAME, LEGACY_INDEX_NAME)):
             return HealthStatus.DEGRADED, "Embeddings index not found", None
         from tools.rag import existing_document_count
 

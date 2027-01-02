@@ -59,6 +59,20 @@ class ComparisonReport(_Strict):
     tie: int = 0
     loss: int = 0
     regression: bool = False
+    #: differences that do not block the comparison but may explain its result
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _settings_warnings(before: RunManifest, after: RunManifest) -> list[str]:
+    """Profile settings are no dimension of their own, so a difference is only reported."""
+    pb, pa = before.profile, after.profile
+    names = sorted(k for k in pb.params.keys() | pa.params.keys() if pb.params.get(k) != pa.params.get(k))
+    warnings = [f"profile parameters differ: {', '.join(names)}"] if names else []
+    if before.config_hash != after.config_hash:
+        warnings.append("profile config_overrides differ")
+    if before.seed != after.seed:
+        warnings.append(f"seeds differ: {before.seed} != {after.seed}")
+    return warnings
 
 
 def comparison_dimensions(m: RunManifest) -> dict[str, str]:
@@ -86,6 +100,39 @@ def _group(results: list[RunResult]) -> dict[str, list[RunResult]]:
     for r in results:
         grouped.setdefault(r.scenario_id, []).append(r)
     return grouped
+
+
+def _scenario_delta(
+    scenario_id: str, before: list[RunResult] | None, after: list[RunResult] | None
+) -> ScenarioDelta:
+    """Pair one scenario's repeats of both runs; None means the run does not have it."""
+    before_passed = _scenario_passed(before) if before is not None else None
+    after_passed = _scenario_passed(after) if after is not None else None
+    before_latency = _mean_latency(before) if before else None
+    after_latency = _mean_latency(after) if after else None
+
+    if before is None:
+        status = "added"
+    elif after is None:
+        status = "removed"
+    elif before_passed and not after_passed:
+        status = "regressed"
+    elif after_passed and not before_passed:
+        status = "improved"
+    else:
+        status = "unchanged_pass" if before_passed else "unchanged_fail"
+
+    return ScenarioDelta(
+        scenario_id=scenario_id,
+        before_passed=before_passed,
+        after_passed=after_passed,
+        status=status,
+        before_latency_ms=before_latency,
+        after_latency_ms=after_latency,
+        latency_delta_ms=(
+            after_latency - before_latency if after_latency is not None and before_latency is not None else None
+        ),
+    )
 
 
 def compare_runs(
@@ -118,51 +165,13 @@ def compare_runs(
 
     before_by = _group(before_results)
     after_by = _group(after_results)
-    all_ids = sorted(set(before_by) | set(after_by))
-
-    deltas: list[ScenarioDelta] = []
-    regressions: list[str] = []
-    improvements: list[str] = []
-    win = tie = loss = 0
-
-    for sid in all_ids:
-        b = before_by.get(sid)
-        a = after_by.get(sid)
-        bp = _scenario_passed(b) if b is not None else None
-        ap = _scenario_passed(a) if a is not None else None
-        bl = _mean_latency(b) if b else None
-        al = _mean_latency(a) if a else None
-
-        if b is None:
-            status = "added"
-        elif a is None:
-            status = "removed"
-        elif bp and not ap:
-            status = "regressed"
-            regressions.append(sid)
-            loss += 1
-        elif ap and not bp:
-            status = "improved"
-            improvements.append(sid)
-            win += 1
-        elif bp and ap:
-            status = "unchanged_pass"
-            tie += 1
-        else:
-            status = "unchanged_fail"
-            tie += 1
-
-        deltas.append(
-            ScenarioDelta(
-                scenario_id=sid,
-                before_passed=bp,
-                after_passed=ap,
-                status=status,
-                before_latency_ms=bl,
-                after_latency_ms=al,
-                latency_delta_ms=(al - bl) if (al is not None and bl is not None) else None,
-            )
-        )
+    deltas = [
+        _scenario_delta(sid, before_by.get(sid), after_by.get(sid))
+        for sid in sorted(set(before_by) | set(after_by))
+    ]
+    regressions = [d.scenario_id for d in deltas if d.status == "regressed"]
+    improvements = [d.scenario_id for d in deltas if d.status == "improved"]
+    tie = sum(d.status in ("unchanged_pass", "unchanged_fail") for d in deltas)
 
     return ComparisonReport(
         before_run_id=before_manifest.run_id,
@@ -173,10 +182,11 @@ def compare_runs(
         scenarios=deltas,
         regressions=regressions,
         improvements=improvements,
-        win=win,
+        win=len(improvements),
         tie=tie,
-        loss=loss,
+        loss=len(regressions),
         regression=bool(regressions),
+        warnings=_settings_warnings(before_manifest, after_manifest),
     )
 
 

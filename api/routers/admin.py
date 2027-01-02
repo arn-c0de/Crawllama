@@ -7,6 +7,7 @@ their ``get_*`` accessors (same instances the rest of the app uses).
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from redis.exceptions import RedisError
 
 from api.dependencies import (
     ADMIN_READ,
@@ -20,9 +21,11 @@ from api.dependencies import (
 from api.errors import http_errors
 from api.models import APIKeyGenerateRequest, RoleAssignmentRequest, RoleRevocationRequest
 from api.security_config import _short_id
+from api.worker_queue import run_serialized
 from core.api_key_manager import get_api_key_manager
 from core.audit_logger import get_audit_logger
 from core.rbac_manager import DEFAULT_ROLE, Role, get_rbac_manager, get_role_hierarchy
+from utils.redis_utils import SecurityStoreUnavailable
 
 logger = logging.getLogger("crawllama")
 
@@ -35,10 +38,11 @@ router = APIRouter()
 MAX_AUDIT_LOG_RESULTS = 1000
 
 _API_KEY_NOT_FOUND = "API key not found"
+_KEY_OPERATIONS_QUEUE = object()
 
 
 @router.post("/admin/roles/assign", dependencies=ADMIN_WRITE)
-async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
+def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(get_principal_id)):
     """Assign a role to an API key. (Admin only)
 
     Allows administrators to grant or modify user roles.
@@ -76,7 +80,7 @@ async def assign_role(request: RoleAssignmentRequest, admin_id: str = Depends(ge
 
 
 @router.get("/admin/roles/list", dependencies=ADMIN_READ)
-async def list_roles():
+def list_roles():
     """List all role assignments. (Admin only)"""
     with http_errors("Failed to list roles"):
         roles = rbac_manager.list_roles()
@@ -93,7 +97,7 @@ async def list_roles():
 
 
 @router.get("/admin/roles/me", dependencies=[Depends(check_rate_limit)])
-async def get_my_role(user_id: str = Depends(get_principal_id)):
+def get_my_role(user_id: str = Depends(get_principal_id)):
     """Get your own role."""
     with http_errors("Failed to retrieve role"):
         role = rbac_manager.get_role(user_id)
@@ -111,7 +115,7 @@ async def get_my_role(user_id: str = Depends(get_principal_id)):
 
 
 @router.delete("/admin/roles/revoke", dependencies=ADMIN_WRITE)
-async def revoke_role(request: RoleRevocationRequest):
+def revoke_role(request: RoleRevocationRequest):
     """Revoke a role assignment (resets to default). (Admin only)"""
     with http_errors("Failed to revoke role"):
         api_key_hash = principal_for_key(request.api_key_to_revoke.get_secret_value())
@@ -132,7 +136,7 @@ async def revoke_role(request: RoleRevocationRequest):
 
 
 @router.get("/admin/roles/stats", dependencies=ADMIN_READ)
-async def rbac_stats():
+def rbac_stats():
     """Get RBAC manager statistics. (Admin only)"""
     with http_errors("Failed to retrieve RBAC statistics"):
         stats = rbac_manager.get_stats()
@@ -205,12 +209,22 @@ def audit_stats():
 
 def _audit_key_event(subtype: str, user_id: str, details: str) -> None:
     """Record a successful API key lifecycle event for *user_id*."""
-    audit_logger.log_security_event(
-        event_subtype=subtype,
-        user_id=_short_id(user_id),
-        status="success",
-        details=details,
-    )
+    try:
+        audit_logger.log_security_event(
+            event_subtype=subtype,
+            user_id=_short_id(user_id),
+            status="success",
+            details=details,
+        )
+    except Exception as exc:
+        logger.error("API key change committed but audit logging failed (%s)", type(exc).__name__)
+
+
+async def _key_operation(operation, *args, **kwargs):
+    try:
+        return await run_serialized(_KEY_OPERATIONS_QUEUE, operation, *args, **kwargs)
+    except (OSError, RedisError) as exc:
+        raise SecurityStoreUnavailable("API key storage temporarily unavailable") from exc
 
 
 @router.post("/admin/api-keys/generate", dependencies=ADMIN_WRITE)
@@ -219,11 +233,9 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
 
     Supports multiple active keys per user for graceful rotation.
     """
-    with http_errors("Failed to generate API key", invalid_request="Invalid API key request"):
-        # Use provided user_id or default to current user
-        target_user_id = request.user_id or caller_id
+    target_user_id = request.user_id or caller_id
 
-        # Generate key
+    def generate() -> tuple[str, str]:
         new_key, key_id = api_key_manager.generate_key(
             user_id=target_user_id,
             expiry_days=request.expiry_days,
@@ -231,7 +243,10 @@ async def generate_api_key(request: APIKeyGenerateRequest, caller_id: str = Depe
         )
 
         _audit_key_event("api_key_generated", target_user_id, f"New API key generated: {key_id}")
+        return new_key, key_id
 
+    with http_errors("Failed to generate API key", invalid_request="Invalid API key request"):
+        new_key, key_id = await _key_operation(generate)
         return {
             "status": "success",
             "message": "API key generated successfully",
@@ -252,12 +267,14 @@ async def rotate_api_key(
     Generates a new key while keeping the old one active temporarily.
     Revoke the old key once you've updated your applications.
     """
-    with http_errors("Failed to rotate API key", invalid_request="Invalid key rotation request"):
-        # Generate new key
+    def rotate() -> tuple[str, str]:
         new_key, new_key_id = api_key_manager.rotate_key(current_key)
 
         _audit_key_event("api_key_rotated", user_id, f"API key rotated successfully: {new_key_id}")
+        return new_key, new_key_id
 
+    with http_errors("Failed to rotate API key", invalid_request="Invalid key rotation request"):
+        new_key, new_key_id = await _key_operation(rotate)
         return {
             "status": "success",
             "message": "API key rotated successfully",
@@ -272,7 +289,7 @@ async def rotate_api_key(
 async def list_api_keys(user_id: str = Depends(get_principal_id)):
     """List your API keys (shows metadata only, not the keys themselves)."""
     with http_errors("Failed to list API keys"):
-        keys = api_key_manager.list_keys(user_id, active_only=False)
+        keys = await _key_operation(api_key_manager.list_keys, user_id, active_only=False)
         active_keys = [k for k in keys if k["is_active"] and not k["is_expired"]]
 
         return {
@@ -291,7 +308,7 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
     The caller may only revoke keys they own, unless they hold the ADMIN role.
     This prevents revoking another user's key by guessing its id (IDOR).
     """
-    with http_errors("Failed to revoke API key"):
+    def revoke() -> None:
         owner_user_id = api_key_manager.get_key_owner(key_id)
 
         # Treat unknown keys as 404 without leaking ownership of others' keys.
@@ -309,6 +326,8 @@ async def revoke_api_key(key_id: str, caller_user_id: str = Depends(get_principa
 
         _audit_key_event("api_key_revoked", caller_user_id, f"API key revoked: {key_id}")
 
+    with http_errors("Failed to revoke API key"):
+        await _key_operation(revoke)
         return {
             "status": "success",
             "message": f"API key {key_id} revoked successfully",

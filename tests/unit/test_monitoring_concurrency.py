@@ -147,3 +147,19 @@ def test_failed_shutdown_does_not_discard_replacement_monitor(monkeypatch):
         integration.shutdown_monitoring()
     assert monitor.peek() is replacements[0]
     assert monitor.peek() is not original
+
+
+def test_cpu_is_sampled_once_and_overall_is_the_core_mean(monitor, monkeypatch):
+    from core.health import system_monitor
+
+    calls = []
+
+    def cpu_percent(interval=None, percpu=False):
+        calls.append((interval, percpu))
+        return [10.0, 20.0, 40.1]
+
+    monkeypatch.setattr(system_monitor.psutil, "cpu_percent", cpu_percent)
+    metrics = monitor._collect_metrics()
+    assert calls == [(0.1, True)]  # one blocking window, not two
+    assert metrics.cpu_per_core == [10.0, 20.0, 40.1]
+    assert metrics.cpu_percent == 23.4 and isinstance(metrics.cpu_percent, float)

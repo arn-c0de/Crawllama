@@ -250,32 +250,15 @@ class TestRAGOptimizations:
 
     @pytest.fixture
     def rag(self, tmp_path, live_services):
-        from chromadb.api.types import EmbeddingFunction
-
         from tools.rag import RAGManager
 
-        class LocalEmbeddings(EmbeddingFunction):
-            def __init__(self):
-                pass
-
-            def __call__(self, input):
-                words = ("relevant", "python", "javascript", "document")
-                return [[float(word in text.lower().split()) for word in words] + [0.1] for text in input]
-
-            @staticmethod
-            def name():
-                return "local-test-embeddings"
-
-            def get_config(self):
-                return {}
-
-            @staticmethod
-            def build_from_config(config):
-                return LocalEmbeddings()
+        def local_embeddings(texts):
+            words = ("relevant", "python", "javascript", "document")
+            return [[float(word in text.lower().split()) for word in words] + [0.1] for text in texts]
 
         manager = RAGManager(
             persist_dir=str(tmp_path / "index"), batch_size=10, max_workers=2,
-            embedding_function=None if live_services else LocalEmbeddings(),
+            embedding_function=None if live_services else local_embeddings,
         )
         try:
             assert not manager.fallback_mode
@@ -360,7 +343,7 @@ class TestResourceMonitoring:
         @monitored("test_function")
         def test_function():
             # Allocate some memory
-            data = [i for i in range(10000)]
+            data = list(range(10000))
             return len(data)
 
         result = test_function()

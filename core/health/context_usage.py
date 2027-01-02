@@ -60,7 +60,7 @@ class ContextUsageReader:
         try:
             revision = file_revision(self.config_file)
             if self._session_file is None or self._config_revision != revision:
-                config = {}
+                config: dict[str, Any] = {}
                 if revision is not None:
                     config, revision = read_config_snapshot(self.config_file)
                 self._capacity = _prompt_capacity(config)
@@ -76,6 +76,8 @@ class ContextUsageReader:
                 self._session_revision = None
             elif revision != self._session_revision:
                 session, revision = read_private_json(self._session_file)
+                if not isinstance(session, dict):
+                    raise TypeError("Session file does not hold a JSON object")
                 self._usage = _estimate(session, self._capacity)
                 self._session_revision = revision
             return self._usage.copy() if self._usage else None

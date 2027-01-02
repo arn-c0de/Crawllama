@@ -1,10 +1,109 @@
 """HTTP behavior shared by Ollama startup, model management and generation."""
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from contextlib import closing
+from io import BytesIO
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+
+from core.prompt_budget import redact_message_urls
+from utils import tor_mode
+from utils.http_response import NoRedirectSession, read_response_body
+from utils.sanitize import redact_urls_in_text
+from utils.units import BYTES_PER_MB
+from utils.validators import is_loopback_host
+
+_REPLY_LIMIT = 16 * BYTES_PER_MB
+_READ_CHUNK_SIZE = 8192
+
+
+def _require_verified_transport(url: str, verify: bool | str | None) -> None:
+    if os.getenv("SECURITY_STRICT_MODE", "false").lower() != "true":
+        return
+    target = urlsplit(url)
+    if target.scheme == "https":
+        if not verify:
+            raise requests.exceptions.SSLError("Ollama HTTPS requires certificate verification in strict mode")
+        return
+    if target.scheme == "http" and is_loopback_host(target.hostname or ""):
+        return
+    raise requests.exceptions.SSLError("Remote Ollama requires verified HTTPS in strict mode")
+
+
+def _redact_ollama_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    result = payload.copy()
+    for key in ("prompt", "system", "input"):
+        if isinstance(value := payload.get(key), str):
+            result[key] = redact_urls_in_text(value, for_sharing=True)
+    if isinstance(messages := payload.get("messages"), list):
+        result["messages"] = [redact_message_urls(message) for message in messages]
+    if isinstance(inputs := payload.get("input"), list):
+        result["input"] = [
+            redact_urls_in_text(value, for_sharing=True) if isinstance(value, str) else value for value in inputs
+        ]
+    return result
+
+
+class OllamaSession(NoRedirectSession):
+    """Keep prompts and credentials at the configured Ollama endpoint."""
+
+    def request(self, method, url, *args, **kwargs):
+        payload = kwargs.get("json")
+        if isinstance(payload, dict) and (
+            not is_loopback_host(urlsplit(url).hostname or "")
+            or str(payload.get("model", "")).lower().endswith((":cloud", "-cloud"))
+        ):
+            kwargs["json"] = _redact_ollama_payload(payload)
+        return super().request(method, url, *args, **kwargs)
+
+    def merge_environment_settings(self, url, proxies, stream, verify, cert):
+        settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
+        if tor_mode.is_local_bypass_host(urlsplit(url).hostname or ""):
+            settings["proxies"] = {}
+        return settings
+
+    def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        _require_verified_transport(request.url or "", kwargs.get("verify", self.verify))
+        streaming = kwargs.pop("stream", False)
+        kwargs["allow_redirects"] = False
+        response = super().send(request, stream=True, **kwargs)
+        if not streaming and 200 <= response.status_code < 300:
+            try:
+                response._content = read_response_body(
+                    response, _REPLY_LIMIT, ValueError("Ollama response exceeds size limit")
+                )
+            except BaseException:
+                response.close()
+                raise
+        return response
+
+
+def check_status(response: requests.Response) -> None:
+    """Treat redirects as errors without exposing the server's Location header."""
+    response.raise_for_status()
+    if response.status_code in range(300, 400):
+        raise requests.HTTPError("Ollama returned a redirect", response=response)
+
+
+def iter_reply_lines(response: requests.Response) -> Iterator[bytes]:
+    """Split bounded, decoded NDJSON bytes without buffering unbounded lines."""
+    received = 0
+    with BytesIO() as pending:
+        for chunk in response.iter_content(chunk_size=_READ_CHUNK_SIZE):
+            received += len(chunk)
+            if received > _REPLY_LIMIT:
+                raise ValueError("Ollama stream exceeds size limit")
+            *complete, tail = chunk.split(b"\n")
+            for line in complete:
+                pending.write(line)
+                yield pending.getvalue()
+                pending.seek(0)
+                pending.truncate()
+            pending.write(tail)
+        if pending.tell():
+            yield pending.getvalue()
 
 
 class InvalidEndpoint(ValueError):
@@ -67,7 +166,7 @@ def unload_model(post: Callable[..., requests.Response], base_url: str, model: s
     with closing(post(
         f"{base_url}/api/generate", json={"model": model, "keep_alive": 0}, timeout=timeout
     )) as response:
-        response.raise_for_status()
+        check_status(response)
         if response.status_code == 204:
             return
         reply = json_object(response)

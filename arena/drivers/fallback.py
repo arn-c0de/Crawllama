@@ -38,7 +38,7 @@ class FallbackDriver(Driver):
         flat = _flatten_stats(stats)
         used_fallback = flat.get("fallback_success", 0) >= 1
         primary_failed = flat.get("primary_failures", 0) >= 1
-        telemetry.emit("fallback.selected", **{"used_fallback": used_fallback})
+        telemetry.emit("fallback.selected", used_fallback=used_fallback)
 
         success = result == expected and used_fallback and primary_failed
         return DriverResult(

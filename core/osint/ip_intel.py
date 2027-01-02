@@ -13,18 +13,27 @@ Provides comprehensive IP address analysis without API keys:
 
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 import time
+from collections.abc import Coroutine
 from typing import Any
 
 import aiohttp
-from bs4 import BeautifulSoup
 
-from core.osint._common import DEFAULT_USER_AGENTS, IP_API_URL, ip_api_geo, reverse_dns
+from core.osint._common import (
+    DEFAULT_USER_AGENTS,
+    IPWHOIS_URL,
+    ip_api_geo,
+    ipwhois_network,
+    reverse_dns,
+    run_async,
+)
 from utils import tor_mode
-from utils.patterns import HTML_PARSER
+from utils.http_response import PROVIDER_BODY_LIMIT, request_provider
 from utils.privacy import redact_coordinates
+from utils.proxy_validator import ProxyValidator
 from utils.sanitize import sanitize_for_logging
 
 logger = logging.getLogger(__name__)
@@ -56,8 +65,7 @@ _VPN_HOSTNAME_RE = re.compile(
     r'(?:^|[.\-_])(?:' + '|'.join(_VPN_HOSTNAME_INDICATORS) + r')\d*(?=$|[.\-_])'
 )
 
-# Our geolocation keys -> response fields of the other lookup services
-# (ip-api.com is mapped by core.osint._common.ip_api_geo)
+# Our geolocation keys -> provider response fields
 _SERVICE_GEO_FIELDS = {
     'ipinfo': {
         'city': 'city',
@@ -71,22 +79,13 @@ _SERVICE_GEO_FIELDS = {
         'continent': 'continent',
         'country': 'country',
         'country_code': 'country_code',
+        'region': 'region',
         'city': 'city',
         'latitude': 'latitude',
         'longitude': 'longitude',
         'postal_code': 'postal',
         'is_eu': 'is_eu',
     },
-}
-
-# WHOIS page fields: our key -> pattern capturing the value
-_WHOIS_PATTERNS = {
-    'network': r'NetRange:\s*([^\n]+)',
-    'org_name': r'OrgName:\s*([^\n]+)',
-    'org_id': r'OrgId:\s*([^\n]+)',
-    'country': r'Country:\s*([^\n]+)',
-    'city': r'City:\s*([^\n]+)',
-    'postal_code': r'PostalCode:\s*([^\n]+)'
 }
 
 # (ipaddress attribute, classification label), in report order
@@ -97,6 +96,19 @@ _IP_CLASS_FLAGS = (
     ('is_loopback', 'loopback'),
 )
 
+
+def _coordinates(geo: dict) -> tuple[float, float] | None:
+    """Latitude and longitude of ``geo`` as numbers, or None if one is missing.
+
+    0 is a coordinate (the equator, the prime meridian), and a provider may
+    send the values as strings.
+    """
+    try:
+        return float(geo['latitude']), float(geo['longitude'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 # Reputation score (0-100) above which an address counts as good / suspicious
 _REPUTATION_GOOD = 70
 _REPUTATION_SUSPICIOUS = 30
@@ -104,11 +116,24 @@ _REPORT_RULE_WIDTH = 50
 _SESSION_TIMEOUT_SECONDS = 30
 
 
+async def _read_provider_body(response: aiohttp.ClientResponse) -> bytearray:
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(8192):
+        if len(body) + len(chunk) > PROVIDER_BODY_LIMIT:
+            raise ValueError("Provider response exceeds size limit")
+        body.extend(chunk)
+    return body
+
+
 def _service_geo(service: str, data: dict) -> dict:
     """Geolocation values of one lookup service under our key names."""
     if service == 'ip_api':
         return ip_api_geo(data, org_key='organization', as_key='as_number')
-    return {key: data.get(field) for key, field in _SERVICE_GEO_FIELDS.get(service, {}).items()}
+    geo = {key: data.get(field) for key, field in _SERVICE_GEO_FIELDS.get(service, {}).items()}
+    if service == 'ipwhois':
+        network = ipwhois_network(data)
+        geo.update(organization=network['org'], as_number=network['as'], isp=network['isp'], timezone=network['timezone'])
+    return geo
 
 
 def _is_cloud_network(geo: dict) -> bool:
@@ -117,7 +142,7 @@ def _is_cloud_network(geo: dict) -> bool:
     organization = str(geo.get('organization') or '')
     value = geo.get('as_number') or (organization if organization.upper().startswith('AS') else '')
     match = _AS_NUMBER_RE.match(str(value))
-    return bool(match) and int(match.group(1)) in _CLOUD_HOSTING_ASNS
+    return match is not None and int(match.group(1)) in _CLOUD_HOSTING_ASNS
 
 
 def _service_succeeded(service: str, data: Any) -> bool:
@@ -131,7 +156,7 @@ def _service_succeeded(service: str, data: Any) -> bool:
     if service == 'ip_api':
         return data.get('status') == 'success'
     if service == 'ipwhois':
-        return bool(data.get('success'))
+        return data.get('success') is True
     return True
 
 
@@ -149,20 +174,16 @@ class IPIntelligence:
 
     def __init__(self):
         """Initialize IP intelligence."""
-        self.session = None
+        self.session: aiohttp.ClientSession | None = None
 
         # Free IP lookup services (no API key required)
         self.lookup_services = {
             'ipinfo': {
-                'url': 'https://ipinfo.io/{ip}',
-                'type': 'json'
-            },
-            'ip_api': {
-                'url': IP_API_URL,
+                'url': 'https://ipinfo.io/{ip}/json',  # without /json: an HTML page
                 'type': 'json'
             },
             'ipwhois': {
-                'url': 'https://ipwhois.app/json/{ip}',
+                'url': IPWHOIS_URL,
                 'type': 'json'
             },
         }
@@ -172,12 +193,15 @@ class IPIntelligence:
 
     async def __aenter__(self):
         """Async context manager entry."""
-        self.session = aiohttp.ClientSession(
+        self.session = self._new_session()
+        return self
+
+    def _new_session(self) -> aiohttp.ClientSession:
+        return aiohttp.ClientSession(
             connector=tor_mode.aiohttp_connector(),
             timeout=aiohttp.ClientTimeout(total=_SESSION_TIMEOUT_SECONDS),
             headers={'User-Agent': self.user_agents[0]}
         )
-        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
@@ -202,17 +226,17 @@ class IPIntelligence:
             ip_type = 'IPv6' if ip_obj.version == 6 else 'IPv4'
 
             # Check for special IP ranges
+            # Loopback first: 127.0.0.0/8 and ::1 also count as private
+            if ip_obj.is_loopback:
+                return True, f'{ip_type}_Loopback', str(ip_obj)
             if ip_obj.is_private:
                 return True, f'{ip_type}_Private', str(ip_obj)
-            elif ip_obj.is_loopback:
-                return True, f'{ip_type}_Loopback', str(ip_obj)
-            elif ip_obj.is_multicast:
+            if ip_obj.is_multicast:
                 return True, f'{ip_type}_Multicast', str(ip_obj)
-            elif ip_obj.is_reserved or not ip_obj.is_global:
+            if ip_obj.is_reserved or not ip_obj.is_global:
                 # Not routable on the internet (e.g. CGNAT 100.64.0.0/10)
                 return True, f'{ip_type}_Reserved', str(ip_obj)
-            else:
-                return True, f'{ip_type}_Public', str(ip_obj)
+            return True, f'{ip_type}_Public', str(ip_obj)
 
         except ValueError:
             return False, 'Invalid', ip
@@ -249,7 +273,6 @@ class IPIntelligence:
             'security_info': {},
             'reputation': {},
             'reverse_dns': None,
-            'whois_info': {},
             'service_results': {},
             'analysis_timestamp': int(time.time())
         }
@@ -263,12 +286,14 @@ class IPIntelligence:
             return result
 
         if self.session is None:
-            # Called without an active context: open (and close) our own session
-            async with self:
-                lookup_results = await self._run_lookups(normalized_ip)
+            # Called without an active context: this lookup opens (and closes) a session
+            # of its own. It is not stored on the instance, so that an overlapping
+            # lookup on a shared instance cannot pick it up and lose it halfway.
+            async with self._new_session() as session:
+                lookup_results = await self._run_lookups(normalized_ip, session)
         else:
             # Already inside ``async with IPIntelligence()``: reuse its session
-            lookup_results = await self._run_lookups(normalized_ip)
+            lookup_results = await self._run_lookups(normalized_ip, self.session)
         self._merge_lookup_results(result, lookup_results)
         self._apply_reverse_dns_vpn_hint(result)
         result = self._aggregate_results(result)
@@ -276,14 +301,21 @@ class IPIntelligence:
         logger.info(f"IP lookup completed for {sanitize_for_logging(normalized_ip)}")
         return result
 
-    async def _run_lookups(self, ip: str) -> list:
-        """Run geolocation, reverse-DNS, WHOIS, and security lookups concurrently."""
-        tasks = [
-            self._lookup_service(service_name, config, ip)
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point: the lookup itself is asynchronous."""
+        return run_async(self.lookup_ip(target))
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.format_results(result)
+
+    async def _run_lookups(self, ip: str, session: aiohttp.ClientSession) -> list:
+        """Run geolocation, reverse-DNS and security lookups concurrently."""
+        tasks: list[Coroutine[Any, Any, dict]] = [
+            self._lookup_service(service_name, config, ip, session)
             for service_name, config in self.lookup_services.items()
         ]
         tasks.append(self._reverse_dns_lookup(ip))
-        tasks.append(self._whois_lookup(ip))
         tasks.append(self._security_checks(ip))
         return await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -299,31 +331,46 @@ class IPIntelligence:
                 result['service_results'][task_result['service']] = task_result.get('data', {})
             elif 'reverse_dns' in task_result:
                 result['reverse_dns'] = task_result['reverse_dns']
-            elif 'whois' in task_result:
-                result['whois_info'] = task_result['whois']
             elif 'security' in task_result:
                 result['security_info'] = task_result['security']
 
-    async def _lookup_service(self, service_name: str, config: dict, ip: str) -> dict:
+    async def _provider_response(
+        self, url: str, session: aiohttp.ClientSession | None = None,
+    ) -> tuple[int, bytes | bytearray, str | None]:
+        """Fetch *url* through the proxy, *session*, or the session of the active context."""
+        proxy_validator = ProxyValidator.load_from_env()
+        if not tor_mode.is_tor_enabled() and proxy_validator.is_configured():
+            proxied = await asyncio.to_thread(
+                request_provider, "GET", url, timeout=_SESSION_TIMEOUT_SECONDS,
+                headers={"User-Agent": self.user_agents[0]}, proxies=proxy_validator.proxies_for_url(url),
+            )
+            return proxied.status_code, proxied.content, proxied.encoding
+
+        session = session or self.session
+        if session is None:
+            raise RuntimeError("IP lookup needs an open session")
+        async with session.get(url, allow_redirects=False) as response:
+            body = await _read_provider_body(response) if response.status == 200 else b""
+            return response.status, body, response.charset
+
+    async def _lookup_service(
+        self, service_name: str, config: dict, ip: str, session: aiohttp.ClientSession | None = None,
+    ) -> dict:
         """Lookup IP using specific service."""
         try:
             url = config['url'].format(ip=ip)
 
-            async with self.session.get(url) as response:
-                if response.status == 200:
-                    if config['type'] == 'json':
-                        data = await response.json()
-                        return {'service': service_name, 'data': data}
-                    else:
-                        text = await response.text()
-                        return {'service': service_name, 'data': {'raw': text}}
-                else:
-                    logger.warning(f"Service {service_name} returned status {response.status}")
-                    return {'service': service_name, 'data': {}, 'error': f'HTTP {response.status}'}
+            status, body, encoding = await self._provider_response(url, session)
+            if status != 200:
+                logger.warning("Service %s returned status %d", service_name, status)
+                return {'service': service_name, 'data': {}, 'error': f'HTTP {status}'}
+            if config['type'] == 'json':
+                return {'service': service_name, 'data': json.loads(body)}
+            return {'service': service_name, 'data': {'raw': body.decode(encoding or "utf-8", errors="replace")}}
 
         except Exception as e:
-            logger.error(f"Error querying {service_name}: {e}")
-            return {'service': service_name, 'data': {}, 'error': str(e)}
+            logger.error("Error querying %s (%s)", service_name, type(e).__name__)
+            return {'service': service_name, 'data': {}, 'error': type(e).__name__}
 
     async def _reverse_dns_lookup(self, ip: str) -> dict:
         """Perform reverse DNS lookup (skipped in Tor mode, see reverse_dns)."""
@@ -333,26 +380,9 @@ class IPIntelligence:
         hostname, aliases = result
         return {'reverse_dns': {'hostname': hostname, 'aliases': aliases}}
 
-    async def _whois_lookup(self, ip: str) -> dict:
-        """Perform WHOIS lookup."""
-        try:
-            # Simple WHOIS query (could be enhanced with actual WHOIS protocol)
-            whois_url = f"https://whois.net/ip-address-lookup/{ip}"
-
-            async with self.session.get(whois_url) as response:
-                if response.status == 200:
-                    html = await response.text()
-                    whois_data = self._parse_whois_html(html)
-                    return {'whois': whois_data}
-
-        except Exception as e:
-            logger.error(f"WHOIS lookup failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
-
-        return {'whois': {}}
-
     async def _security_checks(self, ip: str) -> dict:
         """Perform basic security reputation checks."""
-        security_info = {
+        security_info: dict[str, Any] = {
             'reputation_score': None,  # 0-100 scale; None until a reputation source is wired in
             'threat_indicators': [],
             'classifications': [],
@@ -379,27 +409,9 @@ class IPIntelligence:
             logger.error(f"Security checks failed for {sanitize_for_logging(ip)}: {type(e).__name__}")
             return {'security': security_info}
 
-    def _parse_whois_html(self, html: str) -> dict:
-        """Parse WHOIS information from HTML."""
-        try:
-            soup = BeautifulSoup(html, HTML_PARSER)
-            whois_data = {}
-
-            text_content = soup.get_text()
-            for field, pattern in _WHOIS_PATTERNS.items():
-                match = re.search(pattern, text_content, re.IGNORECASE)
-                if match:
-                    whois_data[field] = match.group(1).strip()
-
-            return whois_data
-
-        except Exception as e:
-            logger.error(f"Error parsing WHOIS HTML: {e}")
-            return {}
-
     def _classify_ip_security(self, ip: str) -> list[str]:
         """Basic IP security classification."""
-        classifications = []
+        classifications: list[str] = []
 
         try:
             ip_obj = ipaddress.ip_address(ip)
@@ -423,8 +435,7 @@ class IPIntelligence:
         """Aggregate results from multiple services."""
         try:
             # Aggregate geolocation data
-            geo_data = {}
-            network_data = {}
+            geo_data: dict[str, Any] = {}
 
             for service, data in result.get('service_results', {}).items():
                 if not _service_succeeded(service, data):
@@ -442,15 +453,7 @@ class IPIntelligence:
             # Clean up and deduplicate geo data
             result['geolocation'] = {k: v for k, v in geo_data.items() if v is not None}
 
-            # Extract network information
-            if result.get('whois_info'):
-                network_data.update({
-                    'network_range': result['whois_info'].get('network'),
-                    'organization_name': result['whois_info'].get('org_name'),
-                    'organization_id': result['whois_info'].get('org_id')
-                })
-
-            result['network_info'] = network_data
+            result['network_info'] = {}
 
             # Calculate confidence score
             result['confidence_score'] = self._calculate_confidence(result)
@@ -477,8 +480,6 @@ class IPIntelligence:
 
         # Points for additional data
         if result.get('reverse_dns'):
-            score += 0.1
-        if result.get('whois_info'):
             score += 0.1
 
         return min(score, 1.0)
@@ -517,39 +518,32 @@ class IPIntelligence:
 
     @staticmethod
     def _format_geolocation_lines(geo: dict) -> list[str]:
-        """Report lines of the geolocation section (empty without geo data)."""
-        if not geo:
-            return []
-        lines = ["\n📍 Geolocation:"]
+        """Report lines of the geolocation section (empty without a location)."""
+        lines = []
         if geo.get('country'):
             lines.append(f"  Country: {geo['country']} ({geo.get('country_code', 'N/A')})")
         if geo.get('region'):
             lines.append(f"  Region: {geo['region']}")
         if geo.get('city'):
             lines.append(f"  City: {geo['city']}")
-        if geo.get('latitude') and geo.get('longitude'):
+        coordinates = _coordinates(geo)
+        if coordinates:
             # Redact coordinates for privacy (show only approximate location)
-            redacted_lat, redacted_lon = redact_coordinates(geo['latitude'], geo['longitude'])
+            redacted_lat, redacted_lon = redact_coordinates(*coordinates)
             lines.append(f"  Approximate Coordinates: {redacted_lat}, {redacted_lon}")
         if geo.get('timezone'):
             lines.append(f"  Timezone: {geo['timezone']}")
-        return lines
+        return ["\n📍 Geolocation:", *lines] if lines else []
 
     @staticmethod
     def _format_network_lines(geo: dict, network: dict) -> list[str]:
-        """Report lines of the network section (ISP, organization, AS, range)."""
-        if not (network or geo.get('isp')):
-            return []
-        lines = ["\n🌐 Network Information:"]
-        if geo.get('isp'):
-            lines.append(f"  ISP: {geo['isp']}")
-        if geo.get('organization'):
-            lines.append(f"  Organization: {geo['organization']}")
-        if geo.get('as_number'):
-            lines.append(f"  AS Number: {geo['as_number']}")
-        if network.get('network_range'):
-            lines.append(f"  Network Range: {network['network_range']}")
-        return lines
+        """Report lines of the network section (ISP, organization, AS, range), empty without any of them."""
+        rows = [
+            ("ISP", geo.get('isp')), ("Organization", geo.get('organization')),
+            ("AS Number", geo.get('as_number')), ("Network Range", network.get('network_range')),
+        ]
+        lines = [f"  {label}: {value}" for label, value in rows if value]
+        return ["\n🌐 Network Information:", *lines] if lines else []
 
     @staticmethod
     def _format_security_lines(security: dict) -> list[str]:

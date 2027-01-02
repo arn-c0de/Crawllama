@@ -1,5 +1,6 @@
 """Pytest tests for OSINT module - Category: osint"""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
@@ -13,6 +14,7 @@ from core.osint import (
     PhoneIntelligence,
     QueryEnhancer,
 )
+from core.osint import compliance as compliance_module
 
 
 class TestQueryParser:
@@ -96,6 +98,49 @@ class TestOSINTCompliance:
         compliance = OSINTCompliance(log_dir=str(tmp_path))
         result = compliance.check_query("site:github.com python")
         assert result is not None
+
+    def test_existing_workers_observe_all_concurrent_acceptances(self, tmp_path):
+        first = OSINTCompliance(str(tmp_path))
+        second = OSINTCompliance(str(tmp_path))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            alice = pool.submit(first.accept_terms, "alice")
+            bob = pool.submit(second.accept_terms, "bob")
+            alice.result()
+            bob.result()
+
+        assert first.check_terms_accepted("bob")
+        assert second.check_terms_accepted("alice")
+        if os.name == "posix":
+            assert (first.terms_file.stat().st_mode & 0o777) == 0o600
+
+    def test_acceptance_fails_closed_on_invalid_data_or_failed_save(self, tmp_path, monkeypatch):
+        compliance = OSINTCompliance(str(tmp_path))
+        compliance.terms_file.write_text('{"default":"true"}', encoding="utf-8")
+        assert not compliance.check_terms_accepted()
+        with pytest.raises(ValueError):
+            compliance.accept_terms()
+
+        compliance.terms_file.write_text('{"default":false}', encoding="utf-8")
+        monkeypatch.setattr(compliance_module, "write_private_json", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError):
+            compliance.accept_terms()
+        assert not compliance.check_terms_accepted()
+
+    @pytest.mark.skipif(os.name != "posix", reason="requires POSIX symlinks")
+    def test_terms_and_usage_storage_refuse_replaced_paths(self, tmp_path):
+        compliance = OSINTCompliance(str(tmp_path / "osint"))
+        untouched = tmp_path / "untouched"
+        untouched.write_text('{"default":true}', encoding="utf-8")
+        compliance.terms_file.symlink_to(untouched)
+        assert not compliance.check_terms_accepted()
+        with pytest.raises(OSError):
+            compliance.accept_terms()
+
+        compliance.rate_db.unlink()
+        compliance.rate_db.symlink_to(untouched)
+        with pytest.raises(OSError):
+            compliance.get_usage_stats()
+        assert untouched.read_text(encoding="utf-8") == '{"default":true}'
 
 
 @pytest.mark.usefixtures("domain_services")

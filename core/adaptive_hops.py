@@ -17,6 +17,7 @@ from enum import Enum
 from typing import Any
 
 from core.agent.constants import mentions_local_documents
+from core.llm_protocol import LLMClient
 from utils.patterns import contains_any_word as _contains_any_word
 
 logger = logging.getLogger(__name__)
@@ -124,10 +125,9 @@ class AdaptiveHopManager:
 
     def __init__(
         self,
-        llm: Any,
+        llm: LLMClient,
         config: AdaptiveConfig | None = None,
         system_monitor: Any | None = None,
-        performance_tracker: Any | None = None
     ):
         """
         Initialize the adaptive hop manager.
@@ -136,12 +136,10 @@ class AdaptiveHopManager:
             llm: Language model for complexity analysis
             config: Adaptive configuration settings
             system_monitor: System resource monitor (optional)
-            performance_tracker: Performance tracking system (optional)
         """
         self.llm = llm
         self.config = config or AdaptiveConfig()
         self.system_monitor = system_monitor
-        self.performance_tracker = performance_tracker
 
         logger.info("AdaptiveHopManager initialized")
 
@@ -156,24 +154,22 @@ class AdaptiveHopManager:
             Tuple of (complexity_level, analysis_metadata)
         """
         query_length = len(query)
-        metadata = {
-            "query_length": query_length,
-            "factors": [f"length: {_length_bucket(query_length)}"]
-        }
+        factors = [f"length: {_length_bucket(query_length)}"]
+        metadata: dict[str, Any] = {"query_length": query_length, "factors": factors}
 
         has_multi_parts = _contains_any_word(query, MULTI_PART_INDICATORS)
         if has_multi_parts:
-            metadata["factors"].append("multi_part: yes")
+            factors.append("multi_part: yes")
 
         has_temporal = _contains_any_word(query, TEMPORAL_INDICATORS)
         if has_temporal:
-            metadata["factors"].append("temporal: yes")
+            factors.append("temporal: yes")
 
         # An explicit request to look something up on the web must use tools,
         # so it can never be classified below MID (see floor below).
         has_search_intent = _contains_any_word(query, SEARCH_INTENT_INDICATORS)
         if has_search_intent:
-            metadata["factors"].append("search_intent: yes")
+            factors.append("search_intent: yes")
 
         try:
             complexity, llm_decision = self._classify_with_llm(query)
@@ -276,7 +272,7 @@ class AdaptiveHopManager:
         # Step 1: Analyze query complexity
         if force_complexity:
             complexity = force_complexity
-            complexity_metadata = {"forced": True}
+            complexity_metadata: dict[str, Any] = {"forced": True}
         else:
             complexity, complexity_metadata = self.analyze_query_complexity(query)
 
@@ -284,7 +280,7 @@ class AdaptiveHopManager:
         resource_status = self.check_resource_constraints()
 
         # Step 3: Determine agent and configuration
-        strategy = {
+        strategy: dict[str, Any] = {
             "complexity": complexity.value,
             "complexity_metadata": complexity_metadata,
             "resource_status": resource_status,

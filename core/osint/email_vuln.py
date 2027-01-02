@@ -8,8 +8,9 @@ import hashlib
 import logging
 import os
 import re
+from typing import Any
 
-from core.osint._common import classify_severity, section_header
+from core.osint._common import classify_severity
 from core.osint.sources import BreachManagerMixin, any_source_answered
 from core.osint.sources.local_db_source import BREACH_DIR, BREACH_INDEX_DB, first_matching_line
 from utils.validators import sanitize_for_logging
@@ -23,8 +24,6 @@ _VULNERABILITY_SEVERITY_LADDER = (
     ((3,), 'medium'),
     ((5,), 'high'),
 )
-
-_VULNERABILITY_REPORT_WIDTH = 70
 
 
 class EmailVulnerabilityIntel(BreachManagerMixin):
@@ -74,7 +73,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         """
         logger.info(f"Checking vulnerability for email: {sanitize_for_logging(email, 'email')}")
 
-        results = {
+        results: dict[str, Any] = {
             'email': email,
             'vulnerable': False,
             'found_in': [],
@@ -92,7 +91,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
             results['breach_sources'] = breach_sources
             results['leak_count'] = len(breach_sources)
             results['vulnerable'] = results['leak_count'] > 0
-            results['found_in'] = list(set(s['source'] for s in breach_sources))
+            results['found_in'] = list({s['source'] for s in breach_sources})
             results['sources_failed'] = list((manager_results or {}).get('sources_failed', []))
             if not results['vulnerable'] and not answered:
                 results['inconclusive'] = True
@@ -120,7 +119,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         manager_results = self._breach_query(email, manager_results)
         queried = manager_results.get("sources_queried", [])
         answered = any_source_answered(manager_results)
-        breach_sources = []
+        breach_sources: list[dict] = []
         # With an index, LocalDB checks SQLite only. Keep the text-file
         # scan in that case as the directory can contain additional lists,
         # but skip lists already imported into the index: the importer
@@ -190,7 +189,7 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
         """
         logger.info(f"Checking public lists for: {sanitize_for_logging(email, 'email')}")
         answered = False
-        found_in_lists = []
+        found_in_lists: list[dict] = []
 
         # Check if local breach files exist
         breach_dir = BREACH_DIR
@@ -306,82 +305,3 @@ class EmailVulnerabilityIntel(BreachManagerMixin):
             ])
 
         return recommendations
-
-    def generate_vulnerability_report(self, email: str) -> str:
-        """
-        Generate human-readable vulnerability report.
-
-        Args:
-            email: Email address
-
-        Returns:
-            Formatted report string
-        """
-        results = self.check_vulnerability(email)
-
-        width = _VULNERABILITY_REPORT_WIDTH
-        rule = '=' * width
-
-        lines = [
-            "",
-            rule,
-            "EMAIL VULNERABILITY INTELLIGENCE REPORT",
-            *section_header(f"Email: {email}", width),
-            "",
-        ]
-
-        # Status
-        if results['vulnerable']:
-            lines += [
-                "🚨 STATUS: VULNERABLE",
-                "",
-                f"   Leak Count: {results['leak_count']}",
-                f"   Severity: {results['severity'].upper()}",
-                f"   Found In: {', '.join(results['found_in']) if results['found_in'] else 'N/A'}",
-                "",
-            ]
-        elif results.get('inconclusive'):
-            lines += ["❔ STATUS: UNKNOWN", "", "   No breach source could be queried", ""]
-        else:
-            lines += ["✅ STATUS: CLEAN", "", "   No vulnerabilities detected in public databases", ""]
-
-        # Breach Sources
-        if results['breach_sources']:
-            lines += section_header("BREACH SOURCES:", width)
-            for breach in results['breach_sources']:
-                lines += [
-                    "",
-                    f"📍 Source: {breach.get('source', 'Unknown')}",
-                    f"   Date: {breach.get('date', 'Unknown')}",
-                    f"   Type: {breach.get('type', 'Unknown')}",
-                ]
-                if 'description' in breach:
-                    lines.append(f"   Details: {breach['description']}")
-
-        # Recommendations
-        lines += ["", *section_header("SECURITY RECOMMENDATIONS:", width)]
-        lines.extend(results['recommendations'])
-
-        # Hash Information
-        lines += [
-            "",
-            *section_header("EMAIL HASHES (for anonymous lookups):", width),
-            f"MD5:    {results['hashes']['md5']}",
-            f"SHA1:   {results['hashes']['sha1']}",
-            f"SHA256: {results['hashes']['sha256']}",
-        ]
-
-        # Footer
-        lines += [
-            "",
-            rule,
-            "Note: This check uses publicly available breach data.",
-            "For complete protection:",
-            "  • Use unique passwords for every account",
-            "  • Enable 2FA wherever possible",
-            "  • Use a reputable password manager",
-            "  • Monitor accounts regularly",
-            rule,
-        ]
-
-        return "\n".join(lines) + "\n"

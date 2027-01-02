@@ -141,15 +141,26 @@ def test_url_parse_errors_keep_input_out_of_debug_logs(caplog):
     assert "private-value" not in caplog.text
 
 
-def test_plugin_settings_require_host_configuration():
+@pytest.mark.parametrize(("read_only", "category", "key", "value"), [
+    (True, "llm", "model", "demo"),
+    (False, "plugins", "enabled", True),
+    (False, "llm", "base_url", "https://provider.example"),
+    (False, "tor", "enabled", False),
+])
+def test_host_managed_settings_require_host_configuration(monkeypatch, read_only, category, key, value):
     import pytest
     from fastapi import HTTPException
 
     from api.models import ConfigUpdateRequest
     from api.routers.config import _validate_config_update
 
+    if read_only:
+        monkeypatch.setenv("CRAWLLAMA_CONFIG_READ_ONLY", "true")
+    else:
+        monkeypatch.delenv("CRAWLLAMA_CONFIG_READ_ONLY", raising=False)
+    update = ConfigUpdateRequest(category=category, key=key, value=value)
     with pytest.raises(HTTPException) as error:
-        _validate_config_update(ConfigUpdateRequest(category="plugins", key="enabled", value=True))
+        _validate_config_update(update)
     assert error.value.status_code == 403
 
 
@@ -183,3 +194,28 @@ def test_redacts_each_endpoint_in_compact_url_list(separator):
     expected = separator.join(["https://a.example/path,a", "https://***@b.example/x?token=***REDACTED***", "redis://***@c.example"])
     assert filter_sensitive_config({"endpoints": raw}) == {"endpoints": expected}
     assert sanitize_exception_message(raw) == expected
+
+
+def test_crawled_content_redacts_url_secrets_before_decoding_delimiters():
+    from utils.content_sanitizer import sanitize_crawled_content_for_llm
+
+    text = "https://example.org/?sig=fixture%26private-tail#access_token=fragment-fixture"
+    cleaned = sanitize_crawled_content_for_llm(text)
+    assert "private-tail" not in cleaned
+    assert "fragment-fixture" not in cleaned
+    assert "https://example.org/?sig=***REDACTED***#access_token=***REDACTED***" in cleaned
+
+
+def test_ordinary_parameters_that_contain_a_secret_word_keep_their_value():
+    from utils.sanitize import sanitize_url_for_reference
+
+    plain = "https://example.com/search?author=king&keyword=python&passage=3&sidebar=1"
+    assert sanitize_url_for_reference(plain) == plain
+    secret = sanitize_url_for_reference(
+        "https://example.com/?api_key=a&apikey=b&authToken=c&auth=d&X-Amz-Signature=e&sid=f&PHPSESSID=g&pwd=h"
+    )
+    assert secret == (
+        "https://example.com/?api_key=***REDACTED***&apikey=***REDACTED***&authToken=***REDACTED***"
+        "&auth=***REDACTED***&X-Amz-Signature=***REDACTED***&sid=***REDACTED***&PHPSESSID=***REDACTED***"
+        "&pwd=***REDACTED***"
+    )

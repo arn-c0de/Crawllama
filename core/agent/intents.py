@@ -7,7 +7,7 @@ strings are in English.
 import re
 from enum import StrEnum
 
-from core.agent.constants import URL_PATTERN, is_result_reference, mentions_local_documents
+from core.agent.constants import URL_PATTERN, is_result_reference, mentions_local_documents, source_question
 from core.agent.memory_forget import unsupported_forget_notice
 from core.robustness import normalize_query_text
 
@@ -69,7 +69,7 @@ def is_memory_query(query: str) -> bool:
     if URL_PATTERN.search(query) or mentions_local_documents(query):
         return False
     match = _MEMORY_QUERY_RE.search(query)
-    return bool(match) and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
+    return match is not None and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
 
 
 def is_store_command(query: str) -> bool:
@@ -93,6 +93,9 @@ def session_route(query: str) -> SessionRoute | None:
     query = normalize_query_text(query)
     if query.startswith("<"):
         return SessionRoute.CONTEXT
+    # The chosen sources decide, whatever words the question contains.
+    if source_question(query):
+        return SessionRoute.RESULT
     if unsupported_forget_notice(query):
         return SessionRoute.MEMORY
     if mentions_local_documents(query.lower()):

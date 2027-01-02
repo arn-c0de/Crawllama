@@ -23,6 +23,8 @@ class RecordingAgent:
     def query(self, user_query, use_tools=True):
         if user_query == "remember test note":
             get_memory_store().add_note("Private test note")
+        elif user_query == "clear test notes":
+            get_memory_store().clear_all()
         self.session.record_history(user_query, f"answer to {user_query}", context_limit=1000)
         return f"seen: {[e['query'] for e in self.session.conversation_history]}"
 
@@ -46,10 +48,11 @@ def _issue_key(client: TestClient, owner: str) -> str:
     return response.json()["api_key"]
 
 
-def _ask(client: TestClient, api_key: str, query: str) -> str:
-    response = client.post(
-        "/query", headers={"X-API-Key": api_key, "Origin": "http://localhost:3000"}, json={"query": query}
-    )
+def _ask(client: TestClient, api_key: str, query: str, *, write_memory: bool = False) -> str:
+    headers = {"X-API-Key": api_key, "Origin": "http://localhost:3000"}
+    if write_memory:
+        headers["X-CSRF-Token"] = client.post("/csrf-token", headers=headers).json()["csrf_token"]
+    response = client.post("/query", headers=headers, json={"query": query})
     assert response.status_code == 200, response.text
     return response.json()["answer"]
 
@@ -98,9 +101,14 @@ def test_multihop_tools_see_callers_memory_and_hop_limit(client, monkeypatch):
             return {"answer": ", ".join(note["text"] for note in notes), "steps": max_hops}
 
     monkeypatch.setattr(runtime, "multihop_agent", MemoryReader())
-    alice = _issue_key(client, f"alice-{uuid.uuid4().hex}")
+    alice_id = f"alice-{uuid.uuid4().hex}"
+    alice = _issue_key(client, alice_id)
     bob = _issue_key(client, f"bob-{uuid.uuid4().hex}")
-    _ask(client, alice, "remember test note")
+    get_rbac_manager().assign_role(alice_id, Role.USER)
+    try:
+        _ask(client, alice, "remember test note", write_memory=True)
+    finally:
+        get_rbac_manager().revoke_role(alice_id)
     for key, hops, expected in [(alice, 2, "Private test note"), (bob, 3, "")]:
         response = client.post(
             "/query", headers={"X-API-Key": key, "Origin": "http://localhost:3000"},
@@ -119,13 +127,15 @@ def test_default_session_is_restored_after_request(client):
 
 
 def test_query_and_memory_endpoints_share_only_the_callers_notes(client):
-    alice = _issue_key(client, f"alice-{uuid.uuid4().hex}")
+    alice_id = f"alice-{uuid.uuid4().hex}"
+    alice = _issue_key(client, alice_id)
     bob_id = f"bob-{uuid.uuid4().hex}"
     bob = _issue_key(client, bob_id)
+    get_rbac_manager().assign_role(alice_id, Role.USER)
     get_rbac_manager().assign_role(bob_id, Role.USER)
     try:
         runtime.memory_store.add_note("Existing local note")
-        _ask(client, alice, "remember test note")
+        _ask(client, alice, "remember test note", write_memory=True)
 
         bob_headers = {"X-API-Key": bob, "Origin": "http://localhost:3000"}
         bob_notes = client.get("/memory/recall/notes", headers=bob_headers)
@@ -143,7 +153,33 @@ def test_query_and_memory_endpoints_share_only_the_callers_notes(client):
         assert [note["text"] for note in alice_notes.json()["results"]] == ["Private test note"]
         assert [note["text"] for note in local_notes.json()["results"]] == ["Existing local note"]
     finally:
+        get_rbac_manager().revoke_role(alice_id)
         get_rbac_manager().revoke_role(bob_id)
+
+
+@pytest.mark.parametrize("endpoint", ["/query", "/osint/query"])
+def test_query_memory_writes_require_write_role_and_csrf(client, endpoint):
+    owner = f"user-{uuid.uuid4().hex}"
+    key = _issue_key(client, owner)
+    headers = {"X-API-Key": key, "Origin": "http://localhost:3000"}
+    token = client.post("/csrf-token", headers=headers).json()["csrf_token"]
+    authenticated_write = {**headers, "X-CSRF-Token": token}
+
+    def ask(query_headers, query="remember test note"):
+        response = client.post(endpoint, headers=query_headers, json={"query": query})
+        assert response.status_code == 200
+        return client.get("/memory/recall/notes", headers=headers).json()["results"]
+
+    assert ask(authenticated_write) == []
+    get_rbac_manager().assign_role(owner, Role.USER)
+    try:
+        assert ask(headers) == []
+        assert ask({**headers, "X-CSRF-Token": "invalid"}) == []
+        assert [note["text"] for note in ask(authenticated_write)] == ["Private test note"]
+        assert [note["text"] for note in ask(headers, "clear test notes")] == ["Private test note"]
+    finally:
+        get_rbac_manager().revoke_role(owner)
+    assert [note["text"] for note in ask(authenticated_write, "clear test notes")] == ["Private test note"]
 
 
 def test_query_cache_keys_are_scoped_to_api_sessions(tmp_path, make_agent):

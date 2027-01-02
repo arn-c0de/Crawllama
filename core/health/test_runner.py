@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -31,11 +31,18 @@ _SUMMARY_LINE = re.compile(
     re.MULTILINE,
 )
 _SUMMARY_PART = re.compile(r'(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)\b')
+_ANSI_COLOR = re.compile(r'\x1b\[[\d;]*m')
+# One verbose result line. Class-based ("f.py::TestX::test_y"), parametrized
+# ("test_y[1]") and Windows paths must match too.
+_TEST_RESULT_LINE = re.compile(
+    r'(\S+?\.py)(?:::\w+)*::(test_[^\s\[]+(?:\[[^\]]*\])?)\s+(PASSED|FAILED|SKIPPED|ERROR)',
+    re.MULTILINE,
+)
 
 
 def _summary_counts(stdout: str) -> dict[str, int] | None:
     """Outcome counts from pytest's final summary line, or None if absent."""
-    lines = _SUMMARY_LINE.findall(re.sub(r'\x1b\[[\d;]*m', '', stdout))
+    lines = _SUMMARY_LINE.findall(_ANSI_COLOR.sub('', stdout))
     if not lines:
         return None
     counts: dict[str, int] = {}
@@ -67,7 +74,7 @@ class TestRunner:
                 CRAWLLAMA_TEST_TIMEOUT env var, then DEFAULT_TIMEOUT.
         """
         self.max_workers = max_workers
-        self.running_tests = {}
+        self.running_tests: dict[str, int] = {}
         self.lock = Lock()
         self.stop_requested = False
         if use_json_report and importlib.util.find_spec("pytest_jsonreport") is None:
@@ -143,7 +150,7 @@ class TestRunner:
 
         if parallel:
             remaining = iter(test_files)
-            pending = {}
+            pending: dict[Future[dict[str, Any]], dict[str, Any]] = {}
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
                 while True:
                     while not self.stop_requested and len(pending) < self.max_workers:
@@ -425,7 +432,7 @@ class TestRunner:
         """Fallback parser for text output."""
         summary = _summary_counts(stdout)
         passed, failed, skipped, errors = (
-            self._display_counts(summary) if summary is not None else self._count_text_outcomes(stdout)
+            self._display_counts(summary) if summary is not None else self._count_verdict_words(stdout)
         )
         details = self._extract_text_details(stdout)
         status = self._determine_status(returncode, passed, failed, errors, skipped)
@@ -471,6 +478,14 @@ class TestRunner:
         if summary is not None:
             return (summary.get('passed', 0), summary.get('failed', 0),
                     summary.get('skipped', 0), summary.get('error', 0))
+        return TestRunner._count_verdict_words(stdout)
+
+    @staticmethod
+    def _count_verdict_words(stdout: str) -> tuple[int, int, int, int]:
+        """Count verdict words when the output has no summary line (truncated run)."""
+        # "--color=yes" puts the colour code between the space and the verdict.
+        stdout = _ANSI_COLOR.sub('', stdout)
+
         def count(word: str) -> int:
             found = stdout.count(f' {word}')
             # Also check for percentage indicators (e.g., "PASSED [ 5%]")
@@ -484,23 +499,15 @@ class TestRunner:
     @staticmethod
     def _extract_text_details(stdout: str) -> list[dict[str, Any]]:
         """Extract per-test detail entries from pytest text output."""
-        test_pattern = re.compile(
-            # Class-based ("f.py::TestX::test_y"), parametrized ("test_y[1]")
-            # and Windows paths must match too
-            r'(\S+?\.py)(?:::\w+)*::(test_[^\s\[]+(?:\[[^\]]*\])?)\s+(PASSED|FAILED|SKIPPED|ERROR)',
-            re.MULTILINE
-        )
-
-        details = []
-        for match in test_pattern.finditer(stdout):
-            _file_part, test_name, outcome = match.groups()
-            details.append({
+        return [
+            {
                 'name': test_name,
                 'outcome': outcome.lower(),
                 'duration': 0,  # Not available in text output
                 'call': {}
-            })
-        return details
+            }
+            for _file_part, test_name, outcome in _TEST_RESULT_LINE.findall(stdout)
+        ]
 
     @staticmethod
     def _determine_status(returncode: int, passed: int, failed: int, errors: int, skipped: int) -> str:
@@ -528,9 +535,10 @@ class TestRunner:
         # Look for import errors
         if 'ImportError' in stderr or 'ModuleNotFoundError' in stderr:
             error_lines.append("Module Import Error:")
-            for line in stderr.split('\n'):
-                if 'Error' in line or 'import' in line.lower():
-                    error_lines.append(line.strip())
+            error_lines.extend(
+                line.strip() for line in stderr.split('\n')
+                if 'Error' in line or 'import' in line.lower()
+            )
 
         # Look for other errors in stderr
         elif stderr.strip():

@@ -23,7 +23,7 @@ def check_all():
     except Exception as e:
         print(f"  ✗ FAIL: {e}")
         failed += 1
-        return
+        return 1
 
     # Test 2: validate_input
     print("\nTest 2: validate_input()...")
@@ -143,9 +143,8 @@ def check_all():
         print("  • Health checks for components")
         print("  • Safe execution wrappers")
         return 0
-    else:
-        print(f"\n✗ {failed} TESTS FAILED")
-        return 1
+    print(f"\n✗ {failed} TESTS FAILED")
+    return 1
 
 
 def test_all():

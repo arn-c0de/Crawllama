@@ -9,8 +9,8 @@ from typing import Any
 try:
     from ..theme import DarkTheme
 except ImportError:  # executed directly as a script: no parent package
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from theme import DarkTheme
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from core.health.theme import DarkTheme
 
 SECONDS_PER_MINUTE = 60
 SECONDS_PER_HOUR = 3600
@@ -108,7 +108,7 @@ class StatusCardWidget(ttk.Frame):
             'color': color
         }
 
-    def update(self, summary: dict[str, Any]):
+    def show_summary(self, summary: dict[str, Any]) -> None:
         """
         Update cards with new statistics.
 
@@ -181,7 +181,7 @@ class DetailedStatusWidget(ttk.Frame):
         self.text.tag_configure('failed', foreground=DarkTheme.STATUS_FAILED)
         self.text.tag_configure('skipped', foreground=DarkTheme.STATUS_SKIPPED)
 
-    def update(self, summary: dict[str, Any], category_summary: dict[str, Any] | None = None):
+    def show_summary(self, summary: dict[str, Any], category_summary: dict[str, Any] | None = None) -> None:
         """
         Update detailed status information.
 
@@ -269,7 +269,7 @@ if __name__ == "__main__":
         'osint': {'tests': 2, 'passed': 0, 'failed': 2}
     }
 
-    cards.update(summary)
-    detailed.update(summary, category_summary)
+    cards.show_summary(summary)
+    detailed.show_summary(summary, category_summary)
 
     root.mainloop()

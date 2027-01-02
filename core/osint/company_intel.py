@@ -13,6 +13,7 @@ from tools.search_ranking import resolve_region_from_preferences
 from tools.web_search import search_with_fallback
 from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.validators import host_matches_domain, url_host
 
 CORPORATE_SUFFIXES = {
@@ -97,7 +98,9 @@ def _name_with_legal_form(text: str, *, labeled: bool) -> str:
         elif word[-1] in ",:;?!" or word.lower() in _NAME_STOP_WORDS or (capitalized and word[0].islower()):
             break
         start -= 1
-    end = match.end() + _LEGAL_FORM_TAIL_RE.match(text, match.end()).end() - match.end()
+    # Every part of the tail is optional, so this matches (at worst the empty string)
+    tail = _LEGAL_FORM_TAIL_RE.match(text, match.end())
+    end = tail.end() if tail else match.end()
     return " ".join([*words[start:], text[match.start():end]]).strip()
 
 # File extensions that look like TLDs in URL paths ("/about/index.html")
@@ -290,10 +293,7 @@ class CompanyIntelligence:
         # Board/ownership structure words with an explicit company mention.
         has_company_word = any(word in lower for word in _COMPANY_WORD_LIST)
         has_structure_word = any(word in lower for word in {"vorstand", "board", "ownership", "holding", "subsidiary", "struktur"})
-        if has_company_word and has_structure_word:
-            return True
-
-        return False
+        return has_company_word and has_structure_word
 
     @staticmethod
     def extract_company_name(query: str) -> str:
@@ -347,9 +347,7 @@ class CompanyIntelligence:
             r"subsidiaries|tochter|risiken|risks|compliance|daten|details|info)\b"
         )
         parts = re.split(split_pattern, text, maxsplit=1, flags=re.IGNORECASE)
-        company_name = parts[0].strip(_QUOTES + " ,.:;?!")
-
-        return company_name
+        return parts[0].strip(_QUOTES + " ,.:;?!")
 
     def analyze_company(self, query: str) -> dict:
         company_name = self.extract_company_name(query)
@@ -390,6 +388,14 @@ class CompanyIntelligence:
             "source_count": len({src.get("url", "") for src in all_sources if src.get("url", "")}),
             "domain_intelligence": domain_intel,
         }
+
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point."""
+        return self.analyze_company(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.format_report(result)
 
     def _build_search_params(self, query: str) -> SearchOptions:
         """Company discovery limits the number of sources for each category."""
@@ -548,9 +554,10 @@ class CompanyIntelligence:
             return []
         lines = ["\n### Sources"]
         for idx, src in enumerate(sources, 1):
-            snippet = src.get("snippet", "").strip()
-            lines.append(f"{idx}. **[{src.get('category', '')}] {src.get('title', 'No title')}**")
-            lines.append(f"   {src.get('url', '')}")
+            snippet = redact_urls_in_text(src.get("snippet", "").strip(), for_sharing=True)
+            title = redact_urls_in_text(str(src.get("title") or "No title"), for_sharing=True)
+            lines.append(f"{idx}. **[{src.get('category', '')}] {title}**")
+            lines.append(f"   {sanitize_url_for_reference(src.get('url', ''))}")
             if snippet:
                 lines.append(f"   {snippet[:_REPORT_SNIPPET_CHARS]}")
         return lines

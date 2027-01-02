@@ -14,14 +14,22 @@ from typing import Any
 
 from core import telemetry
 from core.adaptive_hops import AdaptiveConfig, AdaptiveHopManager, ComplexityLevel
-from core.agent.answers import checked_multihop_result, is_usable_answer, multihop_failure, record_multihop_answer
+from core.agent.answers import (
+    checked_multihop_result,
+    conversation_args,
+    is_usable_answer,
+    multihop_failure,
+    record_multihop_answer,
+)
 from core.agent.confidence import estimate_confidence
 from core.agent.constants import DEFAULT_HISTORY_CHARS, LLM_FAILURE_ANSWER
+from core.agent.followups import has_reference
 from core.agent.injection_guard import is_prompt_injection_attempt
 from core.agent.intents import session_route
 from core.agent.privacy_guard import is_private_person_lookup
 from core.agent.session import SessionManager
 from core.agent.session_checkpoint import session_checkpoint
+from core.llm_protocol import LLMClient
 from core.robustness import MAX_QUERY_LENGTH, normalize_query_text
 
 logger = logging.getLogger(__name__)
@@ -128,6 +136,15 @@ class AdaptiveQueryProcessor:
             query,
             force_complexity=forced_complexity
         )
+
+        if (
+            forced_complexity is None and strategy["complexity"] == ComplexityLevel.LOW.value
+            and has_reference(normalized) and conversation_args(self.agent, normalized)
+        ):
+            # The classifier sees no conversation: "Wie alt ist er?" looks trivial,
+            # but the age was never mentioned. The agent still decides on a tool.
+            strategy = self.adaptive_manager.decide_agent_strategy(query, force_complexity=ComplexityLevel.MID)
+            strategy["reasoning"].append("Refers to the conversation: tools allowed")
 
         if not tools_enabled:
             strategy["reasoning"].append("Tools disabled, escalation skipped")
@@ -267,6 +284,9 @@ class AdaptiveQueryProcessor:
         if result.get("fallback") in ("multihop_empty", "multihop_reused"):
             response["metadata"]["fallback"] = result["fallback"]
 
+        if strategy.get("degraded"):
+            response["metadata"]["degraded"] = True
+
         # Pass through optional fields from the agent result
         for key in ("steps", "search_queries", "reasoning_path"):
             if key in result:
@@ -303,7 +323,9 @@ class AdaptiveQueryProcessor:
     def _try_multihop(self, query: str, strategy: dict[str, Any]) -> dict[str, Any]:
         """Normalize graph exceptions and incomplete results before choosing a fallback."""
         try:
-            reply = self.multihop_agent.query(query, max_hops=strategy.get("max_hops"))
+            reply = self.multihop_agent.query(
+                query, max_hops=strategy.get("max_hops"), **conversation_args(self.agent, query)
+            )
         except Exception as exc:
             logger.warning("MultiHop failed (%s)", type(exc).__name__)
             return multihop_failure(type(exc).__name__)
@@ -350,11 +372,10 @@ class AdaptiveQueryProcessor:
 
 
 def initialize_adaptive_system(
-    llm,
+    llm: LLMClient,
     agent,
     multihop_agent,
     system_monitor=None,
-    performance_tracker=None
 ) -> tuple:
     """
     Initialize the adaptive hopping system.
@@ -364,7 +385,6 @@ def initialize_adaptive_system(
         agent: SearchAgent instance
         multihop_agent: MultiHopReasoningAgent instance
         system_monitor: Optional system monitor
-        performance_tracker: Optional performance tracker
 
     Returns:
         Tuple of (adaptive_manager, query_processor)
@@ -377,7 +397,6 @@ def initialize_adaptive_system(
         llm=llm,
         config=config,
         system_monitor=system_monitor,
-        performance_tracker=performance_tracker
     )
 
     # Initialize query processor

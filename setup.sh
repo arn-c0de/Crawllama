@@ -23,24 +23,11 @@ cd "$PROJECT_DIR"
 # Ensure uv is installed. uv manages the Python interpreter (pinned in
 # .python-version), the virtual environment (.venv) and every dependency
 # from pyproject.toml + uv.lock.
-echo "[1/7] Checking for uv..."
+echo "[1/8] Checking for uv..."
 if ! command -v uv &> /dev/null; then
-    echo -e "${YELLOW}[INFO]${NC} uv not found — installing it..."
-    if command -v curl &> /dev/null; then
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-    elif command -v wget &> /dev/null; then
-        wget -qO- https://astral.sh/uv/install.sh | sh
-    else
-        echo -e "${RED}[ERROR]${NC} Need curl or wget to install uv. Install uv manually:"
-        echo "  https://docs.astral.sh/uv/getting-started/installation/"
-        exit 1
-    fi
-    # Make uv available in the current shell for the rest of this script.
-    export PATH="$HOME/.local/bin:$PATH"
-    if ! command -v uv &> /dev/null; then
-        echo -e "${RED}[ERROR]${NC} uv installed but not on PATH. Open a new shell and re-run ./setup.sh"
-        exit 1
-    fi
+    echo -e "${RED}[ERROR]${NC} Install uv and open a shell with uv on PATH:"
+    echo "  https://docs.astral.sh/uv/getting-started/installation/"
+    exit 1
 fi
 echo -e "${GREEN}[OK]${NC} uv $(uv --version | awk '{print $2}')"
 echo ""
@@ -56,7 +43,7 @@ crawllama_setup_uv_env "$PROJECT_DIR"
 # uv's managed CPython already bundles tkinter, but if uv ends up using a
 # system interpreter the GUI Test Dashboard still needs the system Tk package,
 # so we provision it here when missing.
-echo "[2/7] Installing system dependencies (tkinter, clipboard)..."
+echo "[2/8] Installing system dependencies (tkinter, clipboard)..."
 if python3 -c "import tkinter" > /dev/null 2>&1; then
     echo -e "${GREEN}[OK]${NC} tkinter already available"
 else
@@ -154,7 +141,7 @@ fi
 echo ""
 
 # Feature Selection — maps to optional-dependency extras in pyproject.toml.
-echo "[3/7] Feature Selection..."
+echo "[3/8] Feature Selection..."
 echo "================================"
 echo "Select features to install:"
 echo "================================"
@@ -196,7 +183,7 @@ echo ""
 ask_extra "Install Testing Tools?" "testing"
 
 echo ""
-echo "[4/7] Installing dependencies with uv..."
+echo "[4/8] Installing dependencies with uv..."
 if [ ${#EXTRAS[@]} -eq 0 ]; then
     echo -e "${YELLOW}[INFO]${NC} No optional features selected — installing core only."
     echo "          Running: uv sync"
@@ -220,27 +207,8 @@ echo "[6/8] Setting up configuration..."
 # Setup .env
 if [ ! -f ".env" ]; then
     if [ -f ".env.example" ]; then
-        # Generate the key BEFORE creating .env: if this fails (set -e), a
-        # re-run must not find a .env that still holds the template placeholder.
-        # uv's Python is used because a system python3 may not exist.
-        echo -e "${YELLOW}[INFO]${NC} Generating secure API key..."
-        GENERATED_API_KEY=$(uv run --no-sync python -c "import secrets; print(secrets.token_urlsafe(32))")
-
-        cp .env.example .env
-        # Restrict secret file to owner read/write only.
-        chmod 600 .env
-        echo -e "${GREEN}[OK]${NC} Created .env from template (chmod 600)"
-
-        # Replace placeholder with generated key in .env
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            # macOS
-            sed -i '' "s/your_secure_api_key_here_min_32_chars/$GENERATED_API_KEY/" .env
-        else
-            # Linux
-            sed -i "s/your_secure_api_key_here_min_32_chars/$GENERATED_API_KEY/" .env
-        fi
-
-        echo -e "${GREEN}[OK]${NC} Generated secure API key and saved to .env"
+        uv run --no-sync python scripts/init_env.py
+        echo -e "${GREEN}[OK]${NC} Created .env with a generated API key and rate-limit secret"
         echo -e "${YELLOW}[ACTION REQUIRED]${NC} Please edit .env and add other API keys if needed"
     else
         echo -e "${YELLOW}[INFO]${NC} No .env.example found, skipping"
@@ -252,7 +220,7 @@ fi
 # Setup config.json
 if [ ! -f "config.json" ]; then
     if [ -f "config/config.json.example" ]; then
-        cp config/config.json.example config.json
+        (umask 077; set -o noclobber; cat config/config.json.example > config.json)
         echo -e "${GREEN}[OK]${NC} Created config.json from template"
     else
         echo -e "${YELLOW}[WARNING]${NC} No config/config.json.example found"
@@ -301,7 +269,7 @@ else
     echo -e "${YELLOW}[WARNING]${NC} Ollama is not running or not installed"
     echo ""
     echo "To install Ollama:"
-    echo "  curl -fsSL https://ollama.com/install.sh | sh"
+    echo "  https://ollama.com/download"
     echo ""
     echo "Then run:"
     echo "  ollama serve"
@@ -315,7 +283,8 @@ if [ "$(uname)" = "Linux" ]; then
     echo "Systemd Service Setup (Optional)"
     echo "================================"
     echo ""
-    echo "To install as a systemd service:"
+    echo "To install as a systemd service (the unit expects the app in /opt/crawllama"
+    echo "and a 'crawllama' system user; see docs/security/api-security-guide.md):"
     echo "  sudo cp deployment/crawllama.service /etc/systemd/system/"
     echo "  sudo systemctl daemon-reload"
     echo "  sudo systemctl enable crawllama"

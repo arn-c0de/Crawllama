@@ -25,9 +25,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from arena.judging import JudgeReport, _f, _judge_stats_text, judge_runs, to_json, to_markdown
+from arena.judging import JudgeReport, _answered, _f, _judge_stats_text, judge_runs, newly_failing, to_json, to_markdown
 from arena.loader import ScenarioError, resolve_suite, scenario_index
-from arena.runner import ArenaRunner
+from arena.runner import ArenaRunner, progress_logger
 from arena.schema import Profile, RunManifest, RunResult, model_label
 from arena.scoring.backends import DEFAULT_JUDGE_URL, JudgeStats, cached_completion, make_judge_completion
 from arena.scoring.judge import Judge
@@ -141,7 +141,9 @@ def _is_partial(suite_id: str, results: list[RunResult]) -> bool:
         wanted = {s.id for s in resolve_suite(suite_id)}
     except ScenarioError:
         return False  # suite no longer resolvable: nothing to compare against
-    return {r.scenario_id for r in results} < wanted
+    have = {r.scenario_id for r in results}
+    # scenarios removed from the suite since the run must not hide missing ones
+    return bool(have & wanted) and not wanted <= have
 
 
 def judgements_dir(store: ArenaStore) -> Path:
@@ -164,13 +166,9 @@ def _candidate_run(
     log(f"running suite {opts.suite!r} with {model_label(profile)}"
         + (f" (areas: {', '.join(sorted(opts.areas))})" if opts.areas else ""))
 
-    def progress(done: int, total: int, r: RunResult) -> None:
-        mark = "ok " if r.score.passed else "FAIL"
-        log(f"  [{done:>3}/{total}] {mark} {r.scenario_id}  {r.metrics.latency_ms / 1000:.0f}s")
-
     manifest, results, summary = ArenaRunner(store).run_suite(
         opts.suite, profile, seed=opts.seed, categories=opts.areas,
-        repeats=opts.repeats, progress=progress,
+        repeats=opts.repeats, progress=progress_logger(log),
     )
     log(f"run {manifest.run_id}: {summary.passed}/{summary.scenario_count} hard gates passed")
     return manifest, results
@@ -198,11 +196,18 @@ def _persist_report(
 _MAX_UNJUDGED_SHARE = 0.2
 
 
-def _inconclusive(report: JudgeReport, *, pointwise: bool, has_baseline: bool) -> str:
+def unanswered(results: list[RunResult]) -> int:
+    """How many questions of a run got no answer (crash, timeout or empty text)."""
+    return sum(1 for r in results if r.structured_output.get("query") and not _answered(r))
+
+
+def _inconclusive(report: JudgeReport, *, pointwise: bool, has_baseline: bool, missing: int = 0) -> str:
     """Reason why *report* cannot back a gate/promotion decision ("" if it can)."""
     total = len(report.scenarios)
     if not total:
         return "no scenario was judged (the run has no answers with a query)"
+    if missing > total * _MAX_UNJUDGED_SHARE:
+        return f"{missing} of {total} questions got no answer (is the model reachable?)"
     unusable = sum(
         1 for s in report.scenarios
         if (has_baseline and s.verdict == "failed") or (pointwise and s.score_after is None)
@@ -253,6 +258,10 @@ def run_eval(
     # a mistyped --baseline must fail before the (long) live suite runs
     if opts.baseline and not store.is_complete(opts.baseline):
         raise ValueError(f"baseline run {opts.baseline!r} not found or incomplete")
+    # the same goes for a judge that is not installed or configured
+    stats = None
+    if judge is None:
+        judge, stats = build_judge(opts, store)
 
     after_manifest, after_results = _candidate_run(profile, opts, store, log)
 
@@ -267,15 +276,13 @@ def run_eval(
     else:
         notes.append("no baseline yet - answers are graded pointwise only")
         log("no baseline for this suite/profile - pointwise grading only")
-
-    stats = None
-    if judge is None:
-        judge, stats = build_judge(opts, store)
+    # pairwise needs a baseline; without one, pairwise-only would judge nothing
+    pointwise = opts.pointwise or before_manifest is None
     log(f"judging with {opts.judge}:{judge.model} ({opts.workers} workers)")
     categories, volatile = scenario_index()
     report = judge_runs(
         before_manifest, before_results, after_manifest, after_results, judge,
-        pointwise=opts.pointwise, seed=opts.seed, min_margin=opts.min_margin,
+        pointwise=pointwise, seed=opts.seed, min_margin=opts.min_margin,
         workers=opts.workers, redact=opts.redact_answers,
         categories=categories, volatile=volatile,
     )
@@ -288,7 +295,8 @@ def run_eval(
 
     # a run judged via --run may itself have been made with --area
     partial = bool(opts.areas) or _is_partial(after_manifest.suite_id, after_results)
-    inconclusive = _inconclusive(report, pointwise=opts.pointwise, has_baseline=baseline_id is not None)
+    inconclusive = _inconclusive(report, pointwise=pointwise, has_baseline=baseline_id is not None,
+                                 missing=unanswered(after_results))
     if inconclusive:
         notes.append(f"inconclusive: {inconclusive}")
     promoted = _promote(
@@ -312,6 +320,8 @@ def summary_lines(outcome: EvalOutcome) -> list[str]:
         out.append(f"score {_f(r.mean_score_before)} -> {_f(r.mean_score_after)}" + (
             f"  CI95 [{r.score_delta_ci[0]:+.2f}, {r.score_delta_ci[1]:+.2f}]" if r.score_delta_ci else ""))
         out.append("REGRESSION" if r.regression else "no regression")
+        if flipped := newly_failing(r):
+            out.append("hard gates newly failing: " + ", ".join(flipped))
     else:
         out.append("score " + _f(r.mean_score_after))
     for cat, c in r.categories.items():

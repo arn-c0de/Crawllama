@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from utils.logger import Logger
 
+from ._host import StoreHost
 from .constants import find_email_entry, now_iso
 from .persistence import serialized_update
 
@@ -29,7 +30,7 @@ def breach_date(breach: dict) -> str:
     return breach.get('BreachDate') or breach.get('date') or breach.get('Date') or 'Unknown'
 
 
-class BreachIntelMixin:
+class BreachIntelMixin(StoreHost):
     """Mixin providing breach intelligence operations."""
 
     def _find_email_entry(self, email: str) -> dict | None:
@@ -37,7 +38,9 @@ class BreachIntelMixin:
         return find_email_entry(self.data, email)
 
     @serialized_update
-    def update_email_breach_info(self, email: str, breach_info: dict, vuln_info: dict | None = None) -> bool:
+    def update_email_breach_info(
+        self, email: str, breach_info: dict | None, vuln_info: dict | None = None
+    ) -> bool:
         """
         Update breach/vulnerability information for an email.
 

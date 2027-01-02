@@ -97,8 +97,18 @@ def test_fetch_failure_dispatch_updates_circuit_breaker():
     assert "bug.example" not in fetcher.failed_domains
 
 
+def test_circuit_breaker_key_ignores_host_spelling_but_keeps_the_port():
+    fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False, use_blacklist=False, use_proxy=False)
+
+    assert fetcher._get_domain("https://Example.COM./page") == "example.com"
+    assert fetcher._get_domain("https://user:secret@example.com/") == "example.com"
+    assert fetcher._get_domain("http://example.com:8080/") == "example.com:8080"
+    assert fetcher._get_domain("http://[::1]:99/") == "[::1]:99"
+    assert fetcher._get_domain("http://example.com:port/") == "example.com"
+
+
 def _api_response(body):
-    response = Mock()
+    response = Mock(status_code=200)
     response.json.return_value = body
     return response
 
@@ -117,8 +127,10 @@ def test_brave_and_serper_share_pipeline(monkeypatch):
         calls["post"] = (url, kwargs)
         return _api_response({"organic": [{"title": "C", "link": "https://c.example/", "snippet": "third"}]})
 
-    monkeypatch.setattr(requests, "get", fake_get)
-    monkeypatch.setattr(requests, "post", fake_post)
+    def fake_request(method, url, **kwargs):
+        return {"GET": fake_get, "POST": fake_post}[method](url, **kwargs)
+
+    monkeypatch.setattr(web_search, "request_provider", fake_request)
     monkeypatch.setattr(web_search, "filter_safe_urls", lambda urls: urls)
 
     brave = web_search.brave_search("python", max_results=1, api_key="bk")
@@ -147,9 +159,9 @@ def test_api_search_requires_key_and_reraises(monkeypatch):
     with pytest.raises(ValueError, match="Brave API key not configured"):
         web_search.brave_search("python")
 
-    def failing_post(url, **kwargs):
+    def failing_post(method, url, **kwargs):
         raise requests.ConnectionError("down")
 
-    monkeypatch.setattr(requests, "post", failing_post)
+    monkeypatch.setattr(web_search, "request_provider", failing_post)
     with pytest.raises(requests.ConnectionError):
         web_search.serper_search("python", api_key="sk")

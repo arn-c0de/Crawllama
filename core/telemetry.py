@@ -127,7 +127,8 @@ def tool_span(name: str, tool_input: Any = "") -> Iterator[dict[str, Any]]:
     if _sink.get() is None:
         yield {}
         return
-    emit("tool.started", **{"gen_ai.tool.name": name, "arena.input_digest": digest(tool_input)})
+    started: dict[str, Any] = {"gen_ai.tool.name": name, "arena.input_digest": digest(tool_input)}
+    emit("tool.started", **started)
     with span("tool.completed", **{"gen_ai.tool.name": name}) as attrs:
         yield attrs
 
@@ -152,7 +153,7 @@ def span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
     error_type: str | None = None
     try:
         yield attributes
-    except Exception as exc:  # noqa: BLE001 - re-raised after recording
+    except BaseException as exc:  # re-raised after recording; an arena timeout is no Exception
         status = "error"
         error_type = type(exc).__name__
         raise

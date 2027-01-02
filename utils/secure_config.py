@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 from dotenv import dotenv_values, load_dotenv, set_key, unset_key
 from filelock import FileLock
 
-from utils.private_files import chmod_quietly, private_file_writer
+from utils.private_files import chmod_quietly, private_file_writer, read_private_secret, regular_file_revision
 
 # API keys this module manages: validated by validate_keys() and asked for,
 # in this order, by setup_interactive().
@@ -46,7 +46,7 @@ def load_encrypted_api_keys(encryption_key_path: str | Path = ".encryption_key")
         if not token or os.getenv(name):
             continue
         try:
-            key = Path(encryption_key_path).read_bytes()
+            key = read_private_secret(Path(encryption_key_path))
             os.environ[name] = Fernet(key).decrypt(token.encode()).decode()
         except Exception as error:
             logger.warning("%s could not be decrypted (%s). Run --setup-keys again.", name, type(error).__name__)
@@ -72,17 +72,16 @@ class SecureConfig:
         load_dotenv(self.env_path)
 
     def _read_encryption_key(self) -> bytes:
-        self._restrict_permissions(self.encryption_key_path)
-        return self.encryption_key_path.read_bytes()
+        return read_private_secret(self.encryption_key_path)
 
     def _get_or_create_encryption_key(self) -> bytes:
         """Publish the first Fernet key atomically and reuse it across CLI processes."""
         path = self.encryption_key_path
-        if path.exists():
+        if regular_file_revision(path) is not None:
             return self._read_encryption_key()
 
         with FileLock(f"{path}.lock", timeout=10, mode=0o600):
-            if path.exists():
+            if regular_file_revision(path) is not None:
                 return self._read_encryption_key()
             key = Fernet.generate_key()
             with private_file_writer(path) as stream:
@@ -91,7 +90,8 @@ class SecureConfig:
             # Make file hidden on Windows
             if os.name == 'nt':
                 import ctypes
-                ctypes.windll.kernel32.SetFileAttributesW(
+                # Windows only: typeshed declares windll just for win32.
+                ctypes.windll.kernel32.SetFileAttributesW(  # type: ignore[attr-defined]
                     str(self.encryption_key_path), 2
                 )
             return key

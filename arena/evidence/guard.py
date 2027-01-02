@@ -12,9 +12,11 @@ scenario legitimately needs a local fixture server.
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
+from unittest.mock import patch
 
 
 class NetworkAccessError(RuntimeError):
@@ -27,16 +29,36 @@ def _host_of(address: object) -> str:
     return str(address)
 
 
+def _resolves_locally(host: object) -> bool:
+    """True for the wildcard, localhost and IP literals, which need no DNS query."""
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    if not name or name == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(str(name).partition("%")[0])
+    except ValueError:
+        return False
+    return True
+
+
 @contextmanager
-def block_network(allow_hosts: set[str] | None = None) -> Iterator[None]:
-    """Block all outbound socket connections for the duration of the block."""
+def block_network(allow_hosts: set[str] | None = None, *, blocked: list[str] | None = None) -> Iterator[None]:
+    """Block outbound connections, datagrams and DNS lookups for the duration of the block.
+
+    Every refused host is appended to *blocked*: agent code may swallow the
+    exception, and the caller still has to see that the network was touched.
+    """
     allow = allow_hosts or set()
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
     real_create_connection = socket.create_connection
+    real_sendto = socket.socket.sendto
+    real_getaddrinfo = socket.getaddrinfo
 
     def check(address: object) -> None:
         if _host_of(address) not in allow:
+            if blocked is not None:
+                blocked.append(_host_of(address))
             raise NetworkAccessError(f"network access to {address!r} blocked in replay/pure mode")
 
     def guarded_connect(self, address, *args, **kwargs):
@@ -51,12 +73,21 @@ def block_network(allow_hosts: set[str] | None = None) -> Iterator[None]:
         check(address)
         return real_create_connection(address, *args, **kwargs)
 
-    socket.socket.connect = guarded_connect
-    socket.socket.connect_ex = guarded_connect_ex
-    socket.create_connection = guarded_create_connection
-    try:
+    def guarded_sendto(self, data, *args):
+        if args:
+            check(args[-1])  # sendto(data, address) or sendto(data, flags, address)
+        return real_sendto(self, data, *args)
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if not _resolves_locally(host):
+            check((host,))
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    with (
+        patch.object(socket.socket, "sendto", guarded_sendto),
+        patch.object(socket, "getaddrinfo", guarded_getaddrinfo),
+        patch.object(socket.socket, "connect", guarded_connect),
+        patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+        patch.object(socket, "create_connection", guarded_create_connection),
+    ):
         yield
-    finally:
-        socket.socket.connect = real_connect
-        socket.socket.connect_ex = real_connect_ex
-        socket.create_connection = real_create_connection

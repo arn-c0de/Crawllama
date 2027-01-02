@@ -61,7 +61,7 @@ fi
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 source "$SCRIPT_DIR/scripts/uv-env.sh"
 crawllama_setup_uv_env "$SCRIPT_DIR"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR" || exit 1
 
 FAILED_STAGE=""
 

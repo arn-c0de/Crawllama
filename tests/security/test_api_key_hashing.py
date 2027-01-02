@@ -104,12 +104,11 @@ def check_hash_consistency():
     if hash1 == hash2 == hash3:
         print(f"✅ Hash is consistent: {hash1}")
         return True
-    else:
-        print("❌ Hash is NOT consistent!")
-        print(f"  Hash 1: {hash1}")
-        print(f"  Hash 2: {hash2}")
-        print(f"  Hash 3: {hash3}")
-        return False
+    print("❌ Hash is NOT consistent!")
+    print(f"  Hash 1: {hash1}")
+    print(f"  Hash 2: {hash2}")
+    print(f"  Hash 3: {hash3}")
+    return False
 
 
 def check_hash_uniqueness():
@@ -132,9 +131,8 @@ def check_hash_uniqueness():
         for key, hash_val in zip(keys, hashes):
             print(f"  {key} -> {hash_val}")
         return True
-    else:
-        print("❌ Hash collision detected!")
-        return False
+    print("❌ Hash collision detected!")
+    return False
 
 
 def check_no_reverse_engineering():

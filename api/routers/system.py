@@ -19,6 +19,7 @@ from api.security_config import (
     RATE_LIMIT,
     _dev_bypass_allowed,
     derive_key_identity,
+    env_true,
     is_dev_mode,
 )
 from core.csrf_manager import get_csrf_manager
@@ -40,7 +41,10 @@ _API_INFO = {
 
 @router.get("/", response_class=HTMLResponse)
 async def root():
-    """Root endpoint - serves web interface."""
+    """Root endpoint - serves web interface, or the API information without it."""
+    if env_true("CRAWLLAMA_NO_UI"):
+        return JSONResponse(dict(_API_INFO))
+
     def _read_index() -> str:
         with open("static/index.html", encoding="utf-8") as f:
             return f.read()
@@ -90,7 +94,7 @@ async def security_info():
 
 
 @router.post("/csrf-token", dependencies=[Depends(check_rate_limit)])
-async def get_csrf_token(api_key: str = Depends(verify_api_key)):
+def get_csrf_token(api_key: str = Depends(verify_api_key)):
     """Generate a CSRF token for the authenticated user.
 
     CSRF tokens are required for all state-changing operations (POST/PUT/PATCH/DELETE).
@@ -128,19 +132,26 @@ async def health_check():
     )
 
 
+def system_metrics() -> dict | None:
+    """Latest load of the computer, or None before the first measurement."""
+    metrics = runtime.system_monitor.get_latest_metrics() if runtime.system_monitor else None
+    if not metrics:
+        return None
+    return {
+        "cpu_percent": metrics.cpu_percent,
+        "memory_percent": metrics.memory_percent,
+        "memory_used_gb": metrics.memory_used_gb,
+        "memory_total_gb": metrics.memory_total_gb,
+        "disk_percent": metrics.disk_percent,
+    }
+
+
 def _collect_resource_stats() -> dict:
     """System metrics and per-operation performance stats from health monitoring."""
-    resource_stats = {}
-    if runtime.system_monitor:
-        metrics = runtime.system_monitor.get_latest_metrics()
-        if metrics:
-            resource_stats["system"] = {
-                "cpu_percent": metrics.cpu_percent,
-                "memory_percent": metrics.memory_percent,
-                "memory_used_gb": metrics.memory_used_gb,
-                "memory_total_gb": metrics.memory_total_gb,
-                "disk_percent": metrics.disk_percent,
-            }
+    resource_stats: dict = {}
+    system = system_metrics()
+    if system:
+        resource_stats["system"] = system
 
     if runtime.performance_tracker:
         perf_stats = runtime.performance_tracker.get_all_stats()
@@ -156,6 +167,11 @@ def _collect_resource_stats() -> dict:
     return resource_stats
 
 
+def _uptime(request: Request) -> float:
+    start_time = getattr(request.app.state, "started_monotonic", None)
+    return time.monotonic() - start_time if start_time is not None else 0
+
+
 def _collect_stats() -> tuple[dict, dict]:
     """Collect disk-backed agent stats and monitoring snapshots in a worker."""
     return (runtime.agent.get_stats() if runtime.agent else {}), _collect_resource_stats()
@@ -165,13 +181,12 @@ def _collect_stats() -> tuple[dict, dict]:
 async def stats_endpoint(request: Request):
     """Get system statistics."""
     with http_errors("Failed to retrieve statistics"):
-        agent_stats, resource_stats = await runtime.run_agent_operation(_collect_stats)
-        start_time = getattr(request.app.state, "started_monotonic", None)
+        agent_stats, resource_stats = await runtime.run_agent_diagnostic(_collect_stats)
 
         return StatsResponse(
             agent_stats=agent_stats,
             resource_stats=resource_stats,
-            uptime=time.monotonic() - start_time if start_time is not None else 0
+            uptime=_uptime(request)
         )
 
 

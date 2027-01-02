@@ -1,8 +1,12 @@
 """Atomic persistence and version checks for memory stores."""
 
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from typing import Any, Concatenate, ParamSpec, TypeVar
 from uuid import uuid4
 
 from utils.logger import Logger
@@ -14,29 +18,54 @@ from utils.private_files import (
     write_private_json,
 )
 
+from ._host import StoreHost
 from .constants import CATEGORIES, now_iso
 from .validation import validate_memory_data
 
 logger = Logger.get(__name__)
 
+MEMORY_WRITE_DENIED = "Changing memory requires write access and a valid CSRF token for API queries."
+_memory_writes = ContextVar("memory_writes", default=True)
 
-def serialized_update(method):
+
+@contextmanager
+def memory_write_policy(allowed: bool) -> Iterator[None]:
+    """Constrain writes for the current request and its worker threads."""
+    token = _memory_writes.set(_memory_writes.get() and allowed)
+    try:
+        yield
+    finally:
+        _memory_writes.reset(token)
+
+
+def memory_writes_allowed() -> bool:
+    return _memory_writes.get()
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_Store = TypeVar("_Store", bound=StoreHost)
+
+
+def serialized_update(
+    method: Callable[Concatenate[_Store, _P], _R],
+) -> Callable[Concatenate[_Store, _P], _R]:
     """Keep reading the current snapshot, checking quotas and committing together."""
     @wraps(method)
-    def locked(self, *args, **kwargs):
+    def locked(self: _Store, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         with self._write_lock:
             return method(self, *args, **kwargs)
 
     return locked
 
 
-class PersistenceMixin:
+class PersistenceMixin(StoreHost):
     """Mixin providing disk persistence for memory data."""
 
     _file_revision: FileRevision | None = None
 
     @staticmethod
-    def _default_data():
+    def _default_data() -> dict[str, Any]:
         """Return the default empty data structure."""
         return {**{category: [] for category in CATEGORIES}, "created_at": None, "last_updated": None}
 
@@ -56,9 +85,12 @@ class PersistenceMixin:
                 self.data, self._file_revision = self._read_data()
                 return
             except (ValueError, RevisionConflict, FileNotFoundError):
+                if not memory_writes_allowed():
+                    raise OSError("Could not load memory store") from None
                 # The writer may have completed a repair since the first read.
-                pass
 
+        if not memory_writes_allowed():
+            return
         Path(self.memory_file).parent.mkdir(parents=True, exist_ok=True)
         with self._commit_lock:
             self._initialize_or_recover()
@@ -106,7 +138,7 @@ class PersistenceMixin:
         os.replace(self.memory_file, backup)
         logger.warning("Corrupt memory file preserved before reinitialization")
 
-    def _write_data(self, path, data: dict | None = None) -> FileRevision:
+    def _write_data(self, path: str | Path, data: dict | None = None) -> FileRevision:
         """Write a staged update or export the committed store."""
         payload = self.data if data is None else data
         if Path(path).absolute() == Path(self.memory_file).absolute():
@@ -115,7 +147,7 @@ class PersistenceMixin:
 
     def _commit_data(self, candidate: dict) -> bool:
         """Publish the new in-memory state only after the atomic write succeeded."""
-        if not self._save(candidate):
+        if not memory_writes_allowed() or not self._save(candidate):
             return False
         self.data = candidate
         return True

@@ -70,13 +70,13 @@ def test_mentions_local_documents():
 
 
 def test_detector_settings_follow_defaults_and_updates():
-    detector = HallucinationDetector({"batch_size": 9})
+    detector = HallucinationDetector({"hallucination_threshold": 0.9})
     for key in _SETTING_KEYS:
-        expected = 9 if key == "batch_size" else DEFAULT_CONFIG[key]
+        expected = 0.9 if key == "hallucination_threshold" else DEFAULT_CONFIG[key]
         assert getattr(detector, key) == expected
-    detector.update_config({"detection_level": "high"})
-    assert detector.detection_level == "high"
-    assert detector.batch_size == 9
+    detector.update_config({"context_alignment_threshold": 0.1})
+    assert detector.context_alignment_threshold == 0.1
+    assert detector.hallucination_threshold == 0.9
 
 
 @pytest.mark.parametrize(

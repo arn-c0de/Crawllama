@@ -1,7 +1,6 @@
 """Decode Ollama /api/generate replies independently of HTTP transport."""
 
 import json
-import math
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -29,20 +28,6 @@ def chat_text(reply: dict[str, Any]) -> str:
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
         raise ValueError("Expected Ollama chat content")
     return message["content"]
-
-
-def embedding_vector(reply: dict[str, Any]) -> list[float]:
-    """Reject missing vectors and non-finite coordinates before indexing."""
-    _validate_reply(reply)
-    vector = reply.get("embedding")
-    if not isinstance(vector, list) or not vector:
-        raise ValueError("Expected a non-empty Ollama embedding")
-    try:
-        if all(type(x) in (float, int) and math.isfinite(x) for x in vector):
-            return vector
-    except OverflowError:
-        pass
-    raise ValueError("Invalid Ollama embedding coordinate")
 
 
 def generate_text(reply: dict[str, Any], *, streaming: bool = False) -> str:

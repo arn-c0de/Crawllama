@@ -1,7 +1,7 @@
-"""Local search settings, query execution and ranking without ChromaDB."""
+"""Local search settings, query execution and ranking without opening the index."""
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from heapq import nlargest
@@ -13,12 +13,20 @@ DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
 NO_DOCUMENTS = "No relevant documents found."
 INDEX_ERROR = "Local document search failed. Check the RAG configuration and local index."
+EMBEDDING_ERROR = (
+    "Local document search failed. The embedding model does not answer. "
+    "Check that Ollama is running and the model is installed."
+)
 
 # Punctuation stripped from query tokens before keyword matching
 _TOKEN_PUNCTUATION = ".,!?;:\"'()[]{}"
 
 # Keyword-score bonus when the whole query occurs verbatim in a document
 _EXACT_PHRASE_BONUS = 0.15
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """The Ollama model in ``rag.ollama_embedding_model`` gave no usable answer. The index itself is fine."""
 
 
 def configured_top_k(config: dict) -> int:
@@ -35,7 +43,7 @@ def configured_top_k(config: dict) -> int:
 
 
 def index_hits(reply: dict, min_relevance: float) -> list[dict]:
-    """Decode a single Chroma query, rejecting incomplete or misaligned rows."""
+    """Decode a single index query, rejecting incomplete or misaligned rows."""
     columns = [reply[key] for key in ("documents", "metadatas", "distances", "ids")]
     if any(len(column) != 1 for column in columns):
         raise ValueError("Expected a single query result")
@@ -48,7 +56,7 @@ def index_hits(reply: dict, min_relevance: float) -> list[dict]:
             raise ValueError("Invalid document metadata")
         if isinstance(distance, bool) or not isinstance(distance, Real) or not math.isfinite(distance):
             raise ValueError("Invalid document distance")
-        relevance = 1.0 - distance
+        relevance = 1.0 - float(distance)
         if relevance >= min_relevance:
             hits.append({
                 "text": text, "metadata": metadata or {}, "distance": distance,
@@ -83,13 +91,13 @@ def search_variants(
             groups = {q: task.result() for q, task in tasks.items()}
 
     if deduplicate:
-        best = {}
+        best: dict[str, dict] = {}
         for rows in groups.values():
             for row in rows:
                 previous = best.get(row["id"])
                 if previous is None or row.get("relevance", 0) > previous.get("relevance", 0):
                     best[row["id"]] = row
-        results = best.values()
+        results: Iterable[dict] = best.values()
     else:
         results = (row for q in variants for row in groups[q])
     return nlargest(top_k, results, key=lambda row: row.get("relevance", 0))

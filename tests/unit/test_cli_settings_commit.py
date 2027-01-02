@@ -7,6 +7,8 @@ import pytest
 
 from cli import bootstrap, commands, ollama, settings_editor
 from cli import config as cli_config
+from tools.ollama_embeddings import OllamaEncoder
+from tools.rag_search import EmbeddingUnavailable
 
 
 @pytest.fixture
@@ -80,10 +82,10 @@ def test_unreadable_or_incompatible_config_is_never_overwritten(session, raw):
 @pytest.mark.parametrize("raw", ["nan", "inf", "-Infinity", "1e500"])
 def test_numeric_settings_require_finite_values(session, raw, monkeypatch):
     _, path = session
-    assert settings_editor.InputValidator.validate_float(raw) is None
+    assert settings_editor.InputValidator._validate_number(raw, float, None, None) is None
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *args, **kwargs: raw)
     section = {"seconds": 2}
-    settings_editor._ask_float_or_keep(section, "seconds", "Timeout", 2)
+    settings_editor._edit_number(section, settings_editor.Setting("seconds", "Timeout", default=2.0, silent=True))
     assert section["seconds"] == 2
     before = path.read_bytes()
     assert not bootstrap.save_config({"bad": float(raw)}, str(path))
@@ -93,7 +95,7 @@ def test_numeric_settings_require_finite_values(session, raw, monkeypatch):
 def test_missing_search_section_can_be_edited(monkeypatch):
     monkeypatch.setattr(settings_editor.Prompt, "ask", Mock(side_effect=["7", "us-en"]))
     config = {}
-    settings_editor._edit_search_settings(config)
+    settings_editor._edit_category(config, settings_editor._CATEGORIES["search"])
     assert config == {"search": {"max_results": 7, "region": "us-en"}}
 
 
@@ -104,7 +106,7 @@ def test_provider_change_offers_new_provider_default(monkeypatch):
         return "groq" if "LLM Provider" in prompt else kwargs["default"]
 
     monkeypatch.setattr(settings_editor.Prompt, "ask", choose)
-    settings_editor._edit_llm_settings(config)
+    settings_editor._edit_category(config, settings_editor._CATEGORIES["llm"])
     assert config["llm"]["model"] == settings_editor.PROVIDERS["groq"].default_model
 
 
@@ -158,3 +160,21 @@ def test_override_preserves_a_missing_model_as_distinct_from_null(session):
     path.write_text(json.dumps({"llm": {"model": None}}))
     assert commands._cmd_model(agent, "model selected") is None
     assert json.loads(path.read_text())["llm"] == {"model": None}
+
+
+@pytest.mark.parametrize(("stored", "answer", "error", "expected", "tested"), [
+    ("", "multi", None, "multi", True),
+    ("", "missing", EmbeddingUnavailable, "", True),
+    ("old", "missing", EmbeddingUnavailable, "old", True),
+    ("old", "../model", None, "old", False),
+    ("old", "built-in", None, "", False),
+    ("old", "old", None, "old", False),
+])
+def test_embedding_model_is_tested_before_it_is_stored(stored, answer, error, expected, tested, monkeypatch):
+    encode = Mock(side_effect=error, return_value=[[1.0]])
+    monkeypatch.setattr(OllamaEncoder, "__call__", encode)
+    monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *args, **kwargs: answer)
+    config = {"rag": {"ollama_embedding_model": stored}}
+    settings_editor._edit_embedding_model(config)
+    assert config == {"rag": {"ollama_embedding_model": expected}}
+    assert encode.called == tested

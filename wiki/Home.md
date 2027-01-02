@@ -1,115 +1,95 @@
 # CrawlLama Wiki
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-CrawlLama is a high-performance, local AI Research Agent engineered for advanced Open Source Intelligence (OSINT) and complex multi-hop reasoning. It utilizes local Large Language Models (LLMs) via Ollama (plus optional cloud providers) to provide a secure, private, and highly extensible research environment.
-
----
-
-## Table of Contents
-1. [Introduction](#introduction)
-2. [Architecture](#architecture)
-3. [Key Features](#key-features)
-    - [Adaptive Intelligence](#adaptive-intelligence)
-    - [Multi-Hop Reasoning](#multi-hop-reasoning)
-    - [OSINT Intelligence Suite](#osint-intelligence-suite)
-    - [RAG and Search](#rag-and-search)
-4. [Interfaces and Tooling](#interfaces-and-tooling)
-    - [Interactive CLI](#interactive-cli)
-    - [FastAPI REST API](#fastapi-rest-api)
-    - [Health Monitoring Dashboard](#health-monitoring-dashboard)
-5. [Getting Started](#getting-started)
-6. [Developer Resources](#developer-resources)
+CrawlLama is a local AI research agent for multi-step web research and Open Source Intelligence (OSINT). It runs local Large Language Models (LLMs) through Ollama; cloud providers are optional.
 
 ---
 
 ## Introduction
 
-CrawlLama is designed for researchers, developers, and security professionals who require a local-first agent capable of executing deep-dive queries. Unlike standard conversational AI, CrawlLama is built to:
-- **Execute Multi-Step Reasoning:** Deconstruct complex tasks into sequential research phases.
-- **Perform Specialized OSINT:** Utilize dedicated modules for email, phone, IP, and social media analysis.
-- **Maintain Privacy:** Process all LLM logic locally (when using a local backend such as Ollama) while maintaining high performance.
-- **Scale Effort Dynamically:** Adjust reasoning depth based on task complexity.
-- **Operate Anonymously:** Optional Tor mode routes all outbound web traffic (crawling, search, OSINT lookups, cloud LLM calls) through a Tor SOCKS5 proxy with DNS-leak prevention.
+CrawlLama is made for researchers, developers and security professionals:
+- **Multi-step reasoning:** splits complex questions into several searches.
+- **OSINT:** dedicated modules for email, phone, IP, domain, social media and company analysis.
+- **Privacy:** with Ollama, all LLM processing stays on your machine. Web searches and OSINT lookups go to external services; with a cloud provider, questions and context go to that provider too.
+- **Tor mode (optional):** routes all outbound web traffic (crawling, search, OSINT lookups, cloud LLM calls) through a Tor SOCKS5 proxy and prevents DNS leaks.
+
+Use the OSINT features only for lawful purposes such as security research, journalism or due diligence, not for stalking, harassment or unauthorized surveillance.
 
 ## Architecture
 
-The system utilizes a modular, tool-centric architecture:
-- **Core Engine:** Manages state, session persistence, and LLM communication.
-- **Tool Registry:** Orchestrates external integrations including web search providers (DuckDuckGo, Brave, Serper), Wikipedia, and OSINT modules.
-- **Agent Orchestrator:** Powered by LangGraph, managing the iterative flow of Search, Analysis, Critique, and Synthesis.
-- **Plugin System:** Supports dynamic loading of custom functionality without core modification.
+- **Agents:** a standard search agent and a LangGraph agent for multi-hop research; the Adaptive System selects one per query.
+- **Tools:** web search (DuckDuckGo, Brave, Serper), Wikipedia, page reader, local documents and OSINT modules.
+- **Plugins:** add tools and commands without changing the core.
+
+See the [Architecture Overview](Architecture-Overview.md).
 
 ## Key Features
 
 ### Adaptive Intelligence
-CrawlLama features an Adaptive Agent Hopping system. It automatically analyzes query intent to select the optimal agent level (Low, Mid, or High complexity). This ensures resource efficiency for simple tasks while providing maximum depth for complex investigations.
+The Adaptive System rates each query as low, mid or high complexity and selects the agent and the number of search steps. If the answer confidence is low, it escalates to a stronger agent.
 
 ### Multi-Hop Reasoning
-Utilizing LangGraph, the agent performs iterative research cycles:
-1. **Router:** Path determination and initial strategy.
-2. **Search:** Data acquisition from multiple sources.
-3. **Analyze:** Interpretation of findings and entity extraction.
-4. **Follow-Up:** Gap identification and secondary research cycles.
-5. **Critique:** Self-evaluation for factual accuracy and hallucination prevention.
+The LangGraph agent works in cycles:
+1. **Search** the web for the question.
+2. **Analyze** whether the information is complete.
+3. **Follow up** with a more specific search if something is missing.
+4. **Synthesize** the answer from all sources.
+5. **Critique** the answer and search again if it is not good enough.
 
 ### OSINT Intelligence Suite
-CrawlLama provides a robust suite of tools for Open Source Intelligence:
-- **Email Intelligence:** Validation, MX record analysis (skipped in Tor mode), and modular breach detection (`core/osint/sources/`).
-- **Phone Intelligence:** Carrier identification, E.164 normalization (`+` and `00` prefixes), and 11-country auto-detection.
-- **IP & Domain Intelligence:** Geolocation, ISP/ASN verification, Tor-guarded reverse DNS, cloud-range prefix matching, VPN/proxy hints, DNS/WHOIS/SSL checks.
-- **Social Intelligence:** Automated profile discovery across 12 platforms (via `username:` or `@handle`, plus optional LinkedIn API).
-- **Company Intelligence:** Natural-language company OSINT reports with official domain selection and signal extraction.
-- **Advanced Operators:** Support for `site:`, `inurl:`, `filetype:`, `country:`, `lang:`, `region:`, and more.
+- **Email:** syntax and MX check, disposable-address detection and breach sources such as HIBP, LeakCheck and IntelX.
+- **Phone:** carrier and region, international normalization (`+` and `00` prefixes) and detection of national formats from 11 countries.
+- **IP and domain:** geolocation, ISP/ASN, reverse DNS, cloud and VPN/proxy hints, DNS and SSL port checks.
+- **Social media:** profile search on 12 platforms (`username:` or `@handle`), optionally the LinkedIn API.
+- **Company:** reports from a plain question, including official domain selection.
+- **Search operators:** `site:`, `inurl:`, `intext:`, `intitle:`, `filetype:`, `country:`, `lang:`, `region:` and `-term`.
+
+In Tor mode, local DNS lookups (MX, DNS records, reverse DNS) and the SSL port check are skipped.
 
 ### RAG and Search
-- **Hybrid Search:** Combines semantic vector search with traditional keyword matching.
-- **Intelligent Caching:** Implements TTL-based caching to optimize performance and reduce API latency.
-- **Extended Context:** Support for 16k+ tokens (hardware dependent) for deep history maintenance.
+- **Local documents:** semantic search in a local SQLite vector index. Documents are added from Python; web results are not indexed.
+- **Provider fallback:** the next search provider is tried when one returns nothing.
+- **Caching:** answers are cached with an expiry time to avoid repeated work.
 
 ## Interfaces and Tooling
 
 ### Interactive CLI
-A professional terminal interface featuring Markdown rendering, real-time token monitoring, and a comprehensive interactive settings menu.
+Terminal interface with Markdown output, slash commands with Tab completion, context usage (`/status`), model switching (`/model`) and a settings menu (`/settings`). `/help` lists all commands.
 
 ### FastAPI REST API
-Integrate CrawlLama into existing workflows via a robust RESTful interface.
-- **Key Endpoints:** `/query`, `/osint/query`, `/memory`, and `/health`.
-- **Security:** Integrated API key authentication, CSRF protection, role-based access control, and configurable rate limiting.
+- **Main endpoints:** `/query`, `/query-adaptive`, `/osint/query`, `/memory` and `/health`.
+- **Security:** API keys, roles, CSRF protection, rate limits and a separate session per user.
 
-### Health Monitoring & Model Arena
-- **Health Dashboard:** Live Rich terminal monitor (`--monitor`) and Tkinter GUI test dashboard (`--tests`) tracking CPU, RAM, Disk, component health, and latency percentiles.
-- **Model Arena (`python -m arena`):** Deterministic CI regression suites (`smoke`, `capabilities`) plus live answer A/B evaluation (`answers` suite + `arena judge`).
+See the [API Reference](API-Reference.md).
+
+### Health Monitoring Dashboard
+`uv run python health-dashboard.py --monitor` shows CPU, RAM, disk, component status and latency percentiles in the terminal. `--tests` opens a graphical test dashboard.
+
+### Model Arena
+`uv run python -m arena` runs regression suites without a network (`smoke`, `capabilities`) and live comparisons of answers, scored by an LLM judge.
 
 ## Getting Started
 
-1. **Install Ollama:** [ollama.com](https://ollama.com)
-2. **Clone and Setup:**
+1. Install [Ollama](https://ollama.com) and [uv](https://docs.astral.sh/uv/).
+2. Clone and set up:
    ```bash
    git clone https://github.com/arn-c0de/Crawllama.git
    cd Crawllama
    ./setup.sh  # or setup.bat on Windows
    ```
-3. **Run:**
+3. Run:
    ```bash
    ./run.sh    # or run.bat
    ```
 
+Details: [Installation guide](https://github.com/arn-c0de/Crawllama/blob/main/docs/getting-started/INSTALLATION.md).
+
 ## Developer Resources
 
-Comprehensive guides for extending and integrating CrawlLama:
-- **[Plugin Development](Plugin-Development.md):** Learn how to create custom plugins.
-- **[API Reference](API-Reference.md):** Detailed documentation for REST API endpoints.
-- **[Architecture Overview](Architecture-Overview.md):** Deep dive into the project structure and code organization.
+- [Plugin Development](Plugin-Development.md)
+- [API Reference](API-Reference.md)
+- [Architecture Overview](Architecture-Overview.md)
+- [Full documentation](https://github.com/arn-c0de/Crawllama/blob/main/docs/README.md)
 
-## Maintenance
-
-### Cloning this Wiki locally
-You can clone this wiki to your local machine for offline editing or version control:
-```bash
-git clone https://github.com/arn-c0de/Crawllama.wiki.git
-```
-
----
-*For comprehensive documentation, refer to the [Documentation Overview](https://github.com/arn-c0de/Crawllama/blob/main/docs/README.md).*
-
+To edit this wiki offline, clone it with `git clone https://github.com/arn-c0de/Crawllama.wiki.git`.

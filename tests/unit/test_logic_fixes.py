@@ -38,8 +38,6 @@ def test_wiki_answer_does_not_get_previous_web_sources():
     flow = _flow_with_stale_results()
     flow.decide_which_tool = lambda q: "wiki_lookup"
     flow.execute_tool_based_query = lambda q, t: "wiki text"
-    flow.agent._is_prompt_injection_attempt = lambda q: False
-    flow.agent._is_connection_analysis = lambda q: False
     flow.check_company_osint_intent = lambda q: False
     assert flow.query_with_tools("Who was Alan Turing according to wiki") == "answer"
 
@@ -70,7 +68,7 @@ def test_session_load_keeps_newest_valid_entries(tmp_path):
 def test_crawl_delay_is_spacing_not_fixed_sleep(monkeypatch):
     clock = [1000.0]
     sleeps = []
-    monkeypatch.setattr(rl.time, "time", lambda: clock[0])
+    monkeypatch.setattr(rl.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(rl.time, "sleep", lambda s: sleeps.append(s))
 
     t = rl.RequestThrottler(requests_per_second=1.0, respect_robots=True)
@@ -169,7 +167,7 @@ def test_store_from_context_needs_whole_reference_word(query, expected):
 def test_crawl_delay_is_capped(monkeypatch):
     clock = [1000.0]
     sleeps = []
-    monkeypatch.setattr(rl.time, "time", lambda: clock[0])
+    monkeypatch.setattr(rl.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(rl.time, "sleep", lambda s: sleeps.append(s))
 
     t = rl.RequestThrottler(requests_per_second=1.0, respect_robots=True)
@@ -332,9 +330,8 @@ def test_result_references_need_a_listed_small_number(query, nums, is_ref):
 
 def test_memory_query_in_tools_path_reads_the_store():
     flow = _flow_with_stale_results()
-    flow.agent._is_prompt_injection_attempt = lambda q: False
     flow.check_company_osint_intent = lambda q: False
-    flow.agent._get_memory_store_context = lambda: "STORE"
+    flow.agent.intel_flow = SimpleNamespace(memory_store_context=lambda: "STORE")
     flow.decide_which_tool = lambda q: pytest.fail("memory query must not reach the tool router")
     assert flow.query_with_tools("was hast du dir gemerkt?") == "STORE"
 
@@ -434,7 +431,6 @@ def test_breach_check_without_answering_source_is_not_clean():
     assert result["pwned"] is False
     assert result["inconclusive"] is True
     assert result["severity"] == "unknown"
-    assert "CLEAN" not in intel.generate_breach_report("a@b.de")
 
 
 def test_breach_check_with_answering_source_is_clean():
@@ -608,7 +604,7 @@ def test_unreachable_fact_source_is_not_a_hallucination(monkeypatch):
     from core.hallu import fact_checker
     from core.hallu.detector import HallucinationDetector
 
-    monkeypatch.setattr(fact_checker, "WIKIPEDIA_AVAILABLE", False)
+    monkeypatch.setattr(fact_checker, "wiki_search", lambda *args, **kwargs: [])
     detector = HallucinationDetector({"context_analysis_enabled": False})
     result = detector.detect("Albert Einstein was born in 1879 in Ulm and developed relativity.")
     assert all(v["type"] != "unverified_facts" for v in result.violations)
@@ -958,19 +954,17 @@ def test_html_report_marks_crashed_file_as_failure():
 
 
 def test_wiki_skips_disambiguation_first_hit(monkeypatch):
-    import wikipedia
-
     import tools.wiki_lookup as wl
 
-    def page(title, auto_suggest=False):
-        if title == "Merkur":
-            raise wikipedia.DisambiguationError("Merkur", ["Merkur (Planet)", "Merkur (Mythologie)"])
-        return SimpleNamespace(title=title, url=f"https://de.wikipedia.org/wiki/{title}")
+    def page(title, **kwargs):
+        return SimpleNamespace(
+            title=title, url=f"https://de.wikipedia.org/wiki/{title}",
+            disambiguation=title == "Merkur", alternatives=("Merkur (Planet)",),
+            content="Kleinster Planet.",
+        )
 
-    monkeypatch.setattr(wikipedia, "set_lang", lambda lang: None)
-    monkeypatch.setattr(wikipedia, "search", lambda q, results=3: ["Merkur", "Merkur (Planet)"])
-    monkeypatch.setattr(wikipedia, "page", page)
-    monkeypatch.setattr(wikipedia, "summary", lambda t, sentences, auto_suggest: "Kleinster Planet.")
+    monkeypatch.setattr(wl, "wiki_search", lambda q, **kwargs: ["Merkur", "Merkur (Planet)"])
+    monkeypatch.setattr(wl, "wiki_page", page)
     result = wl.wiki_lookup("Merkur")
     assert "Kleinster Planet." in result and "Ambiguous" not in result
 

@@ -12,6 +12,7 @@ from utils.logger import Logger
 from utils.patterns import digits_only
 from utils.sanitize import sanitize_for_logging as _log_id
 
+from ._host import StoreHost
 from .constants import BY_NAME, CATEGORIES, DEFAULT_USER_ID, find_email_entry, now_iso
 from .persistence import serialized_update
 
@@ -84,7 +85,7 @@ def memory_summary(data: dict) -> dict[str, Any]:
     return summary
 
 
-class OperationsMixin:
+class OperationsMixin(StoreHost):
     """Mixin providing all CRUD operations for memory categories."""
 
     @staticmethod
@@ -320,7 +321,7 @@ class OperationsMixin:
 
         self._enforce_quotas('notes', user_id)
 
-        entry = {
+        entry: dict[str, Any] = {
             'text': note,
             'category': category,
             'user_id': user_id,

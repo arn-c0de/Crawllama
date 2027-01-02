@@ -169,8 +169,11 @@ class SystemMonitor:
         current_time = time.monotonic()
 
         # CPU
-        cpu_percent = psutil.cpu_percent(interval=0.1)
+        # One blocking sample: a second call for the overall value doubled the
+        # time spent under the collect lock. psutil's overall figure is the
+        # mean of the cores, rounded to one decimal like its own result.
         cpu_per_core = psutil.cpu_percent(interval=0.1, percpu=True)
+        cpu_percent = round(sum(cpu_per_core) / len(cpu_per_core), 1) if cpu_per_core else 0.0
 
         # Memory
         mem = psutil.virtual_memory()
@@ -347,27 +350,3 @@ class SystemMonitor:
         """
         return (psutil.cpu_count(logical=False) or 0,
                 psutil.cpu_count(logical=True) or 0)
-
-    @staticmethod
-    def get_system_info() -> dict[str, str]:
-        """Get static system information.
-
-        Returns:
-            Dictionary with system info
-        """
-        import platform
-
-        phys_cores, log_cores = SystemMonitor.get_cpu_count()
-        mem = psutil.virtual_memory()
-
-        return {
-            'platform': platform.system(),
-            'platform_release': platform.release(),
-            'platform_version': platform.version(),
-            'architecture': platform.machine(),
-            'processor': platform.processor(),
-            'physical_cores': str(phys_cores),
-            'logical_cores': str(log_cores),
-            'total_memory': f"{mem.total / BYTES_PER_GB:.2f} GB",
-            'python_version': platform.python_version()
-        }

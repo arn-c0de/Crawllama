@@ -19,17 +19,17 @@ from __future__ import annotations
 from typing import Any
 
 from arena.drivers.base import Driver, DriverContext, DriverResult
-from core import telemetry
+from arena.events import emit_event
 
 
 class MockDriver(Driver):
     name = "mock"
 
     def run(self, scenario_input: dict[str, Any], context: DriverContext) -> DriverResult:
-        telemetry.emit("agent.started", **{"arena.driver": self.name})
+        emit_event("agent.started", {"arena.driver": self.name})
         answer = str(scenario_input.get("answer", ""))
         for name in scenario_input.get("emit_events", []) or []:
-            telemetry.emit(str(name), **{"arena.synthetic": True})
+            emit_event(str(name), {"arena.synthetic": True})
 
         fail = bool(scenario_input.get("fail", False))
         metrics = {str(k): float(v) for k, v in (scenario_input.get("metrics") or {}).items()}
@@ -42,7 +42,7 @@ class MockDriver(Driver):
             coverage=_maybe_float(scenario_input.get("coverage")),
             extra_metrics=metrics,
         )
-        telemetry.emit("agent.completed", status="error" if fail else "ok", **{"arena.driver": self.name})
+        emit_event("agent.completed", {"arena.driver": self.name}, status="error" if fail else "ok")
         return result
 
 

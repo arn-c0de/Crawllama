@@ -15,7 +15,6 @@ def build_adaptive_system(
     agent: Any,
     multihop_agent: Any,
     system_monitor: Any = None,
-    performance_tracker: Any = None,
 ) -> tuple[Any, Any]:
     """Build the Adaptive Hopping System; return ``(manager, processor)``.
 
@@ -26,17 +25,15 @@ def build_adaptive_system(
     from core.cloud_llm_client import create_llm_client_from_config
 
     # Classification precedes the search and can share its client and limits.
-    llm = getattr(agent, "llm", None) if getattr(agent, "config", None) is config else None
-    owns_client = llm is None
-    if owns_client:
-        llm = create_llm_client_from_config(config.get("llm", {}))
+    shared = getattr(agent, "llm", None) if getattr(agent, "config", None) is config else None
+    owns_client = shared is None
+    llm = create_llm_client_from_config(config.get("llm", {})) if shared is None else shared
     try:
         return initialize_adaptive_system(
             llm=llm,
             agent=agent,
             multihop_agent=multihop_agent,
             system_monitor=system_monitor,
-            performance_tracker=performance_tracker,
         )
     except BaseException:
         if owns_client:

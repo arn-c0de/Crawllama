@@ -10,6 +10,7 @@ import socket
 from collections.abc import Sequence
 
 from utils.async_utils import run_async
+from utils.proxy_validator import ProxyValidator
 from utils.tor_mode import is_tor_enabled
 
 __all__ = [
@@ -18,13 +19,12 @@ __all__ = [
     "DNS_ATTEMPT_TIMEOUT",
     "DNS_TIMEOUT",
     "EMAIL_SYNTAX_RE",
-    "IP_API_URL",
+    "IPWHOIS_URL",
     "classify_severity",
     "ip_api_geo",
     "reverse_dns",
     "tor_blocks_local_lookup",
     "run_async",
-    "section_header",
     "weighted_confidence",
 ]
 
@@ -58,11 +58,9 @@ DNS_TIMEOUT = 6.0
 # limit, a single lost packet would fail the whole lookup.
 DNS_ATTEMPT_TIMEOUT = 2.0
 
-# ip-api.com free tier (non-commercial use, 45 requests/minute)
-IP_API_URL = "http://ip-api.com/json/{ip}"
+IPWHOIS_URL = "https://ipwho.is/{ip}"
 
-# Our geolocation keys -> ip-api.com response fields (shared by domain_intel
-# and ip_intel, which both query IP_API_URL).
+# Field mapping for previously collected ip-api.com results.
 _IP_API_GEO_FIELDS = {
     'country': 'country',
     'country_code': 'countryCode',
@@ -87,15 +85,28 @@ def ip_api_geo(data: dict, *, org_key: str = 'org', as_key: str = 'as') -> dict:
     return geo
 
 
+def ipwhois_network(data: dict) -> dict:
+    """Return network fields shared by the IP and domain reports."""
+    connection = data.get("connection")
+    timezone = data.get("timezone")
+    connection = connection if isinstance(connection, dict) else {}
+    return {
+        "isp": connection.get("isp"),
+        "org": connection.get("org"),
+        "as": connection.get("asn"),
+        "timezone": timezone.get("id") if isinstance(timezone, dict) else timezone,
+    }
+
+
 def tor_blocks_local_lookup(operation: str) -> bool:
-    """Return True (and log) when Tor mode forbids a local DNS/socket operation.
+    """Return True when an outgoing proxy forbids a local DNS/socket operation.
 
     Local resolver queries and raw sockets bypass the SOCKS proxy and would leak
     the investigated target. Every such entry point checks this one guard so
     the leak policy lives in a single place.
     """
-    if is_tor_enabled():
-        logger.debug("Tor mode active: skipping %s", operation)
+    if is_tor_enabled() or ProxyValidator.load_from_env().is_configured():
+        logger.debug("Outbound proxy configured: skipping %s", operation)
         return True
     return False
 
@@ -103,7 +114,7 @@ def tor_blocks_local_lookup(operation: str) -> bool:
 def reverse_dns(ip: str) -> tuple[str, list[str]] | None:
     """Reverse-DNS an IP; return (hostname, aliases) or None.
 
-    Skipped in Tor mode: the lookup goes to the local resolver directly and
+    Skipped with an outbound proxy: the lookup goes to the local resolver directly and
     would leak the investigated IP. Shared by domain_intel and ip_intel.
     """
     if tor_blocks_local_lookup("local reverse DNS lookup"):
@@ -139,9 +150,3 @@ def classify_severity(
         if all(count <= limit for count, limit in zip(counts, limits, strict=True)):
             return label
     return default
-
-
-def section_header(title: str, width: int) -> list[str]:
-    """Report lines for a section title framed by two ``=`` rules."""
-    rule = '=' * width
-    return [rule, title, rule]

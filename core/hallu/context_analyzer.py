@@ -14,8 +14,6 @@ class ContextAnalyzer:
     def __init__(self, config: dict[str, Any]):
         """Initialize context analyzer."""
         self.config = config
-        self.min_context_overlap = config.get("min_context_overlap", 0.3)
-        self.contradiction_threshold = config.get("contradiction_threshold", 0.7)
         
     def analyze_context_alignment(self, response: str, context: str) -> dict[str, Any]:
         """
@@ -69,7 +67,7 @@ class ContextAnalyzer:
         # Unicode letters: [a-zA-Z] split "größe" into fragments
         words = re.findall(r'\b[^\W\d_]{4,}\b', text.lower())
 
-        return set(word for word in words if word not in CONCEPT_STOP_WORDS)
+        return {word for word in words if word not in CONCEPT_STOP_WORDS}
     
     def _detect_contradictions(self, response: str, context: str) -> list[dict[str, str]]:
         """Detect potential contradictions between response and context."""

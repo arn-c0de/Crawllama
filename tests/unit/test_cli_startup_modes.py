@@ -88,7 +88,7 @@ def test_importing_cli_defers_optional_engines():
 import sys
 import main
 assert "core.langgraph_agent" not in sys.modules
-assert "chromadb" not in sys.modules
+assert "onnxruntime" not in sys.modules
 """], check=True, timeout=20)
 
 

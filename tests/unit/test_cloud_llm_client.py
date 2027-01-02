@@ -37,8 +37,9 @@ class TestOpenAIClient:
         client = OpenAIClient(model="gpt-4")
         assert client.model == "gpt-4"
         assert client.api_key == "test_key"
-        # Tor mode off → sdk_http_client() returns None, passed through to the SDK
-        mock_openai.assert_called_once_with(api_key="test_key", http_client=None)
+        assert mock_openai.call_args.kwargs["api_key"] == "test_key"
+        with mock_openai.call_args.kwargs["http_client"] as transport:
+            assert transport.follow_redirects is False
 
     def test_missing_api_key(self):
         """Test error when API key is missing."""
@@ -92,8 +93,9 @@ class TestAnthropicClient:
         client = AnthropicClient(model="claude-3-opus-20240229")
         assert client.model == "claude-3-opus-20240229"
         assert client.api_key == "test_key"
-        # Tor mode off → sdk_http_client() returns None, passed through to the SDK
-        mock_anthropic.assert_called_once_with(api_key="test_key", http_client=None)
+        assert mock_anthropic.call_args.kwargs["api_key"] == "test_key"
+        with mock_anthropic.call_args.kwargs["http_client"] as transport:
+            assert transport.follow_redirects is False
 
     def test_missing_api_key(self):
         """Test error when API key is missing."""
@@ -147,8 +149,9 @@ class TestGroqClient:
         client = GroqClient(model="llama2-70b-4096")
         assert client.model == "llama2-70b-4096"
         assert client.api_key == "test_key"
-        # Tor mode off → sdk_http_client() returns None, passed through to the SDK
-        mock_groq.assert_called_once_with(api_key="test_key", http_client=None)
+        assert mock_groq.call_args.kwargs["api_key"] == "test_key"
+        with mock_groq.call_args.kwargs["http_client"] as transport:
+            assert transport.follow_redirects is False
 
     def test_missing_api_key(self):
         """Test error when API key is missing."""

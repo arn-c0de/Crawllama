@@ -2,6 +2,7 @@
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import TypedDict
 
 from cli.errors import CrawllamaException
 from cli.providers import configured_provider
@@ -22,8 +23,14 @@ from utils.private_files import file_revision, private_file_writer
 DEFAULT_OLLAMA_TOKENS = 16000
 DEFAULT_CLOUD_TOKENS = 2048
 
+class _Limits(TypedDict):
+    max_tokens: int
+    max_context_length: int
+    context_limits: dict[str, int]
+
+
 # Token/context limits applied when the provider type (local vs cloud) changes
-_OLLAMA_LIMITS = {
+_OLLAMA_LIMITS: _Limits = {
     "max_tokens": DEFAULT_OLLAMA_TOKENS,
     "max_context_length": 16000,
     "context_limits": {
@@ -34,7 +41,7 @@ _OLLAMA_LIMITS = {
         "max_storage": 8000,
     },
 }
-_CLOUD_LIMITS = {
+_CLOUD_LIMITS: _Limits = {
     "max_tokens": DEFAULT_CLOUD_TOKENS,
     "max_context_length": 6000,
     "context_limits": {
@@ -59,7 +66,7 @@ def load_config(config_path: str = "config.json") -> dict:
         raise CrawllamaException(f"Cannot read configuration ({type(exc).__name__})", 1) from exc
 
 
-def _has_limits_of(config: dict, limits: dict) -> bool:
+def _has_limits_of(config: dict, limits: _Limits) -> bool:
     """Whether the token settings are the untouched defaults of a provider type.
 
     ``max_tokens`` alone is ambiguous: an Ollama user may choose 2048 on

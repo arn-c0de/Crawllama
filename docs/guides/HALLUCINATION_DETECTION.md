@@ -63,15 +63,15 @@ The client checks non-streaming answers and appends a quality warning when the r
 
 | Check | Finding | Severity |
 |-------|---------|----------|
-| Citation wording such as "according to", "studies show", `Source:` or `(2019)` (numbered `[1]` markers are fine) | `potential_fabricated_citation` | medium |
+| Citation wording such as "according to", "studies show", `Source:` (years and numbered `[1]` markers are fine) | `potential_fabricated_citation` | low |
 | Clock times with AM/PM, dollar prices or percentages that are missing from the context | `unsupported_specific_info` | high |
 | "always" and "never" in the same answer | `internal_contradiction` | high |
-| Context alignment below the threshold | `low_context_alignment` | medium |
-| Claims that Wikipedia does not support | `unverified_facts` | high |
+| Context alignment below the threshold | `low_context_alignment` | low |
+| Claims that Wikipedia does not support | `unverified_facts` | low |
 
 - **Context alignment** is the share of the answer's concepts that occur in the context, reduced by 0.2 for each negation conflict. It is skipped without a context.
 - **Fact check:** up to 5 sentences with at least 20 characters and a year, quantity, name or relationship are compared with the first 300 characters of the best Wikipedia hit via the HTTPS MediaWiki API. Claims that could not be compared do not count as wrong.
-- **Score:** findings add 0.1 (low), 0.3 (medium) or 0.6 (high). Poor context alignment, repetition and vague wording add more; the sum is capped at 1.0.
+- **Score:** findings add 0.1 (low), 0.3 (medium) or 0.6 (high); each type counts once. Poor context alignment, repetition and vague wording add more; the sum is capped at 1.0.
 - **Risk:** `high` from a score of 0.8 or two high findings, `medium` from 0.5 or one high finding, otherwise `low`.
 
 The detector recognizes suspicious wording, not wrong facts: "Paris is the capital of Germany" passes the local checks even with the correct statement in the context. The text patterns are English, so other languages are covered only partly.
@@ -88,7 +88,7 @@ The detector recognizes suspicious wording, not wrong facts: "Paris is the capit
 | `violations` | Findings with `type`, `severity` and details |
 | `context_alignment` | 0.0-1.0; 1.0 without a context |
 | `fact_check_results` | Per claim: `claim`, `verified`, `checked`, `confidence`, `sources` |
-| `quality_metrics` | `response_length`, `length_score`, `repetition_score` (share of unique words, low = repetitive), `sentence_count`, `vague_language_score`, `context_alignment` |
+| `quality_metrics` | `response_length`, `length_score`, `repetition_score` (share of unique words per 100 words, low = repetitive), `sentence_count`, `vague_language_score`, `context_alignment` |
 | `processing_time` | Seconds |
 
 ---
@@ -109,7 +109,7 @@ Keys of the config dictionary (and of the `hallucination_detection` section):
 | `fact_checker.wikipedia_timeout` | `5.0` | Seconds per Wikipedia call |
 | `fact_checker.max_cache_size` | `100` | Cached Wikipedia entries |
 
-These keys are accepted but **currently have no effect**: `detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `fact_checker.web_search_check` (placeholder), `fact_checker.min_claim_length`, `context_analyzer.min_context_overlap` and `context_analyzer.contradiction_threshold`.
+These keys are accepted but **currently have no effect**: `fact_checker.web_search_check` (placeholder) and `fact_checker.min_claim_length`. Keys of earlier versions that never had an effect (`detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `context_analyzer.*`) may stay in an existing `config.json`; they are ignored.
 
 ---
 

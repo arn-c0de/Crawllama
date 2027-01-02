@@ -65,6 +65,8 @@ def test_tool_registry_emits_start_and_complete(monkeypatch):
 # Ollama client — provider-reported token usage                               #
 # --------------------------------------------------------------------------- #
 class _FakeResp:
+    status_code = 200
+
     def __init__(self, payload):
         self._payload = payload
 

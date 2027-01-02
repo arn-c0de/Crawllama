@@ -9,10 +9,22 @@ import hmac
 from pathlib import Path
 
 from core.plugins.base import PluginError
+from utils.private_files import open_private_regular
+from utils.units import BYTES_PER_MB
+
+_MAX_PLUGIN_SOURCE_BYTES = 4 * BYTES_PER_MB
 
 
 class PluginVerificationError(PluginError, ValueError):
     """The plugin is not allowlisted or its file does not match its sha256."""
+
+
+def _read_plugin_source(path: Path) -> bytes:
+    with open(path, "rb", opener=open_private_regular) as stream:
+        source = stream.read(_MAX_PLUGIN_SOURCE_BYTES + 1)
+    if len(source) > _MAX_PLUGIN_SOURCE_BYTES:
+        raise PluginVerificationError("Plugin source exceeds 4 MiB")
+    return source
 
 
 def verified_plugin_source(directory: Path, name: str, settings: object) -> bytes:
@@ -24,7 +36,7 @@ def verified_plugin_source(directory: Path, name: str, settings: object) -> byte
     digest = settings.get("sha256")
     if not isinstance(digest, str) or not digest.isascii() or len(digest) != 64:
         raise PluginVerificationError("Missing or invalid plugin sha256")
-    source = (Path(directory) / f"{name}.py").read_bytes()
+    source = _read_plugin_source(Path(directory) / f"{name}.py")
     if not hmac.compare_digest(hashlib.sha256(source).hexdigest(), digest.lower()):
         raise PluginVerificationError("Plugin sha256 mismatch")
     return source
@@ -32,4 +44,4 @@ def verified_plugin_source(directory: Path, name: str, settings: object) -> byte
 
 def plugin_sha256(path: Path) -> str:
     """Hash a plugin file the way the config expects it (for tooling/docs)."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return hashlib.sha256(_read_plugin_source(path)).hexdigest()

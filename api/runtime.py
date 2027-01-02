@@ -8,7 +8,8 @@ set the relevant attributes directly, e.g. ``runtime.agent = mock_agent``.
 from __future__ import annotations
 
 import threading
-from contextlib import contextmanager, nullcontext
+from collections.abc import Hashable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +17,7 @@ from filelock import FileLock
 
 from api.security_config import API_KEY, derive_key_identity
 from api.sessions import DEFAULT_SESSIONS_DIR, PrincipalSessions, principal_file_name
-from api.worker_queue import run_serialized, run_serialized_many
+from api.worker_queue import run_serialized_many
 from core.memory.store import MemoryStore, use_memory_store
 from core.osint.compliance import use_osint_principal
 
@@ -49,6 +50,9 @@ adaptive_query_processor: Any | None = None
 # api.sessions) so clients never share history or search results.
 agent_lock = threading.Lock()
 legacy_memory_lock = threading.Lock()
+_agent_diagnostics = object()
+_MAX_PRINCIPAL_OPERATIONS = 12
+_MAX_DIAGNOSTIC_OPERATIONS = 4
 
 # Per-principal sessions (set at startup; None -> the agent's own session)
 sessions: Any | None = None
@@ -68,14 +72,25 @@ async def run_memory_operation(func, *args, principal_id: str, **kwargs):
         with principal_memory(principal_id):
             return func(*args, **kwargs)
 
-    return await run_serialized(_memory_key(principal_id), operation)
+    return await run_serialized_many({_memory_key(principal_id): _MAX_PRINCIPAL_OPERATIONS}, operation)
 
 
 async def run_agent_operation(func, *args, principal_id: str | None = None, **kwargs):
     """Schedule a synchronous operation on the shared, session-bound agent."""
-    keys = (agent_lock,) if principal_id is None else (_memory_key(principal_id), agent_lock)
+    limits: dict[Hashable, int | None] = {}
+    if principal_id is not None:
+        limits[_memory_key(principal_id)] = _MAX_PRINCIPAL_OPERATIONS
+    limits[agent_lock] = None
     return await run_serialized_many(
-        keys, run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+        limits, run_with_agent_lock, func, *args, principal_id=principal_id, **kwargs,
+    )
+
+
+async def run_agent_diagnostic(func, *args):
+    """Keep stats polling from occupying the agent's whole queue."""
+    return await run_serialized_many(
+        {_agent_diagnostics: _MAX_DIAGNOSTIC_OPERATIONS, agent_lock: None},
+        run_with_agent_lock, func, *args,
     )
 
 
@@ -91,7 +106,7 @@ def _principal_memory_store(principal_id: str):
     if _uses_legacy_memory(principal_id):
         # The bootstrap and development identities share a store. Serialize
         # their session read/modify/write cycles across API processes too.
-        file_lock = nullcontext()
+        file_lock: AbstractContextManager[object] = nullcontext()
         if isinstance(sessions, PrincipalSessions):
             sessions.base_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             file_lock = FileLock(sessions.base_dir / "legacy.lock")
@@ -118,6 +133,20 @@ def _principal_memory_store(principal_id: str):
         yield
 
 
+@contextmanager
+def agent_session(target: Any, session: Any) -> Iterator[None]:
+    """Make ``session`` the agent's active one, restoring the previous on exit.
+
+    The agent is shared, so callers hold :data:`agent_lock` for the whole block.
+    """
+    default_session = target.session
+    target.session = session
+    try:
+        yield
+    finally:
+        target.session = default_session
+
+
 def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
     """Call ``func`` under :data:`agent_lock` with the principal's session active.
 
@@ -132,9 +161,5 @@ def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
     with principal_memory(principal_id), agent_lock:
         if sessions is None or agent is None:
             return func(*args, **kwargs)
-        default_session = agent.session
-        agent.session = sessions.get(principal_id)
-        try:
+        with agent_session(agent, sessions.get(principal_id)):
             return func(*args, **kwargs)
-        finally:
-            agent.session = default_session

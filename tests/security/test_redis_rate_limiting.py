@@ -480,3 +480,21 @@ class TestRateLimitIntegration:
         assert 0 <= info["remaining"] < limit
         assert info["reset_at"] > frozen_time
         assert info["retry_after"] >= 0
+
+
+@pytest.mark.parametrize(("error", "message"), [
+    (ConnectionError("down"), "Redis error in rate limiting"),
+    (TypeError("bug"), "Unexpected error in rate limiting"),
+])
+def test_every_failure_keeps_limiting_and_bugs_are_told_apart(error, message, caplog):
+    broken_redis = Mock()
+    broken_redis.pipeline.side_effect = error
+    limiter = RedisRateLimiter(redis_client=broken_redis)
+
+    with caplog.at_level("ERROR"):
+        allowed = [limiter.check_rate_limit("user", "/query", limit=2, window=60)[0] for _ in range(3)]
+
+    assert allowed == [True, True, False]
+    assert message in caplog.text
+    # Only a programming error needs its traceback.
+    assert any(record.exc_info for record in caplog.records) is isinstance(error, TypeError)

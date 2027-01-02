@@ -176,11 +176,12 @@ def test_threshold_prompt_rejects_out_of_range(monkeypatch):
     from cli import settings_editor
 
     section = {"t": 0.7}
+    threshold = settings_editor.Setting("t", "T", default=0.7, low=0.0, high=1.0, silent=True)
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *a, **k: "5")
-    settings_editor._ask_float_or_keep(section, "t", "T", 0.7, 0.0, 1.0)
+    settings_editor._edit_number(section, threshold)
     assert section["t"] == 0.7
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *a, **k: "0.4")
-    settings_editor._ask_float_or_keep(section, "t", "T", 0.7, 0.0, 1.0)
+    settings_editor._edit_number(section, threshold)
     assert section["t"] == 0.4
 
 
@@ -355,9 +356,9 @@ def test_docs_pages_get_a_csp_that_lets_them_render():
     strict = client.get("/health").headers["Content-Security-Policy"]
     assert "script-src 'self';" in strict
     assert "upgrade-insecure-requests" not in strict  # plain HTTP request
-    docs = client.get("/docs").headers["Content-Security-Policy"]
-    directives = [part.split() for part in docs.split(";")]
-    assert ["script-src", "'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"] in directives
+    docs = client.get("/docs")
+    assert docs.headers["Content-Security-Policy"] == strict
+    assert 'href="/openapi.json"' in docs.text
 
 
 def test_search_error_description_has_no_url():

@@ -4,8 +4,20 @@ The tool accepts singular item types and plural recall categories.
 """
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
 
 from core.memory.constants import BY_NAME, BY_PLURAL, BY_SINGULAR
+
+if TYPE_CHECKING:
+    from core.memory.store import MemoryStore
+
+    class _MemoryHost(Protocol):
+        """What the mixin expects from its host; ``object`` at runtime."""
+
+        @property
+        def memory(self) -> MemoryStore: ...
+else:
+    _MemoryHost = object
 
 logger = logging.getLogger("crawllama")
 
@@ -43,7 +55,7 @@ def _run_typed_memory_op(
     return result
 
 
-class OSINTMemoryOpsMixin:
+class OSINTMemoryOpsMixin(_MemoryHost):
     """remember / recall / forget handlers; the host class provides ``self.memory``."""
 
     def _handle_remember(self, parsed) -> dict:

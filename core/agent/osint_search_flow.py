@@ -5,6 +5,7 @@ Mixed into :class:`core.agent.osint_flow.OSINTFlow`; expects ``self.agent``.
 import logging
 
 from core.agent.result_formatting import store_search_results
+from core.agent.session import AgentHost
 
 logger = logging.getLogger("crawllama")
 
@@ -22,6 +23,8 @@ _PARSED_FIELD_LABELS = (
 
 
 class SearchOSINTMixin:
+    agent: AgentHost  # set by OSINTFlow.__init__
+
     def _process_advanced_search(self, parser, parsed, query: str) -> list:
         response_parts = ["\n═══ Advanced Search Query ═══\n"]
         response_parts.append(f"**Original:** {query}")
@@ -78,8 +81,7 @@ class SearchOSINTMixin:
             variations = enhancer.generate_variations(query, max_variations=3)
             if variations:
                 response_parts.append("\n**Alternative Queries:**")
-                for var in variations:
-                    response_parts.append(f"  • {var}")
+                response_parts.extend(f"  • {var}" for var in variations)
         except Exception as e:
             logger.debug(f"AI suggestions skipped: {e}")
 

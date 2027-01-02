@@ -8,7 +8,7 @@ import pytest
 from core.agent.response_cache import cache_entry, restore_answer
 from core.agent.tools_flow import ToolsFlow
 from tools.rag import RAGManager
-from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS, configured_top_k
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS, EmbeddingUnavailable, configured_top_k
 from tools.tool_registry import ToolRegistry
 
 
@@ -38,22 +38,26 @@ def test_registry_applies_limit_and_handles_missing_metadata(manager):
     registry.rag_manager = manager
     answer = registry._rag_search_wrapper("my files")
     assert "local text" in answer and "unknown" in answer
-    manager.collection.query.assert_called_once_with(query_texts=["my files"], n_results=12)
+    manager.collection.query.assert_called_once_with(query_texts=["my files"], n_results=12, where=None)
 
 
-@pytest.mark.parametrize("failed", [True, False])
-def test_index_error_is_distinct_from_no_hits_and_does_not_leak(manager, failed, caplog):
-    if failed:
-        manager.collection.query.side_effect = ValueError("private index detail")
+@pytest.mark.parametrize(("error", "expected"), [
+    (ValueError("private index detail"), INDEX_ERROR),
+    (EmbeddingUnavailable("private index detail"), EMBEDDING_ERROR),
+    (None, NO_DOCUMENTS),
+])
+def test_index_error_is_distinct_from_no_hits_and_does_not_leak(manager, error, expected, caplog):
+    if error:
+        manager.collection.query.side_effect = error
     else:
         manager.collection.query.return_value = {key: [[]] for key in ("documents", "metadatas", "ids", "distances")}
     assert manager.search("query") == []
     registry = ToolRegistry()
     registry.rag_manager = manager
-    flow = ToolsFlow(SimpleNamespace(tools=registry.get_tools(), _is_prompt_injection_attempt=lambda q: False))
+    flow = ToolsFlow(SimpleNamespace(tools=registry.get_tools()))
     flow.generate_final_answer = Mock()
     result = flow.query_with_tools("Find my files")
-    assert result == (INDEX_ERROR if failed else NO_DOCUMENTS)
+    assert result == expected
     assert "private index detail" not in caplog.text
     session = Mock()
     assert cache_entry(result, session, searched=False) is None

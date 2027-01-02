@@ -19,8 +19,8 @@ class FunctionExtractor(ast.NodeVisitor):
     
     def __init__(self, filename: str):
         self.filename = filename
-        self.functions = []
-        self.classes = []
+        self.functions: list[dict] = []
+        self.classes: list[dict] = []
         self.current_class = None
         
     def _record_function(self, node, is_async: bool) -> None:

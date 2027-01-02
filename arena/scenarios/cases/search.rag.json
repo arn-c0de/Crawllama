@@ -7,12 +7,18 @@
   "input": {
     "op": "invoke_tool",
     "tool": "rag_search",
-    "input": "local documents"
+    "input": "When does the arena test garden open?",
+    "rag_documents": [
+      "The arena test garden opens at 9 am on weekdays."
+    ]
   },
   "fixture_mode": "live",
   "expect": {
     "hard": {
-      "success": true
+      "success": true,
+      "must_include": [
+        "opens at 9 am"
+      ]
     }
   },
   "tags": [

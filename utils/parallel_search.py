@@ -181,7 +181,7 @@ class ParallelSearchManager:
                 combined.append(f"=== {aspect.upper()} ===\n{result}\n")
             return "\n".join(combined)
 
-        elif strategy == "summarize":
+        if strategy == "summarize":
             # For summarize, just provide structured output
             combined = ["Combined results from multiple aspects:\n"]
             for aspect, result in valid_results.items():
@@ -190,8 +190,7 @@ class ParallelSearchManager:
                 combined.append(f"{aspect}: {preview}\n")
             return "\n".join(combined)
 
-        else:
-            return str(valid_results)
+        return str(valid_results)
 
     def multi_aspect_search(
         self,
@@ -289,10 +288,7 @@ def compare_entities_parallel(
 
         results = parallel_map(search_func, aspect_queries, max_workers=max_workers)
 
-        comparison_results[aspect] = {
-            entity: result
-            for entity, result in zip(entities, results, strict=True)
-        }
+        comparison_results[aspect] = dict(zip(entities, results, strict=True))
 
     return {
         "entities": entities,

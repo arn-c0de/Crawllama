@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from arena.collectors.latency import LLM_EVENT
-from arena.schema import Event
+from arena.schema import Event, TokenSource
 
 
 @dataclass
@@ -21,7 +21,7 @@ class UsageTotals:
     tokens_in: int = 0
     tokens_out: int = 0
     peak_call_tokens: int = 0  # input + output of the largest single call
-    token_source: str | None = None  # "provider" | "estimated" | None
+    token_source: TokenSource | None = None
 
 
 def collect_usage(events: list[Event]) -> UsageTotals:
@@ -41,10 +41,12 @@ def collect_usage(events: list[Event]) -> UsageTotals:
         if to is not None:
             totals.tokens_out += int(to)
         totals.peak_call_tokens = max(totals.peak_call_tokens, int(ti or 0) + int(to or 0))
-        saw_any = saw_any or ti is not None or to is not None
-        src = attrs.get("arena.token_source")
-        if src:
-            sources.add(str(src))
+        reported = ti is not None or to is not None
+        saw_any = saw_any or reported
+        if reported:
+            sources.add(str(attrs.get("arena.token_source") or "unknown"))
+        elif e.status == "ok":  # an answered call is missing from the totals
+            sources.add("unknown")
 
     if not saw_any:
         totals.token_source = None

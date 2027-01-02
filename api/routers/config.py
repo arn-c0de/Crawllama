@@ -9,6 +9,7 @@ from api.app_config import config, config_lock
 from api.dependencies import ADMIN_READ, ADMIN_WRITE
 from api.errors import http_errors
 from api.models import ConfigUpdateRequest
+from api.security_config import env_true
 from api.validation import filter_sensitive_config
 from api.worker_queue import run_serialized
 from utils.config_file import (
@@ -61,21 +62,20 @@ def _accepts_setting(request: ConfigUpdateRequest, current: Any) -> bool:
     return _is_compatible_config_value(current, request.value)
 
 
-# Keys that name filesystem locations. Changing them over the API would let an
-# API admin make the server read or write arbitrary files as its OS user (e.g.
-# point logging.file at a shell profile). They can only be edited in
-# config.json on the host.
-_FILESYSTEM_CATEGORIES = frozenset({"paths", "plugins"})
-_FILESYSTEM_KEYS = frozenset({("logging", "file"), ("memory", "file_path")})
-
-
-def _is_filesystem_key(category: str, key: str) -> bool:
-    return category in _FILESYSTEM_CATEGORIES or (category, key) in _FILESYSTEM_KEYS
+# The host configuration controls filesystem access and where private
+# requests, prompts and context can leave the service.
+_HOST_CATEGORIES = frozenset({"paths", "plugins", "tor"})
+_HOST_KEYS = frozenset({("logging", "file"), ("memory", "file_path"), ("llm", "base_url")})
 
 
 def _validate_config_update(request: ConfigUpdateRequest) -> None:
     """Raise an HTTPException unless the update targets an existing key with a compatible value."""
-    if _is_filesystem_key(request.category, request.key):
+    if env_true("CRAWLLAMA_CONFIG_READ_ONLY"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Configuration edits must be made on the host for this deployment",
+        )
+    if request.category in _HOST_CATEGORIES or (request.category, request.key) in _HOST_KEYS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"{request.category}.{request.key} can only be changed in the host configuration"

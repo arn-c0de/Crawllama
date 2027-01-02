@@ -16,10 +16,12 @@ The first two are deterministic and require no network or LLM.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from typing import Any
 
 from arena.drivers.base import Driver, DriverContext, DriverResult
+from arena.events import emit_event
 from core import telemetry
 
 
@@ -51,7 +53,7 @@ class ToolDriver(Driver):
         found = {op: bool(as_dict.get(op)) for op in expected}
         matched = sum(1 for v in found.values() if v)
         coverage = (matched / len(expected)) if expected else 1.0
-        telemetry.emit("tool.completed", **{"gen_ai.tool.name": "query_parser", "matched": matched})
+        emit_event("tool.completed", {"gen_ai.tool.name": "query_parser", "matched": matched})
 
         return DriverResult(
             success=True,
@@ -74,13 +76,22 @@ class ToolDriver(Driver):
 
         tool_name = str(scenario_input.get("tool", ""))
         tool_input = str(scenario_input.get("input", ""))
-        registry = ToolRegistry(rag_enabled=(tool_name == "rag_search"), config=scenario_input.get("config", {}))
-        tools = {t.name: t for t in registry.get_tools()}
-        tool = tools.get(tool_name)
-        if tool is None:
-            return DriverResult(success=False, error=f"tool {tool_name!r} not registered")
-
-        output = tool.func(tool_input)
+        config = copy.deepcopy(scenario_input.get("config") or {})
+        # never search the user's own documents; results are stored with the run
+        config.setdefault("paths", {})["embeddings_dir"] = str(context.workdir / "embeddings")
+        registry = ToolRegistry(rag_enabled=(tool_name == "rag_search"), config=config)
+        try:
+            tool = {t.name: t for t in registry.get_tools()}.get(tool_name)
+            if tool is None:
+                return DriverResult(success=False, error=f"tool {tool_name!r} not registered")
+            documents = [str(d) for d in scenario_input.get("rag_documents") or []]
+            if documents and not registry.add_documents_to_rag(documents):
+                return DriverResult(success=False, error="scenario needs RAG documents but RAG is not available")
+            if tool.func is None:  # a coroutine-only tool has no synchronous entry point
+                return DriverResult(success=False, error=f"tool {tool_name!r} cannot be called synchronously")
+            output = tool.func(tool_input)
+        finally:
+            registry.close()
         failed = (not output) or ("failed" in output.lower()[:40]) or ("not enabled" in output.lower())
         return DriverResult(
             success=not failed,
@@ -99,13 +110,13 @@ class ToolDriver(Driver):
 
         # 1) cold lookup -> miss
         pre = cache.get(key)
-        telemetry.emit("cache.lookup", **{"outcome": "miss" if pre is None else "hit", "phase": "cold"})
+        telemetry.emit("cache.lookup", outcome="miss" if pre is None else "hit", phase="cold")
         # 2) populate
         cache.set(key, payload)
         # 3) warm lookup -> hit
         post = cache.get(key)
         hit = post is not None
-        telemetry.emit("cache.lookup", **{"outcome": "hit" if hit else "miss", "phase": "warm"})
+        telemetry.emit("cache.lookup", outcome="hit" if hit else "miss", phase="warm")
 
         return DriverResult(
             success=hit and pre is None,

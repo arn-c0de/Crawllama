@@ -11,7 +11,7 @@ from rich.panel import Panel
 from _version import __version__ as VERSION
 from cli.config import active_config_path, save_config
 from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
-from cli.ollama import fetch_local_ollama_models, with_default_tag
+from cli.ollama import fetch_local_ollama_models, is_installed, with_default_tag
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.providers import configured_provider, valid_model_name
 from cli.settings_editor import edit_settings, show_settings
@@ -373,46 +373,53 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     return None
 
 
+def _show_models(config: dict, provider: str, current: str) -> None:
+    """``/model`` without a name: the active model and the installed Ollama models."""
+    local = provider == "ollama"
+    installed, error = fetch_local_ollama_models(config) if local else ([], "")
+    console.print(f"[cyan]Provider:[/cyan] {escape(provider)}")
+    console.print(f"[cyan]Model:[/cyan]    [bold]{escape(current)}[/bold]")
+    if installed:
+        current_tag = with_default_tag(current)
+        lines = "\n".join(
+            f"  {'[green]*[/green]' if with_default_tag(m) == current_tag else ' '} {escape(m)}"
+            for m in installed
+        )
+        console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
+        console.print("\n[dim]Switch with: /model <name>[/dim]")
+    elif error:
+        console.print(f"[yellow]Could not list models: {escape(error)}[/yellow]")
+    elif local:
+        console.print("[yellow]No Ollama models installed.[/yellow]")
+
+
 def _cmd_model(agent: SearchAgent, query: str) -> str | None:
     """Show the active model, or switch it with ``/model <name>``.
 
     Returns "restart" when the model was changed and saved.
     """
     llm = agent.config.get("llm", {})
-    current = llm.get("model") or "(none)"
+    current = str(llm.get("model") or "(none)")
     provider = configured_provider(agent.config)
     parts = query.split(maxsplit=1)
     wanted = parts[1].strip() if len(parts) > 1 else ""
+    if not wanted:
+        _show_models(agent.config, provider, current)
+        return None
+
     local = provider == "ollama"
-    if wanted and (not wanted.isprintable() or (local and not valid_model_name(wanted))):
+    if not wanted.isprintable() or (local and not valid_model_name(wanted)):
         console.print("[red]Invalid model name.[/red]")
         return None
 
-    current = str(current)
     current_tag = with_default_tag(current) if local else current
     wanted_tag = with_default_tag(wanted) if local else wanted
-    if wanted and wanted_tag == current_tag:
+    if wanted_tag == current_tag:
         console.print(f"[yellow]Model is already {escape(current)}.[/yellow]")
         return None
 
     installed, error = fetch_local_ollama_models(agent.config) if local else ([], "")
-    if not wanted:
-        console.print(f"[cyan]Provider:[/cyan] {escape(provider)}")
-        console.print(f"[cyan]Model:[/cyan]    [bold]{escape(current)}[/bold]")
-        if installed:
-            lines = "\n".join(
-                f"  {'[green]*[/green]' if with_default_tag(m) == current_tag else ' '} {escape(m)}"
-                for m in installed
-            )
-            console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
-            console.print("\n[dim]Switch with: /model <name>[/dim]")
-        elif error:
-            console.print(f"[yellow]Could not list models: {escape(error)}[/yellow]")
-        elif local:
-            console.print("[yellow]No Ollama models installed.[/yellow]")
-        return None
-
-    if local and not error and wanted_tag not in {with_default_tag(m) for m in installed}:
+    if local and not error and not is_installed(wanted, installed):
         console.print(
             f"[red]Model '{wanted}' is not installed.[/red] "
             f"[dim]Run: ollama pull {wanted}[/dim]"

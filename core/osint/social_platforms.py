@@ -4,9 +4,20 @@
 mirror URLs to probe, username format and profile-field extraction regexes.
 ``USERNAME_VARIATIONS`` lists templates for common username variants.
 """
+from typing import TypedDict
+
+
+class SocialPlatform(TypedDict):
+    """Where and how one platform is probed for a username."""
+
+    url_pattern: str
+    check_urls: list[str]
+    username_pattern: str
+    extract_patterns: dict[str, str]
+
 
 # Extended social media platforms with multiple check URLs
-SOCIAL_PLATFORMS = {
+SOCIAL_PLATFORMS: dict[str, SocialPlatform] = {
     'twitter': {
         'url_pattern': 'https://twitter.com/{username}',
         'check_urls': [

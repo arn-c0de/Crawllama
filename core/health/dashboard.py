@@ -3,6 +3,7 @@
 import json
 import threading
 import tkinter as tk
+from functools import partial
 from tkinter import filedialog, messagebox, ttk
 
 from _version import __version__
@@ -244,7 +245,7 @@ class HealthDashboard:
                 run()
                 self.root.after(0, self._on_all_tests_complete)
             except Exception as e:
-                self.root.after(0, lambda exc=e: self._on_test_error(exc))
+                self.root.after(0, partial(self._on_test_error, e))
 
         self.current_thread = threading.Thread(target=worker, daemon=True)
         self.current_thread.start()
@@ -314,15 +315,15 @@ class HealthDashboard:
             # Update progress
             filename = result['test_file']['filename']
             status = result['status']
-            self.progress_panel.update(filename, status)
+            self.progress_panel.record_result(filename, status)
 
             # Update status cards
             summary = self.parser.get_summary()
-            self.status_cards.update(summary)
+            self.status_cards.show_summary(summary)
 
             # Update detailed status
             category_summary = self.parser.get_category_summary()
-            self.detailed_status.update(summary, category_summary)
+            self.detailed_status.show_summary(summary, category_summary)
 
             # Add to log viewer (errors, timeouts, AND skipped tests)
             if result['status'] in FAILED_STATUSES:
@@ -391,7 +392,7 @@ class HealthDashboard:
 
     def _on_test_select(self, item):
         """Handle test selection."""
-        pass  # Could show test details here
+        # Could show test details here
 
     def _on_test_double_click(self, item):
         """Handle test double-click - run the test."""

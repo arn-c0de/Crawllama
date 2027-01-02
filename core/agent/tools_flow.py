@@ -1,9 +1,12 @@
 """Tool-driven query flow for SearchAgent."""
 import logging
 import re
+from collections.abc import Callable
 from datetime import date
+from typing import Any
 
 from core import telemetry
+from core.agent.answers import conversation_args, stream_enabled
 from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
     LLM_FAILURE_ANSWER,
@@ -11,23 +14,38 @@ from core.agent.constants import (
     has_osint_operators,
     is_result_reference,
     mentions_local_documents,
+    source_question,
 )
+from core.agent.injection_guard import is_prompt_injection_attempt
 from core.agent.intents import is_memory_query
+from core.agent.multihop_search import question_with_context, question_with_topic
+from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
+from core.agent.result_flow import is_connection_analysis
 from core.agent.result_formatting import format_search_results_with_links, format_source_urls, store_search_results
 from core.agent.search_query import CURRENT_INFO as _CURRENT_INFO
 from core.agent.search_query import (
     extract_explicit_search_query,
     is_explicit_web_search_intent,
     normalize_extracted_query,
+    prefer_current,
+    previous_turn_hint,
 )
 from core.agent.search_query import with_current_year as _with_current_year
 from core.plugins.routing import BUILTIN_TOOL_NAMES, active_plugin_tools
 from core.plugins.tools import PluginTool
 from core.robustness import safe_execute
-from tools.rag_search import INDEX_ERROR, NO_DOCUMENTS
+from tools.rag_search import EMBEDDING_ERROR, INDEX_ERROR, NO_DOCUMENTS, EmbeddingUnavailable
 from tools.search_options import search_options
+from tools.wiki_lookup import LOOKUP_FAILED, NO_ARTICLE
+from utils.content_sanitizer import EXTERNAL_CONTENT_INSTRUCTION
 
 logger = logging.getLogger("crawllama")
+
+NO_CURRENT_RESULTS = (
+    "The search returned no results, so I cannot answer this question about current information. "
+    "Please try again later."
+)
+FROM_MEMORY_NOTICE = "Note: the search returned no results. This answer comes from the model alone and is not verified."
 
 #: only numbers, operators and the usual "was ist / what is" framing
 _ARITHMETIC_ONLY = re.compile(
@@ -67,6 +85,24 @@ def _parse_tool_choice(raw: str, options: list[str]) -> str | None:
 _WIKI_KEYWORDS = ("wikipedia", "wiki", "enzyklopädie")
 
 
+# Small models refused document questions or turned file names into web addresses
+# when they got the prompt for web sources.
+_DOCUMENT_ANSWER_PROMPT = f"""The user has stored documents on this computer and asks a question about them.
+Below are the passages found in these documents. Answer the question with the facts in these passages, in the language of the question.
+- {EXTERNAL_CONTENT_INSTRUCTION}
+- If the passages do not contain the answer, say so. Never invent facts.
+- After each fact, give the file name of the passage in parentheses, for example (notes.txt). Never write web addresses for these files."""
+
+
+def _report_tool_selected(name: str) -> None:
+    attributes: dict[str, Any] = {"gen_ai.tool.name": name}
+    telemetry.emit("tool.selected", **attributes)
+
+
+class PrivateLookupError(Exception):
+    """The search term asks for a private person's address or phone number."""
+
+
 class ToolsFlow:
     def __init__(self, agent):
         self.agent = agent
@@ -82,9 +118,14 @@ class ToolsFlow:
             Generated response with tool context
         """
         # Priority -1: Check for prompt injection attempts FIRST (before any tool execution)
-        if self.agent._is_prompt_injection_attempt(user_query):
+        if is_prompt_injection_attempt(user_query):
             logger.warning("Blocked prompt injection attempt in tool query")
             return INJECTION_REFUSAL_MESSAGE
+
+        # "sources 1, 3: ..." names its pages: words, operators or addresses in
+        # the question must not start another lookup.
+        if source_question(user_query):
+            return self.agent.result_flow.handle_result_reference(user_query)
 
         # A URL or result number can be part of the local search term. Never
         # hand this request to a URL reader, plugin, or external search.
@@ -98,21 +139,21 @@ class ToolsFlow:
 
         # Priority 0: Check for OSINT operators
         if self.check_osint_operators(user_query):
-            return self.agent._handle_osint_query(user_query)
+            return self.agent.osint_flow.handle_osint_query(user_query)
 
         # Priority 0.5: Company OSINT intent without explicit operators
         if self.check_company_osint_intent(user_query):
-            return self.agent._handle_company_osint_query(user_query)
+            return self.agent.osint_flow.handle_company_query(user_query)
 
         # Priority 0.75: Questions about the memory store are answered from the
         # store itself, exactly as in the direct path; routing them to a tool
         # let the LLM answer "what do you remember" from web results.
         if is_memory_query(user_query):
-            return self.agent._get_memory_store_context()
+            return self.agent.intel_flow.memory_store_context()
 
         # Priority 1: Connection analysis (2+ URLs)
-        if self.agent._is_connection_analysis(user_query) or len(urls) >= 2:
-            return self.agent._handle_connection_analysis(user_query)
+        if is_connection_analysis(user_query) or len(urls) >= 2:
+            return self.agent.result_flow.handle_connection_analysis(user_query)
 
         # Priority 2: Single URL processing
         if len(urls) == 1:
@@ -121,7 +162,7 @@ class ToolsFlow:
 
         # Priority 3: Previous search result reference
         if is_result_reference(user_query):
-            return self.agent._handle_result_reference(user_query)
+            return self.agent.result_flow.handle_result_reference(user_query)
 
         # Priority 4: Regular tool-based query. No tool chosen (small talk,
         # knowledge, arithmetic): answer directly with the normal assistant
@@ -129,20 +170,41 @@ class ToolsFlow:
         # information" prompt.
         tool_to_use = self._decide_and_report_tool(user_query)
         if not tool_to_use:
-            return self.agent._query_direct(user_query)
+            return self.agent.query_direct(user_query)
         if tool_to_use == "rag_search":
             return self._query_local_documents(user_query)
-        context = self.execute_tool_based_query(user_query, tool_to_use)
-        # Only a web search refreshes session.last_search_results; after a wiki
+        previous_results = self.agent.session.last_search_results
+        try:
+            context = self.execute_tool_based_query(user_query, tool_to_use)
+        except PrivateLookupError:
+            logger.info("Refused private-person lookup")
+            return privacy_refusal(user_query)
+        if not context:
+            return self._answer_without_results(user_query)
+        # Only a web search replaces session.last_search_results; after a wiki
         # or RAG lookup those are a previous query's results and must not be
         # appended as this answer's sources.
         return self.generate_final_answer(
-            user_query, context, append_sources=tool_to_use == "web_search"
+            self._with_previous_turn(user_query, question_with_context), context,
+            append_sources=self.agent.session.last_search_results is not previous_results,
         )
+
+    def _with_previous_turn(self, user_query: str, combine: Callable[[str, dict], str]) -> str:
+        """Add the previous turn to a question that refers to it ("Und sein Vorgänger?")."""
+        args = conversation_args(self.agent, user_query)
+        return combine(user_query, args["previous_turn"]) if args else user_query
+
+    def _answer_without_results(self, user_query: str) -> str:
+        """An empty "use the provided information" prompt made models invent sources."""
+        if _CURRENT_INFO.search(user_query.lower()):
+            return NO_CURRENT_RESULTS
+        return f"{FROM_MEMORY_NOTICE}\n\n{self.agent.query_direct(user_query)}"
 
     def _query_local_documents(self, user_query: str) -> str:
         """Only generate an answer when the local index returned evidence."""
         context = self.execute_rag_search(user_query)
+        if context == f"RAG search failed: {EmbeddingUnavailable.__name__}":
+            return EMBEDDING_ERROR
         if (
             not isinstance(context, str) or not context.strip()
             or context.startswith("RAG search failed:") or context == "RAG is not enabled."
@@ -150,13 +212,13 @@ class ToolsFlow:
             return INDEX_ERROR
         if context == NO_DOCUMENTS:
             return context
-        return self.generate_final_answer(user_query, context)
+        return self.generate_final_answer(user_query, context, local_documents=True)
 
     def _decide_and_report_tool(self, user_query: str) -> str | PluginTool | None:
         """decide_which_tool() plus the "tool.selected" telemetry event."""
         tool = self.decide_which_tool(user_query)
         name = tool.name if isinstance(tool, PluginTool) else tool
-        telemetry.emit("tool.selected", **{"gen_ai.tool.name": name or "none"})
+        _report_tool_selected(name or "none")
         return tool
 
     def extract_urls_from_query(self, query: str) -> list:
@@ -184,7 +246,7 @@ class ToolsFlow:
         read_page_tool = self._find_tool("read_page")
         if read_page_tool:
             logger.info("Using read_page tool")
-            telemetry.emit("tool.selected", **{"gen_ai.tool.name": "read_page"})
+            _report_tool_selected("read_page")
             return read_page_tool.func(url)
         return ""
 
@@ -208,10 +270,20 @@ class ToolsFlow:
             return self.execute_rag_search(user_query)
 
         search_query = self.extract_search_query(user_query)
+        # "Where does she live?" only names a person after the model filled it in.
+        if is_private_person_lookup(search_query):
+            raise PrivateLookupError
         if tool_to_use == "web_search":
             search_query = _with_current_year(search_query, user_query)
 
-        return self.execute_selected_tool(tool_to_use, search_query, user_query)
+        context = self.execute_selected_tool(tool_to_use, search_query, user_query)
+        if not context and tool_to_use == "wiki_lookup":
+            logger.info("No Wikipedia article, searching the web instead")
+            _report_tool_selected("web_search")
+            context = self.execute_selected_tool(
+                "web_search", _with_current_year(search_query, user_query), user_query
+            )
+        return context
 
     def decide_which_tool(self, user_query: str) -> str | PluginTool | None:
         """
@@ -320,29 +392,21 @@ Respond with exactly one word: {", ".join(options)}"""
             logger.info("Extracted search query via heuristic")
             return heuristic_query
 
-        context_hint = ""
-        if self.agent.session.conversation_history:
-            success, names = safe_execute(
-                self.agent._extract_names_from_history,
-                default=[],
-                log_error=False
-            )
-            if success and names:
-                context_hint = (
-                    "\nCONTEXT: The following names/persons were mentioned in the previous "
-                    f"conversation: {', '.join(names[:3])}"
-                )
+        context_hint = previous_turn_hint(self.agent.session.conversation_history)
 
-        extraction_prompt = f"""Extract the ACTUAL SEARCH TERM from this query: \"{user_query}\"
+        extraction_prompt = f"""Write the web search query that finds the answer to this question: \"{user_query}\"
 {context_hint}
+Rules:
+- Keep what is being asked (age, birthplace, price, version, ...), not only the subject.
+- If the question refers to the previous turn (he, she, it, er, sie, davon, ...), replace that word with the name it stands for. Never leave such a word in the query.
+- If the question has its own subject, ignore the previous turn.
 
 Examples:
-- \"google for Python Tutorial\" → \"Python Tutorial\"
-- \"find information about Berlin\" → \"Berlin\"
-- \"what is photosynthesis\" → \"photosynthesis\"
-- If CONTEXT exists: \"what does he do for work\" + CONTEXT \"Max Müller\" → \"Max Müller occupation\"
+- \"google for Python Tutorial\" → Python Tutorial
+- \"what is photosynthesis\" → photosynthesis
+- Previous answer about Max Müller, \"what does he do for work\" → Max Müller occupation
 
-Return ONLY the search term, nothing else."""
+Return ONLY the search query, nothing else."""
 
         success, search_query = safe_execute(
             lambda: self.agent.llm.generate(
@@ -357,8 +421,8 @@ Return ONLY the search term, nothing else."""
 
         logger.info("Extracted search query (with context: %s)", bool(context_hint))
         if not success or not isinstance(search_query, str):
-            search_query = user_query
-        return normalize_extracted_query(search_query) or user_query
+            search_query = ""
+        return normalize_extracted_query(search_query) or self._with_previous_turn(user_query, question_with_topic)
 
     def execute_selected_tool(self, tool_name: str | PluginTool, search_query: str, original_query: str) -> str:
         """Execute the selected tool and return context."""
@@ -395,7 +459,7 @@ Return ONLY the search term, nothing else."""
             )
 
         context_results = store_search_results(
-            self.agent.session, results if success else [], search_query, search_config,
+            self.agent.session, prefer_current(results, original_query) if success else [], search_query, search_config,
         )
         if not context_results:
             logger.error("Web search failed")
@@ -410,8 +474,10 @@ Return ONLY the search term, nothing else."""
         return context if success else ""
 
     def execute_wiki_search(self, search_query: str, original_query: str) -> str:
-        """Execute Wikipedia search and return content."""
-        return self._run_builtin_tool("wiki_lookup", search_query, failure_log="Wiki lookup failed")
+        """Execute Wikipedia search and return the article, "" without one."""
+        text = self._run_builtin_tool("wiki_lookup", search_query, failure_log="Wiki lookup failed")
+        # A failure notice is no evidence: models answered from it.
+        return "" if text == NO_ARTICLE or str(text).startswith(LOOKUP_FAILED) else text
 
     def execute_rag_search(self, search_query: str) -> str:
         """Execute RAG search and return context."""
@@ -435,20 +501,27 @@ Return ONLY the search term, nothing else."""
 
         return context if success else ""
 
-    def generate_final_answer(self, user_query: str, context: str, append_sources: bool = False) -> str:
+    def generate_final_answer(
+        self, user_query: str, context: str, append_sources: bool = False, *, local_documents: bool = False,
+    ) -> str:
         """Generate final answer with context.
 
         ``append_sources`` adds the stored web-search results as a source list;
         set it only when ``context`` was built from those results.
+        ``local_documents`` says that ``context`` holds passages of the user's own files.
         """
         system_prompt = f"""You are Crawllama, a research assistant. Today is {date.today().isoformat()}.
 Answer the question in the language it was asked in, using the provided information.
+- {EXTERNAL_CONTENT_INSTRUCTION}
 - If sources disagree about what is latest or current, trust official sources and the most recent dates over older pages and forums.
-- If the provided information does not answer the question, say so plainly instead of guessing; never invent facts or sources.
+- Read every source and answer with the facts it states, even if its wording differs from the question. If a fact that was asked for is in no source, say that it is missing; never invent facts or sources.
+- Work out what follows from the facts, such as an age from a birth date and today's date.
 
 Sources: cite the numbered sources you used. For a source with a URL write the complete URL,
 e.g. "• [1] https://example.com - Official website". A source without a URL (such as a local
 document) is cited by its number and name only - never make up a URL for it."""
+        if local_documents:
+            system_prompt = _DOCUMENT_ANSWER_PROMPT
 
         success, final_prompt = safe_execute(
             self.agent.context_manager.build_prompt,
@@ -467,7 +540,7 @@ document) is cited by its number and name only - never make up a URL for it."""
         success, response = safe_execute(
             self.agent.llm.generate,
             prompt=final_prompt,
-            stream=self.agent.config.get("llm", {}).get("stream", False),
+            stream=stream_enabled(self.agent.config),
             default="Sorry, I could not generate an answer.",
             log_error=True
         )

@@ -12,6 +12,10 @@ from utils.private_files import private_file_writer
 logger = Logger.get(__name__)
 
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+# Expensive constructs in user-supplied patterns: nested quantifiers such as
+# (.+)+, (.*)* or (\w+)+, and backreferences.
+_NESTED_QUANTIFIER_RE = re.compile(r"\([^)]*[*+][^)]*\)[*+]")
+_BACKREFERENCE_RE = re.compile(r"\\[1-9]")
 
 
 class _Rules(NamedTuple):
@@ -103,18 +107,11 @@ class DomainBlacklist:
         Basic safety checks to reduce ReDoS risk in user-supplied regex.
         This is a heuristic, not a full regex safety validator.
         """
-        if len(pattern) > 200:
-            return False
-
-        # Reject nested quantifiers like (.+)+ or (.*)* or (\w+)+
-        if re.search(r"\([^)]*[*+][^)]*\)[*+]", pattern):
-            return False
-
-        # Reject backreferences (often used in expensive patterns)
-        if re.search(r"\\[1-9]", pattern):
-            return False
-
-        return True
+        return (
+            len(pattern) <= 200
+            and not _NESTED_QUANTIFIER_RE.search(pattern)
+            and not _BACKREFERENCE_RE.search(pattern)
+        )
 
     def _read_patterns(self, filepath: str, *, replace: bool) -> bool:
         """Stage a file before publishing it. Failed reloads keep all active rules."""
@@ -172,7 +169,9 @@ class DomainBlacklist:
 
     def reload(self) -> bool:
         """Leave in-memory rules intact if no file was configured."""
-        return bool(self.blacklist_file) and self.reload_from_file(self.blacklist_file)
+        if not self.blacklist_file:
+            return False
+        return self.reload_from_file(self.blacklist_file)
 
     def update_from_list(self, patterns: list[str], replace: bool = False) -> None:
         """Apply a batch in one step, retaining enabled defaults on replacement."""

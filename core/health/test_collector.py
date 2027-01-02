@@ -153,7 +153,7 @@ class TestCollector:
         Returns:
             Dictionary with category counts
         """
-        summary = {}
+        summary: dict[str, int] = {}
         for test in test_files:
             category = test['category']
             summary[category] = summary.get(category, 0) + 1

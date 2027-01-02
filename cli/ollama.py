@@ -1,10 +1,13 @@
 """Ollama model discovery, tag comparison and explicit unload for the CLI."""
-from contextlib import closing
+from collections.abc import Iterable
+from contextlib import closing, nullcontext
+from urllib.parse import urlsplit
 
 from cli.errors import CrawllamaException
 from cli.providers import configured_provider, ollama_base_url, valid_model_name
 from cli.ui import console
-from core.ollama_http import failure_message, json_object, unload_model
+from core.ollama_http import OllamaSession, check_status, failure_message, json_object, unload_model
+from utils.tor_mode import TorError, is_local_bypass_host, verified_tor_scope
 
 # Timeouts (seconds) for requests to the local Ollama server
 _OLLAMA_LIST_TIMEOUT = 3
@@ -14,10 +17,8 @@ _OLLAMA_UNLOAD_TIMEOUT = 30
 
 def _ollama_get_json(base_url: str, path: str, timeout: float) -> dict:
     """Fetch one complete JSON object and always release its connection."""
-    import requests
-
-    with closing(requests.get(f"{base_url}{path}", timeout=timeout)) as response:
-        response.raise_for_status()
+    with OllamaSession() as session, closing(session.get(f"{base_url}{path}", timeout=timeout)) as response:
+        check_status(response)
         return json_object(response)
 
 
@@ -28,7 +29,7 @@ def _ollama_model_names(payload: dict, *, include_aliases: bool = False) -> list
     rows = payload.get("models")
     if payload.get("error") or not isinstance(rows, list):
         raise ValueError("Invalid Ollama model list")
-    names = {}
+    names: dict[str, None] = {}  # insertion-ordered set
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -62,6 +63,11 @@ def with_default_tag(model: str) -> str:
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 
+def is_installed(model: str, installed: Iterable[str]) -> bool:
+    """Whether Ollama's list of *installed* models names *model*, with or without the default tag."""
+    return with_default_tag(model) in {with_default_tag(name) for name in installed}
+
+
 def stop_ollama_model(config: dict) -> None:
     """Unload the configured Ollama model from RAM/VRAM now (``--stop``).
 
@@ -69,8 +75,6 @@ def stop_ollama_model(config: dict) -> None:
     this frees the memory right away. Ollama itself keeps running.
     Raises CrawllamaException when Ollama cannot be reached or refuses.
     """
-    import requests
-
     llm_config = config.get("llm", {})
     if configured_provider(config) != "ollama":
         console.print(
@@ -86,6 +90,18 @@ def stop_ollama_model(config: dict) -> None:
     model = model.strip()
     try:
         base_url = ollama_base_url(llm_config)
+        hostname = urlsplit(base_url).hostname or ""
+        routing = nullcontext() if is_local_bypass_host(hostname) else verified_tor_scope(config)
+        with routing:
+            _unload_running_model(base_url, model)
+    except TorError as e:
+        raise CrawllamaException(str(e), 1) from None
+    except ValueError as e:
+        raise CrawllamaException(failure_message(e), 1) from None
+
+
+def _unload_running_model(base_url: str, model: str) -> None:
+    try:
         running = _ollama_get_json(base_url, "/api/ps", _OLLAMA_STATUS_TIMEOUT)
         loaded = {with_default_tag(name) for name in _ollama_model_names(running, include_aliases=True)}
     except Exception as e:
@@ -99,7 +115,8 @@ def stop_ollama_model(config: dict) -> None:
         return
 
     try:
-        unload_model(requests.post, base_url, model, _OLLAMA_UNLOAD_TIMEOUT)
+        with OllamaSession() as session:
+            unload_model(session.post, base_url, model, _OLLAMA_UNLOAD_TIMEOUT)
     except Exception as e:
         raise CrawllamaException(
             f"Could not unload '{model}'. {failure_message(e)}", 1

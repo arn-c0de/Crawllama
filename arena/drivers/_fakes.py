@@ -57,3 +57,6 @@ class FakeLLM:
             token_source="estimated",  # nosec B106 - provenance label, not a credential
         )
         return self.answer
+
+    def close(self) -> None:
+        """Nothing to release; part of the client interface the agents rely on."""

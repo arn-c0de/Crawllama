@@ -8,7 +8,9 @@ import urllib.parse
 
 import requests
 
-from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceHealth, SourceType
+from utils.http_response import request_provider
+
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -50,9 +52,10 @@ class HIBPBreachSource(BreachSource):
         url = f"{_HIBP_API}/{path}/{urllib.parse.quote(email, safe='')}"
         if path == "breachedaccount":
             url += "?truncateResponse=false"
-        response = requests.get(url, headers=self._headers(api_key), timeout=timeout)
-        time.sleep(self.rate_limit_delay)
-        return response
+        try:
+            return request_provider("GET", url, headers=self._headers(api_key), timeout=timeout)
+        finally:
+            time.sleep(self.rate_limit_delay)
 
     def _fetch_breaches(self, email: str, api_key: str | None) -> list[BreachResult]:
         # Without an API key HIBP answers 401: that is "not checked", not "clean"
@@ -69,7 +72,7 @@ class HIBPBreachSource(BreachSource):
             self._record_failure(exc)
             # The keyless call is expected to fail; only a keyed failure is an error.
             log = logger.error if api_key else logger.debug
-            log(f"{label} failed: {exc}")
+            log("%s failed: %s", label, type(exc).__name__)
         return []
 
     def _check_hibp_pastes(self, email: str, api_key: str) -> None:
@@ -100,15 +103,3 @@ class HIBPBreachSource(BreachSource):
             is_sensitive=bool(breach.get("IsSensitive", False)),
             source="HaveIBeenPwned"
         )
-
-    def _health_check(self) -> SourceHealth:
-        start = time.time()
-        try:
-            response = requests.head(f"{_HIBP_API}/breaches", timeout=5)
-            elapsed = int((time.time() - start) * 1000)
-            available = response.status_code < 500
-            last_error = None if available else f"HTTP {response.status_code}"
-            return SourceHealth(available=available, last_error=last_error, response_time_ms=elapsed)
-        except Exception as exc:
-            elapsed = int((time.time() - start) * 1000)
-            return SourceHealth(available=False, last_error=str(exc), response_time_ms=elapsed)

@@ -58,6 +58,34 @@ def test_improvement_detected(tmp_path):
     assert rep.win == 1
 
 
+def test_every_scenario_gets_one_status_and_only_paired_ones_are_tallied(tmp_path):
+    (mb, rb, _), (ma, ra, _) = _two_runs(tmp_path)
+    rb, ra = copy.deepcopy(rb), copy.deepcopy(ra)
+    ids = sorted({r.scenario_id for r in rb})
+    assert len(ids) >= 5
+    regressed, improved, failing, added, removed = ids[:5]
+    for r in ra:
+        r.score.passed = r.score.passed and r.scenario_id not in (regressed, failing)
+    for r in rb:
+        r.score.passed = r.score.passed and r.scenario_id not in (improved, failing)
+    rb = [r for r in rb if r.scenario_id != added]
+    ra = [r for r in ra if r.scenario_id != removed]
+
+    rep = compare_runs(mb, rb, ma, ra, varying="code")
+    status = {d.scenario_id: d.status for d in rep.scenarios}
+    assert [d.scenario_id for d in rep.scenarios] == ids
+    assert {sid: status[sid] for sid in ids[:5]} == {
+        regressed: "regressed", improved: "improved", failing: "unchanged_fail", added: "added", removed: "removed",
+    }
+    assert all(status[sid] == "unchanged_pass" for sid in ids[5:])
+    assert (rep.regressions, rep.improvements, rep.regression) == ([regressed], [improved], True)
+    assert (rep.win, rep.tie, rep.loss) == (1, len(ids) - 4, 1)
+    by_id = {d.scenario_id: d for d in rep.scenarios}
+    assert (by_id[added].before_passed, by_id[added].latency_delta_ms) == (None, None)
+    assert (by_id[removed].after_passed, by_id[removed].after_latency_ms) == (None, None)
+    assert by_id[regressed].latency_delta_ms is not None
+
+
 def test_comparability_refusal_on_scorer_mismatch(tmp_path):
     (mb, rb, _), (ma, ra, _) = _two_runs(tmp_path)
     ma = ma.model_copy(update={"scorer_hash": "sha256:OTHER"})

@@ -1,6 +1,8 @@
 """Web page content extraction and parsing."""
 import logging
-from urllib.parse import urldefrag, urljoin, urlparse
+import re
+from contextlib import suppress
+from urllib.parse import unquote, urldefrag, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -12,8 +14,11 @@ from utils.content_sanitizer import (
     sanitize_for_output,
 )
 from utils.domain_blacklist import is_url_not_blacklisted
+from utils.http_response import response_text
+from utils.parallel_search import parallel_map
 from utils.patterns import digits_only
 from utils.safe_fetch import safe_get
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.text_cleaner import get_text_cleaner, parse_html
 
 logger = logging.getLogger("crawllama")
@@ -33,11 +38,14 @@ _MAX_LISTED_OTHER_PAGES = 15
 # Fragment keywords that make an anchor link worth keeping
 _IMPORTANT_ANCHORS = ('kontakt', 'contact', 'about', 'uber', 'impressum', 'datenschutz', 'privacy')
 
-# Path/query/fragment keywords that mark a potential contact page
-_CONTACT_KEYWORDS = (
-    'kontakt', 'contact', 'impressum', 'imprint',
-    'about', 'uber', 'über', 'datenschutz', 'privacy',
-    'anfahrt', 'location', 'team', 'unternehmen', 'company',
+# Path/query/fragment keywords that mark a potential contact page. The short ones
+# count only at a word start: "team" is in "steam". "About" and "über" are ordinary
+# words in titles, so they must start a path segment or mean "about us".
+_CONTACT_RE = re.compile(
+    r"kontakt|contact|impressum|imprint|datenschutz|privacy|anfahrt|unternehmen"
+    r"|(?<![^\W\d_])(?:location|team|company)"
+    r"|(?:^|[/?=&#])(?:about|ue?ber|über)"
+    r"|(?:about|ue?ber|über)[-_ ]?(?:us|me|uns|mich)(?![^\W\d_])"
 )
 # Pages that nearly always state an address and phone number: loaded first
 _MAIN_CONTACT_KEYWORDS = ('kontakt', 'contact', 'impressum', 'imprint')
@@ -56,14 +64,23 @@ def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
     """
     soup = parse_html(html)
     links: dict[str, None] = {}  # insertion-ordered set
-    base_domain = urlparse(base_url).netloc.removeprefix("www.")
+    base_domain = urlparse(base_url).netloc.lower().removeprefix("www.")
+
+    # <base href> moves relative links. The page's own domain stays the filter.
+    base_tag = soup.find("base", href=True)
+    base_href = base_tag["href"] if base_tag else None
+    if isinstance(base_href, str):
+        with suppress(ValueError):
+            base_url = urljoin(base_url, base_href)
 
     for link in soup.find_all("a", href=True):
         href = link.get("href")
+        if not isinstance(href, str):
+            continue
         # Convert relative URLs to absolute
         try:
             absolute_url = urljoin(base_url, href)
-            netloc = urlparse(absolute_url).netloc
+            netloc = urlparse(absolute_url).netloc.lower()
         except ValueError:
             continue  # one malformed href must not discard the whole page
 
@@ -82,6 +99,20 @@ def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
     return list(links)
 
 
+def _link_target(link: str) -> str:
+    """Decoded path, query and fragment of a link, lowercased.
+
+    Without the domain: on "kontakt-mueller.de" or "company.com" it matched
+    and EVERY link became a contact page.
+    """
+    parsed = urlparse(link)
+    return unquote(f"{parsed.path}?{parsed.query}#{parsed.fragment}").lower()
+
+
+def _is_main_contact_page(link: str) -> bool:
+    return any(keyword in _link_target(link) for keyword in _MAIN_CONTACT_KEYWORDS)
+
+
 def find_contact_pages(links: list[str]) -> list[str]:
     """
     Filter links to find potential contact pages.
@@ -92,16 +123,7 @@ def find_contact_pages(links: list[str]) -> list[str]:
     Returns:
         List of potential contact page URLs
     """
-    contact_pages = []
-    for link in links:
-        # Path, query and fragment only: on "kontakt-mueller.de" or
-        # "company.com" the domain matched and EVERY link became a contact page.
-        parsed = urlparse(link)
-        target = f"{parsed.path}?{parsed.query}#{parsed.fragment}".lower()
-        if any(keyword in target for keyword in _CONTACT_KEYWORDS):
-            contact_pages.append(link)
-
-    return contact_pages
+    return [link for link in links if _CONTACT_RE.search(_link_target(link))]
 
 
 def _contact_pages_to_load(links: list[str], page_url: str) -> list[str]:
@@ -113,13 +135,8 @@ def _contact_pages_to_load(links: list[str], page_url: str) -> list[str]:
     def page_key(link: str) -> str:
         return urldefrag(link).url.rstrip("/")
 
-    def is_secondary(link: str) -> bool:
-        parsed = urlparse(link)
-        target = f"{parsed.path}?{parsed.query}#{parsed.fragment}".lower()
-        return not any(keyword in target for keyword in _MAIN_CONTACT_KEYWORDS)
-
     pages: dict[str, str] = {}
-    for link in sorted(find_contact_pages(links), key=is_secondary):
+    for link in sorted(find_contact_pages(links), key=lambda link: not _is_main_contact_page(link)):
         pages.setdefault(page_key(link), urldefrag(link).url)
     pages.pop(page_key(page_url), None)
     return list(pages.values())
@@ -150,7 +167,7 @@ def search_contact_info(
     logger.info("Searching contact info")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
 
     # Lists in page order: callers show only the first few phone numbers
-    all_contacts = {
+    all_contacts: dict[str, list[str]] = {
         "emails": [],
         "phones": [],
         "pages_checked": []
@@ -161,7 +178,7 @@ def search_contact_info(
         if main_html is None:
             response = _fetch_html_page(url)
             if response is not None:
-                main_html = response.text
+                main_html = response_text(response)
                 url = _final_url(response, url)
         if main_html is not None:
             main_html = parse_html(main_html)
@@ -171,29 +188,35 @@ def search_contact_info(
             if links is None:
                 links = extract_links(main_html, url)
             contact_pages = _contact_pages_to_load(links, url)
+            # A complete contact page needs no others. They would take a second each.
+            if _is_main_contact_page(url) and all_contacts["emails"] and all_contacts["phones"]:
+                contact_pages = []
 
             logger.info(f"Found {len(contact_pages)} potential contact pages")
 
-            # Check contact pages
-            for contact_url in contact_pages[:max_subpages]:
-                try:
-                    logger.info("Checking contact page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
-                    subpage_response = safe_get(
-                        contact_url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_CONTACT_PAGE_SIZE_MB
-                    )
-                    if subpage_response:
-                        if not _is_html(subpage_response):
-                            continue
-                        _merge_page_contacts(all_contacts, subpage_response.text, contact_url)
-                except Exception as e:
-                    logger.warning(f"Failed to check contact page: {e}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
+            # Loaded together: a slow site costs one timeout instead of one per page.
+            # The fetcher still spaces requests to the same domain.
+            pages = contact_pages[:max_subpages]
+            for contact_url, page_html in zip(pages, parallel_map(_load_contact_page, pages), strict=True):
+                if page_html is not None:
+                    _merge_page_contacts(all_contacts, page_html, contact_url)
 
     except Exception as e:
-        logger.error(f"Failed to search contact info: {e}")
+        logger.error("Failed to search contact info (%s)", type(e).__name__)
 
     logger.info(f"Total found: {len(all_contacts['emails'])} emails, {len(all_contacts['phones'])} phones")
 
     return all_contacts
+
+
+def _load_contact_page(url: str) -> str | None:
+    """HTML of a contact page, or None if it cannot be read."""
+    try:
+        response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_CONTACT_PAGE_SIZE_MB)
+        return response_text(response) if response and _is_html(response) else None
+    except Exception as e:
+        logger.warning("Failed to check contact page (%s)", type(e).__name__)
+        return None
 
 
 def _merge_page_contacts(all_contacts: dict, page_html: str | BeautifulSoup, page_url: str) -> None:
@@ -210,11 +233,17 @@ def _merge_page_contacts(all_contacts: dict, page_html: str | BeautifulSoup, pag
 
 def _is_html(response: requests.Response) -> bool:
     """True if the response declares an HTML content type."""
-    return "text/html" in response.headers.get("Content-Type", "")
+    content_type = response.headers.get("Content-Type", "").lower()
+    return "text/html" in content_type or "application/xhtml+xml" in content_type
+
+
+def _is_plain_text(response: requests.Response) -> bool:
+    """True for text files such as a raw README."""
+    return response.headers.get("Content-Type", "").lower().startswith(("text/plain", "text/markdown"))
 
 
 def _fetch_html_page(url: str) -> requests.Response | None:
-    """Fetch a URL via safe_get and return the response only if it is HTML."""
+    """Fetch a URL via safe_get and return the response only if it is HTML or plain text."""
     # Fetch with safe_get (includes retry, rate limiting, robots.txt, size limit)
     response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_PAGE_SIZE_MB)
 
@@ -223,9 +252,9 @@ def _fetch_html_page(url: str) -> requests.Response | None:
         return None
 
     # Check content type
-    if not _is_html(response):
+    if not _is_html(response) and not _is_plain_text(response):
         # lgtm[py/clear-text-logging-sensitive-data] - Not logging content type to avoid false positive
-        logger.warning("Non-HTML content type detected")
+        logger.warning("Unsupported content type detected")
         return None
 
     return response
@@ -293,7 +322,7 @@ def _link_list_block(title: str, links: list[str], limit: int, show_remaining: b
     """
     block = f"\n--- {title} ({len(links)}) ---\n"
     # Sanitize URLs to prevent XSS in links
-    block += "\n".join(f"- {sanitize_for_output(link)}" for link in links[:limit])
+    block += "\n".join(f"- {sanitize_for_output(sanitize_url_for_reference(link))}" for link in links[:limit])
     if show_remaining and len(links) > limit:
         block += f"\n... and {len(links) - limit} more"
     return block
@@ -354,8 +383,13 @@ def read_page(
         if response is None:
             return None
 
+        if _is_plain_text(response):
+            # Cut before the injection patterns run, as for HTML: they are slow on megabytes of text.
+            text = redact_urls_in_text(response_text(response), for_sharing=True)
+            return sanitize_crawled_content_for_llm(text[:max_length + 1], max_length=max_length)
+
         # One parsed document for links, contacts and text
-        soup = parse_html(response.text)
+        soup = parse_html(response_text(response))
 
         # Relative links resolve against the page's final URL: after a
         # redirect (http://x.de -> https://www.x.de/de/) the requested URL
@@ -370,7 +404,10 @@ def read_page(
             contact_block = _extract_contact_block(base_url, soup, smart_contact_search, links)
 
         # Extract text last: clean_html strips navigation (and its links) from the document
-        text = get_text_cleaner().clean_html(soup, max_length=max_length)
+        text = get_text_cleaner().clean_html(soup, max_length=None)
+        text = redact_urls_in_text(text, for_sharing=True)
+        if len(text) > max_length:
+            text = text[:max_length] + "..."
 
         # Sanitize content to prevent prompt injection attacks
         text = sanitize_crawled_content_for_llm(text, max_length=max_length)
@@ -387,8 +424,8 @@ def read_page(
         return text
 
     except requests.RequestException as e:
-        logger.error(f"Failed to read page: {e}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
+        logger.error("Failed to read page (%s)", type(e).__name__)  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
         return None
     except Exception as e:
-        logger.error(f"Unexpected error reading page: {e}")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
+        logger.error("Unexpected error reading page (%s)", type(e).__name__)  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
         return None

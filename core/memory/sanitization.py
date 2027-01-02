@@ -9,10 +9,12 @@ from utils.logger import Logger
 from utils.patterns import digits_only
 from utils.secure_hash import pii_log_id
 
+from ._host import StoreHost
+
 logger = Logger.get(__name__)
 
 
-class SanitizationMixin:
+class SanitizationMixin(StoreHost):
     """Mixin providing PII sanitization and phone normalization."""
 
     def _sanitize_email_for_logging(self, email: str) -> str:

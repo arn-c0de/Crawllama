@@ -2,7 +2,7 @@
   <h1><img src="logo.ico" alt="CrawlLama Logo" width="56" height="56"> CrawlLama</h1>
 </div>
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2026-12-04 | **Last Reviewed:** 2026-12-04
+> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 ![Version](https://img.shields.io/badge/version-1.4.12-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.11.5%2B-blue)
@@ -11,7 +11,7 @@
 ![License](https://img.shields.io/badge/license-Non--Commercial-orange)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/arn-c0de/Crawllama)
 
-**Local-first AI research agent combining Adaptive Multi-Hop Reasoning, OSINT intelligence, ChromaDB RAG, Tor mode, and a hardened FastAPI REST server.**
+**Local-first AI research agent combining Adaptive Multi-Hop Reasoning, OSINT intelligence, SQLite RAG, Tor mode, and a hardened FastAPI REST server.**
 
 > **Active development:** CrawlLama is under active development. Features, configuration options, APIs and defaults change regularly, and work from a private development repository is merged into this repository at regular intervals. Check the [Changelog](CHANGELOG.md) after updating, and pin a release or commit if you need a stable state.
 
@@ -21,7 +21,7 @@
 
 ## Why CrawlLama?
 
-CrawlLama runs LLM inference locally via **Ollama** by default (with optional **OpenAI**, **Anthropic**, and **Groq** cloud backends), pairs it with multi-provider web search (`ddgs`, Brave, Serper) and embedded **ChromaDB RAG**, and routes every query through an **Adaptive Agent Hopping** layer:
+CrawlLama runs LLM inference locally via **Ollama** by default (with optional **OpenAI**, **Anthropic**, and **Groq** cloud backends), pairs it with multi-provider web search (`ddgs`, Brave, Serper) and embedded **SQLite RAG**, and routes every query through an **Adaptive Agent Hopping** layer:
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
     R -->|General / Research Query| A["Adaptive Hopping System"]
     A -->|LOW| S1["SearchAgent (Direct)"]
     A -->|MID / Search Intent| S2["SearchAgent + Web / Wiki / RAG"]
-    A -->|HIGH / Escalated| MH["LangGraph MultiHopAgent (1-5 Hops)"]
+    A -->|HIGH / Escalated| MH["LangGraph MultiHopAgent (up to 5 hops)"]
     O --> E["SafeFetcher / Optional Tor SOCKS5"]
     S2 --> E
     MH --> E
@@ -45,10 +45,10 @@ flowchart LR
 
 ## Quick Start (3 Steps)
 
-Prerequisites: **Git**, **Ollama** ([ollama.com](https://ollama.com)), and **Python 3.11.5+** (managed automatically by [`uv`](https://docs.astral.sh/uv/)).
+Prerequisites: **Git**, **Ollama** ([ollama.com](https://ollama.com)) and [`uv`](https://docs.astral.sh/uv/) 0.9.8 or newer, which also provides **Python 3.11.5+**.
 
 ```bash
-# 1. Clone and run setup (installs uv, syncs .venv, creates .env & config.json, installs `crawllama` launcher)
+# 1. With uv on PATH, clone and run setup to sync .venv, create configuration and install the launcher
 git clone https://github.com/arn-c0de/Crawllama.git
 cd Crawllama
 ./setup.sh          # Windows: setup.bat
@@ -68,15 +68,15 @@ ollama pull qwen3:8b
 # Core runtime (Ollama, search, RAG, OSINT core, Tor SOCKS)
 uv sync
 
-# Add optional extras as needed
+# Or with optional extras. Name all you want in one command; uv removes the others
 uv sync --extra api        # FastAPI + Uvicorn server
 uv sync --extra osint      # phonenumbers, dnspython, ...
 uv sync --extra openai     # OpenAI SDK + httpx[socks] (also: anthropic, groq)
 uv sync --extra linkedin   # Optional LinkedIn API (Python 3.12+, review LinkedIn ToS)
 uv sync --extra testing    # pytest suite + pytest-json-report
-uv sync --extra all        # All common runtime extras (excludes linkedin)
+uv sync --extra all        # All common runtime extras (excludes linkedin and testing)
 
-cp .env.example .env
+uv run --no-sync python scripts/init_env.py   # creates .env with generated secrets
 cp config/config.json.example config.json
 uv run python main.py
 ```
@@ -94,8 +94,8 @@ For full platform instructions, disk space estimates, and troubleshooting, see [
 | Area | Highlights | Docs |
 |------|------------|------|
 | **Adaptive & Multi-Hop Agents** | Automatic `LOW / MID / HIGH` complexity routing, explicit search-intent floor (EN+DE), confidence escalation, resource-aware degradation, and 6-node LangGraph multi-hop reasoning | [ADAPTIVE_HOPS.md](docs/guides/ADAPTIVE_HOPS.md), [LANGGRAPH_GUIDE.md](docs/guides/LANGGRAPH_GUIDE.md) |
-| **OSINT Intelligence Suite** | Email + modular breach sources (`core/osint/sources/`), Phone (E.164, 11-country auto-region), IP (geolocation, ASN, Tor-guarded rDNS, VPN hints), Domain (DNS/WHOIS/SSL), 12-platform Social, and natural-language Company Intelligence | [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md), [COMPANY_INTELLIGENCE.md](docs/osint/COMPANY_INTELLIGENCE.md) |
-| **Search, RAG & Memory** | DuckDuckGo + Brave/Serper fallback, regional/language targeting (`country:`, `lang:`, `region:`), ranking profiles (`auto`, `balanced`, `strict_factual`, `osint`), embedded ChromaDB RAG with weighted hybrid search, and persistent JSON OSINT memory | [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md), [RAG_ANALYSIS.md](docs/guides/RAG_ANALYSIS.md) |
+| **OSINT Intelligence Suite** | Email + modular breach sources (`core/osint/sources/`), Phone (E.164, 11-country auto-region), IP (geolocation, ASN, Tor-guarded rDNS, VPN hints), Domain (DNS records, hosting location, port 443 check), 12-platform Social, and natural-language Company Intelligence | [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md), [COMPANY_INTELLIGENCE.md](docs/osint/COMPANY_INTELLIGENCE.md) |
+| **Search, RAG & Memory** | DuckDuckGo + Brave/Serper fallback, regional/language targeting (`country:`, `lang:`, `region:`), ranking profiles (`auto`, `balanced`, `strict_factual`, `osint`), embedded SQLite RAG with weighted hybrid search, and persistent JSON OSINT memory | [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md), [RAG_ANALYSIS.md](docs/guides/RAG_ANALYSIS.md) |
 | **Security & Anonymity** | Global fail-closed **Tor Mode** (`socks5h://`, remote DNS), SSRF-hardened `SafeFetcher` (IP-pinned + per-hop redirect checks), prompt-injection defense, Fernet-encrypted report exports (`/export-report`), allowlisted SHA-256-verified plugins, and hardened FastAPI RBAC/CSRF/audit logging | [TOR_MODE.md](docs/guides/TOR_MODE.md), [api-security-guide.md](docs/security/api-security-guide.md), [EXPORT_REPORT.md](docs/guides/EXPORT_REPORT.md) |
 | **Monitoring & Model Arena** | Rich live system monitor (`--monitor`), Tkinter GUI test dashboard (`--tests`), deterministic CI regression suites (`smoke`, `capabilities`), and live answer A/B evaluation (`answers` suite + `arena judge`) | [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md), [ARENA.md](docs/guides/ARENA.md) |
 | **Multi-Provider LLMs** | Local Ollama (`qwen3:8b`, `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`) plus optional OpenAI, Anthropic, and Groq switchable live via `/settings` | [CLOUD_LLM_INTEGRATION.md](docs/guides/CLOUD_LLM_INTEGRATION.md), [CLI_PROVIDER_SELECTION.md](docs/guides/CLI_PROVIDER_SELECTION.md) |
@@ -147,27 +147,29 @@ TOR_MODE=1 ./run.sh "Check latest privacy news"
 | `--no-web` | Disable search tools and multi-hop routing. A configured cloud model still uses the network. |
 | `--model MODEL` | Override LLM model (e.g. `qwen3:8b`, `gpt-4o-mini`) |
 | `--debug` | Enable debug logging |
-| `--stats` | Print agent statistics and exit |
+| `--stats` | Show agent statistics and exit |
 | `--clear-cache` | Clear cache and exit |
 | `--stop` | Unload the configured Ollama model from RAM/VRAM and exit (Ollama keeps running) |
-| `--setup-keys` | Interactive encrypted API key setup |
+| `--setup-keys` | Interactive setup for the Serper, Brave and OpenAI API keys |
 
-**Interactive Slash Commands:** Built-in commands require a leading `/` (`/help`, `/settings`, `/stats`, `/status`, `/model [name]`, `/plugins`, `/clear`, `/clear-cache`, `/clear-memory`, `/clear-all`, `/save`, `/load`, `/export`, `/export-report md|txt`, `/restart`, `/exit`). Tab completes command names; a mistyped single-word command (`/hlep`) gets a "did you mean" hint. Bare keywords are treated as regular queries. Memory (`remember`, `recall`, `forget`) and OSINT operators (`email:`, `phone:`, `ip:`, `domain:`, `username:`, `site:`) are entered without a slash. After a web search, pick results by number: `source 2`, `sources 1, 3 and 5`, `compare source 1 and 2` (German: `quelle 2`). See [QUICKSTART.md](docs/getting-started/QUICKSTART.md#working-with-search-results-sources).
+**Interactive mode:**
+
+- **Commands** start with `/`, for example `/help`, `/settings`, `/model [name]`, `/status`, `/clear`, `/export-report md|txt` and `/exit`. `/` lists all of them and Tab completes names. Text without a slash is always a query.
+- **Memory and OSINT** are typed without a slash: `remember email:...`, `recall`, `forget email:...`, and the operators `email:`, `phone:`, `ip:`, `domain:`, `username:`, `site:`.
+- **Search results** are picked by number after a web search: `source 2`, `sources 1, 3 and 5`, `compare source 1 and 2` (German: `quelle 2`). `sources 1, 3: your question` answers a question from these pages only. In the web UI, select them in the panel on the right. See [QUICKSTART.md](docs/getting-started/QUICKSTART.md#working-with-search-results-sources).
 
 ### REST API (`FastAPI`)
 
 ```bash
-./run_api.sh        # Windows: run_api.bat  (docs at http://localhost:8000/docs)
-```
+./run_api.sh        # Windows: run_api.bat  (docs at http://localhost:8000/docs; --no-ui turns the web UI off)
 
-```bash
 curl -X POST http://localhost:8000/query-adaptive \
   -H "X-API-Key: $CRAWLLAMA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "Compare Python vs JavaScript for web development"}'
 ```
 
-- **Auth & Security:** `X-API-Key` header, per-principal isolated sessions (`api/sessions.py`), 3-tier RBAC (`admin` / `user` / `read_only`), CSRF tokens (`POST /csrf-token`) on all write endpoints, atomic Redis rate limiting with in-memory fallback, and rotating `0o600` JSON audit logs.
+- **Auth & Security:** `X-API-Key` header, per-principal isolated sessions (`api/sessions.py`), 3-tier RBAC (`admin` / `user` / `read_only`), CSRF tokens (`POST /csrf-token`) on all write endpoints, Redis rate limiting with in-memory fallback, and rotating, owner-only JSON audit logs. `RATE_LIMIT_SECRET` must be set (setup generates it).
 - **Full Endpoint Reference:** [docs/guides/API_USAGE.md](docs/guides/API_USAGE.md) & [docs/security/api-security-guide.md](docs/security/api-security-guide.md).
 
 ### Health Dashboard
@@ -203,15 +205,9 @@ uv run python -m arena judge --before <run_a> --after <run_b> --gate
 
 ---
 
-## Documentation Hub
+## Documentation
 
-Every page under `docs/` carries a standardized `Status | Version | Last Updated | Last Reviewed` header so you can immediately see what is current vs. planned or historical.
-
-- **Index:** [docs/README.md](docs/README.md) — complete categorized documentation overview
-- **Getting Started:** [INSTALLATION.md](docs/getting-started/INSTALLATION.md) · [QUICKSTART.md](docs/getting-started/QUICKSTART.md) · [CONFIG_SETUP.md](docs/getting-started/CONFIG_SETUP.md) · [ADAPTIVE_HOPS_QUICKSTART.md](docs/getting-started/ADAPTIVE_HOPS_QUICKSTART.md)
-- **Guides:** [ADAPTIVE_HOPS.md](docs/guides/ADAPTIVE_HOPS.md) · [API_USAGE.md](docs/guides/API_USAGE.md) · [ARENA.md](docs/guides/ARENA.md) · [CONFIG_REFERENCE.md](docs/guides/CONFIG_REFERENCE.md) · [TOR_MODE.md](docs/guides/TOR_MODE.md) · [CLOUD_LLM_INTEGRATION.md](docs/guides/CLOUD_LLM_INTEGRATION.md) · [EXPORT_REPORT.md](docs/guides/EXPORT_REPORT.md) · [HALLUCINATION_DETECTION.md](docs/guides/HALLUCINATION_DETECTION.md) · [LANGGRAPH_GUIDE.md](docs/guides/LANGGRAPH_GUIDE.md) · [PLUGIN_TUTORIAL.md](docs/guides/PLUGIN_TUTORIAL.md) · [RAG_ANALYSIS.md](docs/guides/RAG_ANALYSIS.md) · [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md) · [SEARCH_LIMITATIONS.md](docs/guides/SEARCH_LIMITATIONS.md)
-- **OSINT:** [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md) · [OSINT_CONTEXT_USAGE.md](docs/osint/OSINT_CONTEXT_USAGE.md) · [COMPANY_INTELLIGENCE.md](docs/osint/COMPANY_INTELLIGENCE.md) · [SOCIAL_INTELLIGENCE.md](docs/osint/SOCIAL_INTELLIGENCE.md) · [PHONE_INTELLIGENCE.md](docs/osint/PHONE_INTELLIGENCE.md) · [COMPANY_HISTORY_PLAN.md](docs/osint/COMPANY_HISTORY_PLAN.md)
-- **Health & Security:** [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md) · [HEALTH_DASHBOARD.md](docs/health/HEALTH_DASHBOARD.md) · [api-security-guide.md](docs/security/api-security-guide.md) · [SECRET_LEAK_RESPONSE.md](docs/security/SECRET_LEAK_RESPONSE.md) · [SECURITY_AUDIT_2026-07-23.md](docs/SECURITY_AUDIT_2026-07-23.md)
+[docs/README.md](docs/README.md) lists every document with its status and review date. Good starting points: [Installation](docs/getting-started/INSTALLATION.md) · [First Steps](docs/getting-started/QUICKSTART.md) · [API Usage](docs/guides/API_USAGE.md) · [OSINT Usage](docs/osint/OSINT_USAGE.md) · [Plugin Tutorial](docs/guides/PLUGIN_TUTORIAL.md)
 
 ---
 
@@ -220,7 +216,7 @@ Every page under `docs/` carries a standardized `Status | Version | Last Updated
 | Layer | Technologies |
 |-------|--------------|
 | **LLM & Orchestration** | Ollama (default), optional OpenAI / Anthropic / Groq, LangGraph, Adaptive Hopping |
-| **Search & RAG** | `ddgs`, Brave Search API, Serper API, Wikipedia, embedded ChromaDB (`PersistentClient`) |
+| **Search & RAG** | `ddgs`, Brave Search API, Serper API, Wikipedia, local SQLite vector index (MiniLM/ONNX) |
 | **Web & API** | FastAPI, Uvicorn, `requests` + `SafeFetcher`, `aiohttp`, `pysocks` / `aiohttp-socks` (Tor), BeautifulSoup4 + `html5lib` |
 | **State & Security** | JSON session & OSINT memory store, optional Redis (rate limiting / RBAC / CSRF), `cryptography` (Fernet), keyed HMAC |
 | **CLI, Health & QA** | `rich`, `psutil`, Tkinter GUI dashboard, `pytest` suite, Model Arena (`python -m arena`), GitHub Actions + `ruff` + Bandit |

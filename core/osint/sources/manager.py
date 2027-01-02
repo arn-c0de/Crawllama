@@ -7,14 +7,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, SupportsInt
 
+from utils.private_files import open_private_regular
 from utils.rate_limiter import RateLimiter
 from utils.secure_hash import hmac_sha256_hex
-from utils.validators import sanitize_for_logging
 
 from ..compliance import OSINT_LOG_DIR
-from .base import BreachResult, BreachSource, SourceHealth
+from .base import BreachResult, BreachSource
 
 logger = logging.getLogger("crawllama")
 
@@ -58,10 +58,6 @@ class BreachManager:
         else:
             requests_per_second = 1000.0
         self._rate_limiters[source.name] = RateLimiter(requests_per_second=requests_per_second)
-
-    def unregister_source(self, name: str) -> None:
-        self._sources.pop(name, None)
-        self._rate_limiters.pop(name, None)
 
     def get_enabled_sources(self) -> list[BreachSource]:
         enabled_sources: list[BreachSource] = []
@@ -137,11 +133,14 @@ class BreachManager:
             except Exception as exc:
                 success = False
                 sources_failed.append(source.name)
-                logger.error(f"Source '{source.name}' failed for {sanitize_for_logging(email, 'email')}: {exc}")
+                logger.error("Breach source '%s' failed (%s)", source.name, type(exc).__name__)
 
             # Optional paste count support
             try:
-                paste_count += int(reply.paste_count or 0)
+                reported = reply.paste_count or 0
+                if not isinstance(reported, str | SupportsInt):
+                    raise TypeError("Expected a number")
+                paste_count += int(reported)
             except (TypeError, ValueError):
                 logger.debug(f"Invalid paste count reported by source '{source.name}'")
 
@@ -161,21 +160,10 @@ class BreachManager:
             response["paste_count"] = paste_count
         return response
 
-    def health_check_all(self) -> dict[str, dict[str, object]]:
-        results: dict[str, dict[str, object]] = {}
-        for name, source in self._sources.items():
-            health: SourceHealth = source.health_check()
-            results[name] = {
-                "available": health.available,
-                "last_error": health.last_error,
-                "response_time_ms": health.response_time_ms
-            }
-        return results
-
     def _log_source_query(self, source_name: str, email: str, result_count: int, success: bool) -> None:
         try:
             log_dir = Path(OSINT_LOG_DIR)
-            log_dir.mkdir(parents=True, exist_ok=True)
+            log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             email_hash = hmac_sha256_hex(email.lower())  # keyed: plain SHA-256 of an email is reversible
             log_entry = {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -185,7 +173,7 @@ class BreachManager:
                 "success": success
             }
             log_file = log_dir / f"breach_queries_{time.strftime('%Y-%m')}.jsonl"
-            with open(log_file, "a", encoding="utf-8") as f:
+            with open(log_file, "a", encoding="utf-8", opener=open_private_regular) as f:
                 f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
         except Exception as exc:
-            logger.debug(f"Failed to log breach query: {exc}")
+            logger.debug("Failed to log breach query (%s)", type(exc).__name__)

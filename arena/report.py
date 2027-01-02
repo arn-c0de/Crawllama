@@ -34,6 +34,7 @@ def to_markdown(report: ComparisonReport) -> str:
     lines.append(f"- **after:**  `{report.after_run_id}`")
     lines.append(f"- **varying dimension:** `{report.varying}`")
     lines.append(f"- **win / tie / loss:** {report.win} / {report.tie} / {report.loss}")
+    lines += [f"- ⚠️ {warning}" for warning in report.warnings]
     lines.append("")
 
     # Comparison-identity table

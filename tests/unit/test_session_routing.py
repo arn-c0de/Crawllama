@@ -52,7 +52,7 @@ def test_overview_rejects_invalid_selection_as_a_whole(agent):
     "site:example.org",
 ])
 def test_explicit_context_uses_history_even_without_pronouns(agent, query):
-    agent.context_builder._build_conversation_context.return_value = "prior context"
+    agent.context_builder.build_conversation_context.return_value = "prior context"
     agent.llm.generate.return_value = "summary"
     assert agent.query("< " + query) == "summary"
     args = agent.context_manager.build_prompt.call_args.kwargs
@@ -158,7 +158,7 @@ def test_disabled_tools_use_saved_urls_and_skip_external_lookups(agent, use_tool
 
 
 def test_explicit_memory_read_needs_neither_model_nor_tools(agent):
-    agent.intel_flow._get_memory_store_context.return_value = "stored notes"
+    agent.intel_flow.memory_store_context.return_value = "stored notes"
     assert agent.query("what do you remember?", use_tools=False) == "stored notes"
     assert not agent.llm.mock_calls
     agent.tools_flow.query_with_tools.assert_not_called()

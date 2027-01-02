@@ -1,24 +1,25 @@
 """Search-result reference handling for SearchAgent.
 
-Extracted from ``agent.py`` as a delegation collaborator (same pattern as
-:class:`ToolsFlow` / :class:`OSINTFlow`): :class:`SearchAgent` holds a
-``ResultFlow(self)`` and forwards the three entry points
-(``_handle_result_reference``, ``_is_connection_analysis``,
-``_handle_connection_analysis``). These methods reach back into the agent
-through ``self.agent``.
+Collaborator of :class:`SearchAgent` (same pattern as :class:`ToolsFlow` /
+:class:`OSINTFlow`). :class:`ToolsFlow` calls the public entry points
+(``handle_result_reference``, ``handle_connection_analysis``) directly; the
+flow reads session, LLM and limits from ``self.agent``.
 """
 import logging
 from typing import Any
 
+from core.agent.answers import stream_enabled
 from core.agent.constants import (
     URL_PATTERN,
     extract_result_numbers,
+    source_question,
 )
 from core.agent.result_selection import comparison_targets, get_result, result_url, validate_result_numbers
 from core.agent.session_restore import REDACTED_URL as _REDACTED_URL
 from core.agent.session_restore import trim_page_cache
-from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_START
+from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_INSTRUCTION, EXTERNAL_CONTENT_START
 from utils.datetime_utils import utcnow
+from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.validators import sanitize_exception_message, sanitize_url_for_logging
 
 logger = logging.getLogger("crawllama")
@@ -60,6 +61,15 @@ WEAK_CONNECTION_KEYWORDS = [
     "unterschiede zwischen",
     "differences between"
 ]
+
+# The user chose the pages and asked a question of their own about them.
+SOURCE_QUESTION_SYSTEM_PROMPT = """You are a helpful assistant.
+Answer the question from the contents of the supplied websites.
+Rules:
+- Answer in the language of the question.
+- If the websites do not contain the answer, say so instead of guessing.
+- If sources conflict, state the conflict.
+- Do NOT output raw website text blocks, HTML or nav items."""
 
 MULTI_PAGE_SUMMARY_SYSTEM_PROMPT = """You are a helpful assistant.
 Summarize the contents of all websites and show commonalities and differences.
@@ -112,13 +122,32 @@ def _cache_excerpt(content: str, limit: int) -> str:
     return f"{EXTERNAL_CONTENT_START}\n{body}\n{EXTERNAL_CONTENT_END}" if body else ""
 
 
+def is_connection_analysis(query: str) -> bool:
+    """Return whether *query* asks to compare two websites or numbered results."""
+    query_lower = query.lower()
+
+    urls = URL_PATTERN.findall(query)
+    result_nums = extract_result_numbers(query_lower)
+    has_targets = len(urls) >= 2 or len(result_nums) >= 2
+
+    # Without two pages to compare, "connection between Einstein and Bohr"
+    # is an ordinary question, not a request to compare loaded results.
+    if has_targets and any(
+        keyword in query_lower for keyword in STRICT_CONNECTION_KEYWORDS + WEAK_CONNECTION_KEYWORDS
+    ):
+        return True
+
+    # Two URLs joined by connecting words (und/and) also count
+    return len(urls) >= 2 and (" und " in query_lower or " and " in query_lower)
+
+
 class ResultFlow:
     """Handle 'result N' references, multi-result and connection-analysis queries."""
 
     def __init__(self, agent):
         self.agent = agent
 
-    def _handle_result_reference(self, query: str) -> str:
+    def handle_result_reference(self, query: str) -> str:
         """
         Handle query that references one or more previous search results.
 
@@ -138,7 +167,7 @@ class ResultFlow:
 
         if len(result_nums) > 1:
             logger.info(f"Processing multiple results: {result_nums}")
-            return self._handle_multiple_results(query, result_nums)
+            return self.handle_multiple_results(query, result_nums)
 
         return self._handle_single_result(query, result_nums[0])
 
@@ -168,6 +197,8 @@ class ResultFlow:
         page_content, error = self._load_and_cache_result_page(result_num, url, title)
         if error:
             return error
+        if page_content is None:  # the loader returns a page or an error
+            return f"Error accessing result #{result_num}."
 
         return self._generate(self._build_single_result_prompt(query, title, url, page_content))
 
@@ -175,7 +206,7 @@ class ResultFlow:
         """Generate the final answer for *prompt* (streamed if enabled)."""
         return self.agent.llm.generate(
             prompt=prompt,
-            stream=self.agent._stream_enabled()
+            stream=stream_enabled(self.agent.config)
         )
 
     def _load_and_cache_result_page(
@@ -234,7 +265,7 @@ class ResultFlow:
         )
         if not isinstance(content, str) or not content.strip():
             return None
-        content = self.agent._prepare_page_content_for_analysis(content, max_tokens=max_tokens)
+        content = self.agent.context_builder.prepare_page_content_for_analysis(content, max_tokens=max_tokens)
         if not isinstance(content, str) or not content.strip():
             return None
 
@@ -264,10 +295,16 @@ class ResultFlow:
 
     def _build_single_result_prompt(self, query: str, title: str, url: str, page_content: str) -> str:
         """Build the LLM prompt for a single result: targeted search or summary."""
-        context = f"Website: {url}\n\nContent:\n{page_content}"
+        shown_title = redact_urls_in_text(str(title or ""), for_sharing=True)
+        shown_url = sanitize_url_for_reference(url)
+        context = f"Website: {shown_title}\nURL: {shown_url}\n\nContent:\n{page_content}"
+        question = source_question(query)
         wants_search = any(keyword in query.lower() for keyword in SINGLE_PAGE_SEARCH_KEYWORDS)
 
-        if wants_search:
+        if question:
+            system_prompt = f"{SOURCE_QUESTION_SYSTEM_PROMPT}\n- There is one website. Do not add source numbers."
+            user_query = question
+        elif wants_search:
             search_for = self._extract_single_page_search_term(query)
             logger.info("Searching for the requested term in page content")
 
@@ -275,14 +312,14 @@ class ResultFlow:
 The user wants to find specific information on a website: {search_for}
 
 Analyze the page content and extract the relevant information."""
-            user_query = f"Find {search_for} on this website: {title}"
+            user_query = f"Find {search_for} on the supplied website."
         else:
             # Just summarize the page
             system_prompt = "You are a helpful assistant.\nSummarize the content of this website."
-            user_query = f"Summarize the website: {title}"
+            user_query = "Summarize the supplied website."
 
         return self.agent.context_manager.build_prompt(
-            system_prompt=system_prompt,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{system_prompt}",
             user_query=user_query,
             context=context,
             max_context_tokens=self.agent.context_limit_medium
@@ -292,7 +329,7 @@ Analyze the page content and extract the relevant information."""
         """Ask the LLM what the user wants to find on a single page."""
         return self._extract_search_term(query, "on the website", SINGLE_PAGE_TERM_EXAMPLES)
 
-    def _handle_multiple_results(self, query: str, result_nums: list) -> str:
+    def handle_multiple_results(self, query: str, result_nums: list) -> str:
         """
         Handle query that references multiple search results.
 
@@ -319,7 +356,7 @@ Analyze the page content and extract the relevant information."""
 
         system_prompt, user_query_text = self._build_multi_result_task(query, len(pages))
         final_prompt = self.agent.context_manager.build_prompt(
-            system_prompt=system_prompt,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{system_prompt}",
             user_query=user_query_text,
             context=self._build_multi_page_context(pages),
             max_context_tokens=self.agent.context_limit_xlarge  # More tokens for multiple sources
@@ -383,6 +420,10 @@ Analyze the page content and extract the relevant information."""
         Searches for a specific term if the query asks for it, otherwise
         falls back to a comparative summary of all pages.
         """
+        question = source_question(query)
+        if question:
+            return f"{SOURCE_QUESTION_SYSTEM_PROMPT}\n- Use source numbers [n] for each key statement.", question
+
         wants_search = any(keyword in query.lower() for keyword in MULTI_PAGE_SEARCH_KEYWORDS)
         if not wants_search:
             return (
@@ -448,34 +489,7 @@ Return ONLY the search term."""
 
         return "\n".join(reference)
 
-    def _is_connection_analysis(self, query: str) -> bool:
-        """
-        Check if query requests connection analysis between websites.
-
-        Args:
-            query: User query
-
-        Returns:
-            True if query requests connection analysis
-        """
-        query_lower = query.lower()
-
-        # Check for URLs or result references
-        urls = URL_PATTERN.findall(query)
-        result_nums = self._extract_result_numbers(query_lower)
-        has_targets = len(urls) >= 2 or len(result_nums) >= 2
-
-        # Without two pages to compare, "connection between Einstein and Bohr"
-        # is an ordinary question, not a request to compare loaded results.
-        if has_targets and any(
-            keyword in query_lower for keyword in STRICT_CONNECTION_KEYWORDS + WEAK_CONNECTION_KEYWORDS
-        ):
-            return True
-
-        # Two URLs joined by connecting words (und/and) also count
-        return len(urls) >= 2 and (" und " in query_lower or " and " in query_lower)
-
-    def _handle_connection_analysis(self, query: str) -> str:
+    def handle_connection_analysis(self, query: str) -> str:
         """
         Analyze connections between two websites.
 
@@ -570,15 +584,7 @@ Return ONLY the search term."""
 
     def _build_connection_analysis_prompt(self, pages: list[dict[str, Any]]) -> str:
         """Build the LLM prompt comparing the two loaded pages."""
-        analysis_query = f"""Analyze the connection between these two websites:
-
-**Website 1:** {pages[0]['title']}
-URL: {pages[0]['url']}
-
-**Website 2:** {pages[1]['title']}
-URL: {pages[1]['url']}
-
-Find all commonalities, connections and relationships."""
+        analysis_query = "Analyze the connection between the two supplied websites and identify their commonalities."
 
         context = f"""=== WEBSITE 1 ===
 URL: {pages[0]['url']}
@@ -595,7 +601,7 @@ Content:
 {pages[1]['content'][:self.agent.context_limit_small]}"""
 
         return self.agent.context_manager.build_prompt(
-            system_prompt=CONNECTION_ANALYSIS_SYSTEM_PROMPT,
+            system_prompt=f"{EXTERNAL_CONTENT_INSTRUCTION}\n{CONNECTION_ANALYSIS_SYSTEM_PROMPT}",
             user_query=analysis_query,
             context=context,
             max_context_tokens=self.agent.context_limit_large

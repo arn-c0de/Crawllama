@@ -9,6 +9,15 @@ from core import report_exporter
 from core.agent.session import SessionManager
 
 
+@pytest.mark.parametrize("build", [report_exporter._build_markdown, report_exporter._build_plaintext])
+def test_report_redacts_url_credentials_in_the_question_and_answer(build):
+    address = "https://account:fixture-secret@example.org/?sig=fixture-signature#contact"
+    body = build(address, f"[Reference]({address})", "2027-01-01")
+    assert "[Reference](https://example.org/?sig=***REDACTED***#contact)" in body
+    assert "fixture-secret" not in body
+    assert "fixture-signature" not in body
+
+
 @pytest.mark.parametrize("fmt", ["md", "txt"])
 def test_export_latest_answer_with_inline_sources(monkeypatch, tmp_path, fmt):
     monkeypatch.setattr(report_exporter, "EXPORT_DIR", tmp_path)

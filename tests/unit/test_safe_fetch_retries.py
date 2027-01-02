@@ -147,7 +147,7 @@ def test_proxy_choice_reaches_transport(monkeypatch, host, expected_proxy):
     monkeypatch.setenv("NO_PROXY", "2001:db8::/32")
     monkeypatch.setenv("no_proxy", "2001:db8::/32")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/example-ca.pem")
-    monkeypatch.setattr("utils.safe_fetch.tor_mode.requests_proxies", lambda: {})
+    monkeypatch.setattr("utils.safe_fetch.tor_mode.requests_proxies", dict)
     monkeypatch.setattr("utils.safe_fetch.validate_url_ssrf_safe_pinned",
                         lambda *args, **kwargs: (True, "", "2001:db8::1"))
 

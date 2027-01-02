@@ -220,15 +220,6 @@ class PerformanceTracker:
             history = self._metrics.get(operation)
             return list(islice(reversed(history), limit)) if history else []
 
-    def get_operation_types(self) -> list[str]:
-        """Get list of all tracked operation types.
-        
-        Returns:
-            List of operation type names
-        """
-        with self._lock:
-            return list(self._metrics.keys())
-
 
 class PerformanceTimer:
     """Context manager for timing operations."""
@@ -245,7 +236,7 @@ class PerformanceTimer:
         self.tracker = tracker
         self.operation = operation
         self.details = details
-        self.start_time = None
+        self.start_time: float | None = None
         self.success = True
 
     def __enter__(self):
@@ -256,6 +247,8 @@ class PerformanceTimer:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Stop timing and record."""
+        if self.start_time is None:
+            raise RuntimeError("PerformanceTimer left without being entered")
         duration_ms = (time.perf_counter() - self.start_time) * 1000
         
         # Mark as failed if exception occurred

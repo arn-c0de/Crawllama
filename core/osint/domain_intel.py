@@ -16,6 +16,7 @@ import socket
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Any
 from urllib.parse import quote
 
 import requests
@@ -23,13 +24,15 @@ import requests
 from core.osint._common import (
     DNS_ATTEMPT_TIMEOUT,
     DNS_TIMEOUT,
-    IP_API_URL,
-    ip_api_geo,
+    IPWHOIS_URL,
+    ipwhois_network,
     reverse_dns,
     tor_blocks_local_lookup,
     weighted_confidence,
 )
+from utils.http_response import request_provider
 from utils.parallel_search import parallel_map
+from utils.tor_mode import is_tor_enabled
 from utils.validators import ascii_hostname, ip_block_reason, sanitize_for_logging, validate_url_ssrf_safe_pinned
 
 logger = logging.getLogger("crawllama")
@@ -39,10 +42,6 @@ _DOMAIN_SYNTAX_RE = re.compile(
     re.IGNORECASE
 )
 
-_GEO_API_URL = (
-    IP_API_URL
-    + "?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as"
-)
 _GEO_API_TIMEOUT = 5
 _DNS_TIMEOUT = DNS_TIMEOUT
 _SSL_PORT = 443
@@ -145,9 +144,9 @@ class DomainIntelligence:
             # No address checked: MX/TXT/NS lookups would still query the
             # local resolver for internal-only zones, so they are skipped too.
             if tor_blocks_local_lookup("local DNS analysis"):
-                results['errors'].append("Tor mode active - local DNS analysis skipped")
+                results['errors'].append("Outbound proxy configured - local DNS analysis skipped")
                 results['ssl_info'] = self._get_ssl_hints_unavailable(
-                    clean_domain, 'SSL port check skipped in Tor mode (raw sockets bypass the proxy)'
+                    clean_domain, 'SSL port check skipped while using a proxy'
                 )
             else:
                 results['errors'].append("No public address available - DNS analysis skipped")
@@ -170,6 +169,14 @@ class DomainIntelligence:
 
         logger.info(f"Domain analysis complete for {sanitize_for_logging(clean_domain, 'domain')}: {len(results['ips'])} IPs found")
         return results
+
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point."""
+        return self.analyze_domain(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.format_results(result)
 
     @staticmethod
     def _empty_analysis_results(domain: str) -> dict:
@@ -302,7 +309,7 @@ class DomainIntelligence:
         self,
         domain: str,
         record_type: str,
-        formatter: Callable[[object], str],
+        formatter: Callable[[Any], str],  # the rdata class depends on record_type
         unavailable: list[str] | None = None,
     ) -> list[str]:
         """Resolve a DNS record type via dnspython, formatting each answer.
@@ -366,29 +373,20 @@ class DomainIntelligence:
         return result[0] if result else None
 
     def _geolocate_ip(self, ip: str) -> dict:
-        """
-        Geolocate IP address using free services.
-
-        Uses ip-api.com free tier (non-commercial use).
-        Rate limit: 45 requests/minute.
-        """
-        geolocation = {'ip': ip, **dict.fromkeys(_GEO_KEYS)}
+        """Geolocate an IP address using the HTTPS lookup provider."""
+        geolocation = {'ip': ip, **dict.fromkeys(_GEO_KEYS), 'source': 'unavailable'}
 
         try:
-            response = requests.get(_GEO_API_URL.format(ip=ip), timeout=_GEO_API_TIMEOUT)
+            response = request_provider("GET", IPWHOIS_URL.format(ip=ip), timeout=_GEO_API_TIMEOUT)
             response.raise_for_status()
+            if response.status_code != 200:
+                return geolocation
             data = response.json()
-
-            if data.get('status') == 'success':
-                geolocation.update(ip_api_geo(data), source='ip-api.com')
-                logger.debug(f"Geolocation for {ip}: {data.get('city')}, {data.get('country')}")
-            else:
-                logger.warning(f"Geolocation API error: {data.get('message')}")
-
+            if isinstance(data, dict) and data.get('success') is True:
+                geolocation.update({key: data.get(key) for key in _GEO_KEYS})
+                geolocation.update(ipwhois_network(data), source='ipwho.is')
         except requests.RequestException as e:
-            logger.debug(f"Geolocation lookup failed for {ip}: {e}")
-            # Fallback: Basic info from IP
-            geolocation['source'] = 'unavailable'
+            logger.debug("Geolocation lookup failed (%s)", type(e).__name__)
 
         return geolocation
 
@@ -435,7 +433,10 @@ class DomainIntelligence:
         # Tor mode: a raw TCP connect bypasses the SOCKS proxy entirely
         # (direct packets + local DNS resolution of the domain). Skip it.
         if tor_blocks_local_lookup("raw-socket SSL port check"):
-            ssl_info['note'] = 'SSL port check skipped in Tor mode (raw sockets bypass the proxy)'
+            ssl_info['note'] = (
+                'SSL port check skipped in Tor mode while using a proxy'
+                if is_tor_enabled() else 'SSL port check skipped while using a proxy'
+            )
             return ssl_info
 
         # Quick check if port 443 is open

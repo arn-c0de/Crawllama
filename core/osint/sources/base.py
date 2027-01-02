@@ -12,6 +12,7 @@ from enum import Enum
 import requests
 
 from _version import __version__
+from utils.http_response import request_provider
 
 logger = logging.getLogger("crawllama")
 
@@ -24,13 +25,6 @@ class SourceType(str, Enum):
     API_FREE = "api_free"
     LOCAL_DB = "local_db"
     WEB_SCRAPE = "web_scrape"
-
-
-@dataclass
-class SourceHealth:
-    available: bool
-    last_error: str | None = None
-    response_time_ms: int | None = None
 
 
 @dataclass
@@ -138,7 +132,7 @@ class BreachSource(ABC):
 
     def _record_failure(self, reason: object) -> None:
         """Remember why the current query failed (see ``last_error``)."""
-        self.last_error = str(reason)
+        self.last_error = type(reason).__name__ if isinstance(reason, BaseException) else str(reason)
 
     def _response_ok(self, response, no_data_codes: tuple[int, ...] = (404,)) -> bool:
         """True for HTTP 200; ``no_data_codes`` mean "nothing found"; anything
@@ -153,24 +147,13 @@ class BreachSource(ABC):
         """Send the request, wait out the rate limit, return the response if usable.
 
         ``None`` means "no data" or a recorded failure (see ``_response_ok``).
-        ``requests.get``/``requests.post`` and ``time.sleep`` are looked up at
-        call time, so replacing them on the modules takes effect.
         """
-        response = getattr(requests, method)(url, **kwargs)
-        time.sleep(self.rate_limit_delay)
-        return response if self._response_ok(response) else None
-
-    def health_check(self) -> SourceHealth:
-        """Check source health. Never raises; returns unavailable on error."""
         try:
-            return self._health_check()
-        except Exception as exc:
-            logger.debug(f"Health check failed for '{self.name}': {exc}")
-            return SourceHealth(available=False, last_error=str(exc))
+            response = request_provider(method, url, **kwargs)
+        finally:
+            time.sleep(self.rate_limit_delay)
+        return response if self._response_ok(response) else None
 
     @abstractmethod
     def _query(self, email: str) -> list[BreachResult]:
         raise NotImplementedError
-
-    def _health_check(self) -> SourceHealth:
-        return SourceHealth(available=True)

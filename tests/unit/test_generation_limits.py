@@ -36,18 +36,15 @@ def test_cloud_message_budget_uses_request_limit(provider, limit):
     assert prompt.endswith("question")
 
 
-@pytest.mark.parametrize("mode", ["standard", "collected", "callback"])
+@pytest.mark.parametrize("mode", ["standard", "collected"])
 def test_local_budget_uses_effective_context_and_response_limits(mode):
     client = OllamaClient(num_ctx=200, max_tokens=50, max_requests_per_minute=0)
     client.session = Mock()
     response = client.session.post.return_value
     response.json.return_value = {"response": "ok"}
-    response.iter_lines.return_value = ['{"response":"ok","done":true}']
-    options = dict(prompt="x" * 600 + "question", system_prompt="rules", max_tokens=20, num_ctx=100)
-    if mode == "callback":
-        assert list(client.stream_generate(**options)) == ["ok"]
-    else:
-        assert client.generate(stream=mode == "collected", **options) == "ok"
+    response.iter_content.return_value = [b'{"response":"ok","done":true}\n']
+    options = {"prompt": "x" * 600 + "question", "system_prompt": "rules", "max_tokens": 20, "num_ctx": 100}
+    assert client.generate(stream=mode == "collected", **options) == "ok"
 
     body = client.session.post.call_args.kwargs["json"]
     assert len(body["prompt"]) + len(body["system"]) == 80 * CHARS_PER_TOKEN
@@ -105,3 +102,15 @@ def test_factory_resolves_configured_window_and_direct_overrides(provider, key, 
     cloud_llm_client.create_llm_client_from_config(config, context_window=512, max_tokens=201)
     assert factory.call_args.kwargs[key] == 512
     assert factory.call_args.kwargs["max_tokens"] == 201
+
+
+def test_reasoning_retry_also_covers_collected_streams():
+    client = OllamaClient(num_ctx=400, max_tokens=40, max_requests_per_minute=0)
+    client.session = Mock()
+    client.session.post.return_value.iter_content.side_effect = [
+        [b'{"response":"","thinking":"hmm"}\n{"response":"","done":true,"done_reason":"length"}\n'],
+        [b'{"response":"o"}\n{"response":"k","done":true,"done_reason":"stop"}\n'],
+    ]
+    assert client.generate("question", stream=True) == "ok"
+    budgets = [call.kwargs["json"]["options"]["num_predict"] for call in client.session.post.call_args_list]
+    assert budgets == [40, 80]

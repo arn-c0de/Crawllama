@@ -33,7 +33,7 @@ def test_bad_graph_result_returns_generic_failure(agent, final_state):
 
 @pytest.mark.parametrize("generations", [
     [None],
-    ["COMPLETE: NO", "   "],
+    ["COMPLETE: NO", None],
     ["COMPLETE: YES", LLM_FAILURE_ANSWER],
     ["COMPLETE: YES", "partial", {"bad": True}],
 ])
@@ -49,6 +49,26 @@ def test_failed_generation_never_leaves_a_partial_answer(agent, generations, mon
     assert result["error"] is True
     assert "partial" not in result["answer"]
     assert result["reasoning_path"] == ["Error: ValueError"]
+    agent._search_into_state.assert_called_once()
+
+
+@pytest.mark.parametrize(("generations", "answer"), [
+    (["", "answer", "COMPLETE: YES"], "answer"),
+    (["COMPLETE: NO", "  ", "answer", "COMPLETE: YES"], "answer"),
+    (["COMPLETE: YES", "answer", ""], "answer"),
+])
+def test_empty_decision_still_answers_from_the_evidence(agent, generations, answer, monkeypatch):
+    """Thinking models can spend the whole budget of a helper call and return nothing."""
+    agent.enable_critique = True
+    agent.confidence_threshold = .7
+    agent.llm = Mock()
+    agent.llm.generate.side_effect = generations
+    agent._truncate_context = Mock(return_value="context")
+    agent._search_into_state = Mock(return_value=True)
+    monkeypatch.setattr("core.langgraph_agent.consult_plugin_tools", lambda *_: None)
+    agent.graph = agent._build_graph()
+    result = agent.query("Question")
+    assert result["answer"] == answer and not result.get("error")
     agent._search_into_state.assert_called_once()
 
 

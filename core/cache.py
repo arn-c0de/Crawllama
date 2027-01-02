@@ -115,7 +115,8 @@ class CacheManager:
 
     @staticmethod
     def _emit_lookup(outcome: str, tier: str, key_hash: str) -> None:
-        telemetry.emit("cache.lookup", **{"outcome": outcome, "tier": tier, "arena.key_digest": key_hash[:12]})
+        attributes: dict[str, Any] = {"outcome": outcome, "tier": tier, "arena.key_digest": key_hash[:12]}
+        telemetry.emit("cache.lookup", **attributes)
 
     def get(self, key: str) -> Any:
         """

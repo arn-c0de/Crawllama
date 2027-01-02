@@ -14,11 +14,21 @@ from utils.private_files import RevisionConflict
 router = APIRouter()
 
 
+def _cache_operation(method_name: str):
+    cache = getattr(runtime.agent, "cache", None)
+    if cache:
+        return getattr(cache, method_name)()
+    return None
+
+
 async def _run_agent_session_op(method_name: str, principal_id: str):
     """Run an agent session method off the event loop, serialized with queries."""
     def operation():
         # Inspect the result while the principal's session is still attached.
         agent = runtime.agent
+        if agent is None:
+            # Shutdown released the agent while this operation was still queued.
+            raise HTTPException(status_code=503, detail="Agent is not available")
         result = getattr(agent, method_name)()
         if method_name == "save_session" and not result and agent.session.save_conflict:
             raise RevisionConflict("Session save conflict")
@@ -34,8 +44,8 @@ async def _run_agent_session_op(method_name: str, principal_id: str):
 async def clear_cache():
     """Clear application cache."""
     with http_errors("Failed to clear cache"):
-        if runtime.agent and runtime.agent.cache:
-            count = await runtime.run_agent_operation(runtime.agent.cache.clear)
+        count = await runtime.run_agent_operation(_cache_operation, "clear")
+        if count is not None:
             return {"status": "success", "message": f"Cache cleared ({count} entries)"}
         return {"status": "info", "message": "No cache to clear"}
 
@@ -44,8 +54,8 @@ async def clear_cache():
 async def cache_stats():
     """Get cache statistics."""
     with http_errors("Failed to get cache stats"):
-        if runtime.agent and runtime.agent.cache:
-            stats = await runtime.run_agent_operation(runtime.agent.cache.get_stats)
+        stats = await runtime.run_agent_diagnostic(_cache_operation, "get_stats")
+        if stats is not None:
             return {
                 "status": "success",
                 "data": stats
