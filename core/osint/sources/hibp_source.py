@@ -103,4 +103,3 @@ class HIBPBreachSource(BreachSource):
             is_sensitive=bool(breach.get("IsSensitive", False)),
             source="HaveIBeenPwned"
         )
-

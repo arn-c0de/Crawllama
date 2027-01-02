@@ -6,6 +6,7 @@ import pytest
 from core.agent.response_cache import cache_entry, restore_answer
 from core.agent.session import SessionManager
 from core.cache import CacheManager
+from core.llm_client import OllamaClient
 
 QUESTION = "explain how maple trees produce their sap"
 ANSWER = "The second study [2] describes the process."
@@ -148,6 +149,23 @@ def test_cache_follows_active_provider_and_model_across_restarts(make_agent, tmp
     assert ask("OLLAMA", "qwen3:8b", "unused") == ("first", True, 0)
     assert ask("ollama", "llama3:8b", "second") == ("second", False, 1)
     assert ask("groq", "llama3:8b", "third") == ("third", False, 1)
+
+
+def test_cache_follows_the_active_answer_review_policy(make_agent, tmp_path):
+    cache_dir = str(tmp_path / "cache")
+    permissive = make_agent(llm=OllamaClient(), cache=CacheManager(cache_dir))
+    permissive._dispatch_query = Mock(return_value="unchecked answer")
+    assert permissive.query(QUESTION, use_tools=False) == "unchecked answer"
+
+    client = OllamaClient()
+    client.enable_hallucination_detection({"warning_mode": "block"})
+    checked = make_agent(llm=client, cache=CacheManager(cache_dir))
+    checked._dispatch_query = Mock(return_value="checked answer")
+    assert checked.query(QUESTION, use_tools=False) == "checked answer"
+    assert not checked.last_query_cached
+    assert checked.query(QUESTION, use_tools=False) == "checked answer"
+    assert checked.last_query_cached
+    checked._dispatch_query.assert_called_once()
 
 
 @pytest.mark.parametrize(("setting", "value"), [

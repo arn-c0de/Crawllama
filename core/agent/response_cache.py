@@ -37,14 +37,16 @@ def needs_live_answer(query: str) -> bool:
 
 def response_key(
     query: str, namespace: str | None, tool_assisted: bool, model: tuple[str, str],
-    *, config: dict | None = None,
+    *, config: dict | None = None, review_settings: dict | None = None,
 ) -> str:
-    """Scope cached answers to the running model and effective web search settings."""
+    """Scope cached answers to the running model, answer review and web search settings."""
     settings = None
     if tool_assisted:
         config = config or {}
         settings = {**search_options(config), **compaction_limits(config.get("search", {}))}
-    return json.dumps(["agent-response-v5", namespace, tool_assisted, model, settings, query], sort_keys=True)
+    return json.dumps(
+        ["agent-response-v6", namespace, tool_assisted, model, review_settings, settings, query], sort_keys=True,
+    )
 
 
 def _copy_sources(rows: object) -> list[dict[str, str]] | None:

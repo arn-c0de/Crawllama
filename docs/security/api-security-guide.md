@@ -249,6 +249,8 @@ Set `CRAWLLAMA_DEV_MODE=true` and `SECURITY_STRICT_MODE=false` for local develop
 
 The shipped unit (`deployment/crawllama.service`) runs under the dedicated `crawllama` system user and group. Create that account before enabling the unit. Make the application and virtual environment readable and executable by the service account, with write access limited to `/opt/crawllama/data` and `/opt/crawllama/logs`. For an existing installation under `www-data`, migrate the ownership of those runtime directories during the service upgrade.
 
+Provision Python and the API dependencies from `/opt/crawllama` with `UV_PYTHON_INSTALL_DIR=/opt/crawllama/python uv sync --locked --extra api --managed-python`. The service uses `ProtectHome=true`, so the executable resolved by `readlink -f .venv/bin/python` must live in a location the service can read, such as `/opt/crawllama/python` or `/usr/bin`. If an existing virtual environment points into a home directory, move it aside and recreate it before starting the service.
+
 Set `CRAWLLAMA_API_KEY`, `RATE_LIMIT_SECRET`, a dedicated `HMAC_KEY` and any provider credentials in the root-owned, mode-0600 file `/etc/crawllama/crawllama.env`. The unit loads this file through systemd and disables loading the project's `.env`. The `HMAC_KEY` lets the service derive private identifiers without creating a key in the read-only installation directory. Preserve the existing HMAC key value during a migration when stored identifiers must remain stable. Keep development mode disabled. The unit uses route-template logging and serves `config.json` read-only. Edit it on the host and restart the service to apply changes.
 
 ## Examples

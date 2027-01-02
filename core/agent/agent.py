@@ -310,8 +310,14 @@ class SearchAgent:
         )
         if not cache_allowed:
             return False, ""
+        # A saved settings edit can precede the restart that activates it.
+        detector = getattr(self.llm, "hallu_detector", None)
+        review_settings = None
+        if getattr(self.llm, "hallu_enabled", False) is True and detector is not None:
+            review_settings = detector.config
         return True, response_key(
-            user_query, self.session.cache_namespace, tool_assisted, self._cache_model, config=self.config,
+            user_query, self.session.cache_namespace, tool_assisted, self._cache_model,
+            config=self.config, review_settings=review_settings,
         )
 
     def _uses_session_context(self, query: str, tool_assisted: bool) -> bool:

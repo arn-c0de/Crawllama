@@ -201,6 +201,7 @@ The [Adaptive Hopping System](ADAPTIVE_HOPS.md) selects the agent by query compl
 ### Web UI and Chats
 
 The web UI at `/` uses these endpoints. Chats belong to the calling principal.
+Run the web UI and `/chats` on a single API worker. Live answers, stream reconnections and stop requests use the same process. The bundled launcher uses one worker. For a custom deployment, use `uvicorn app:app --workers 1` and direct all chat requests to that instance.
 
 | Endpoint | Role | Purpose |
 |---|---|---|

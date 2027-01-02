@@ -1,7 +1,10 @@
 """API startup refuses unsafe configurations; optional components and settings changes fail soft."""
 import asyncio
 import json
+import runpy
+import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +17,18 @@ from utils.tor_mode import TorUnavailableError
 def no_bind_host(monkeypatch):
     for name in ("CRAWLLAMA_HOST", "HOST", "UVICORN_HOST"):
         monkeypatch.delenv(name, raising=False)
+
+
+def test_api_launcher_keeps_chats_on_one_worker(monkeypatch):
+    run = Mock()
+    monkeypatch.setattr("uvicorn.run", run)
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+
+    runpy.run_module("app", run_name="__main__")
+
+    run.assert_called_once()
+    assert run.call_args.kwargs["workers"] == 1
 
 
 # --- DEV_MODE and secrets ------------------------------------------------------

@@ -121,6 +121,8 @@ if __name__ == "__main__":
         "app:app",
         host=os.getenv("CRAWLLAMA_HOST") or os.getenv("HOST") or "127.0.0.1",
         port=int(os.getenv("CRAWLLAMA_PORT") or os.getenv("PORT") or "8000"),
+        # Chat generation and its live subscribers share process-local state.
+        workers=1,
         reload=False,
         # The application logs route templates. Uvicorn's access log also
         # includes raw paths and query strings, which may contain OSINT data.
