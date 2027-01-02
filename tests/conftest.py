@@ -39,6 +39,13 @@ def _default_dev_mode_off():
             os.environ["CRAWLLAMA_DEV_MODE"] = prev
 
 
+@pytest.fixture(autouse=True)
+def _no_model_probe(monkeypatch):
+    """Agents ask Ollama for the model's context limit; tests must not depend on a running one."""
+    monkeypatch.setattr("core.cloud_llm_client.model_context_limit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("cli.ollama.model_context_limit", lambda *_args, **_kwargs: None)
+
+
 @pytest.fixture
 def fake_redis_server():
     """A distinct in-memory database for each test, even with a fixed host."""

@@ -11,7 +11,13 @@ from rich.panel import Panel
 from _version import __version__ as VERSION
 from cli.config import active_config_path, save_config
 from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
-from cli.ollama import fetch_local_ollama_models, is_installed, with_default_tag
+from cli.ollama import (
+    SMALL_CONTEXT_WINDOW,
+    context_limits,
+    fetch_local_ollama_models,
+    is_installed,
+    with_default_tag,
+)
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.providers import configured_provider, valid_model_name
 from cli.settings_editor import edit_settings, show_settings
@@ -373,6 +379,14 @@ def _cmd_settings(agent: SearchAgent) -> str | None:
     return None
 
 
+def _context_note(limit: int | None) -> str:
+    """Context size behind a model name, highlighted if it is too small for web research."""
+    if limit is None:
+        return ""
+    color = "yellow" if limit < SMALL_CONTEXT_WINDOW else "dim"
+    return f" [{color}]({limit} tokens)[/{color}]"
+
+
 def _show_models(config: dict, provider: str, current: str) -> None:
     """``/model`` without a name: the active model and the installed Ollama models."""
     local = provider == "ollama"
@@ -381,8 +395,9 @@ def _show_models(config: dict, provider: str, current: str) -> None:
     console.print(f"[cyan]Model:[/cyan]    [bold]{escape(current)}[/bold]")
     if installed:
         current_tag = with_default_tag(current)
+        limits = context_limits(config, installed)
         lines = "\n".join(
-            f"  {'[green]*[/green]' if with_default_tag(m) == current_tag else ' '} {escape(m)}"
+            f"  {'[green]*[/green]' if with_default_tag(m) == current_tag else ' '} {escape(m)}{_context_note(limits.get(m))}"
             for m in installed
         )
         console.print(f"\n[bold cyan]Installed models:[/bold cyan]\n{lines}")
@@ -431,6 +446,12 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
     edited = {**agent.config, "llm": {**llm, "model": wanted}}
     if not _commit_settings(agent, edited):
         return None
+    limit = context_limits(edited, [wanted]).get(wanted) if local else None
+    if limit and limit < SMALL_CONTEXT_WINDOW:
+        console.print(
+            f"[yellow]This model reads at most {limit} tokens at once. "
+            "Long pages and many sources do not fit.[/yellow]"
+        )
     console.print(f"[green]Model changed: {escape(current)} → {escape(wanted)}. Agent is restarting...[/green]")
     return "restart"
 

@@ -16,7 +16,7 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 ```
 
 <details>
-<summary><strong>Documentation Status Overview (37 documents)</strong></summary>
+<summary><strong>Documentation Status Overview (38 documents)</strong></summary>
 
 | Document | Status | Version | Last Reviewed |
 |----------|--------|---------|---------------|
@@ -39,6 +39,7 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 | [guides/EXPORT_REPORT.md](guides/EXPORT_REPORT.md) | Current | v1.4.12 | 2027-01-01 |
 | [guides/HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md) | Current | v1.4.12 | 2027-01-01 |
 | [guides/LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md) | Current | v1.4.12 | 2027-01-01 |
+| [guides/MCP_SERVER.md](guides/MCP_SERVER.md) | Current | v1.4.12 | 2027-01-02 |
 | [guides/PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md) | Current | v1.4.12 | 2027-01-01 |
 | [guides/RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md) | Current | v1.4.12 | 2027-01-01 |
 | [guides/SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md) | Current | v1.4.12 | 2027-01-01 |
@@ -82,6 +83,7 @@ Feature-specific guides:
 - **[EXPORT_REPORT.md](guides/EXPORT_REPORT.md)** – Encrypted report export (`/export-report md|txt`)
 - **[HALLUCINATION_DETECTION.md](guides/HALLUCINATION_DETECTION.md)** – Hallucination detection & quality control (`core/hallu/`)
 - **[LANGGRAPH_GUIDE.md](guides/LANGGRAPH_GUIDE.md)** – Multi-hop reasoning with LangGraph
+- **[MCP_SERVER.md](guides/MCP_SERVER.md)** – Use the tools in Claude Code and other MCP clients
 - **[PLUGIN_TUTORIAL.md](guides/PLUGIN_TUTORIAL.md)** – Developing and securing plugins
 - **[RAG_ANALYSIS.md](guides/RAG_ANALYSIS.md)** – Local SQLite RAG implementation and architecture
 - **[SEARCH_IMPROVEMENTS.md](guides/SEARCH_IMPROVEMENTS.md)** – Search provider fallback, regional targeting & ranking profiles

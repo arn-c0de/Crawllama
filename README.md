@@ -93,9 +93,10 @@ For full platform instructions, disk space estimates, and troubleshooting, see [
 
 | Area | Highlights | Docs |
 |------|------------|------|
+| **MCP Server** | Web search, page/PDF reading, Wikipedia, local documents and OSINT lookups as tools for Claude Code and other MCP clients | [MCP_SERVER.md](docs/guides/MCP_SERVER.md) |
 | **Adaptive & Multi-Hop Agents** | Automatic `LOW / MID / HIGH` complexity routing, explicit search-intent floor (EN+DE), confidence escalation, resource-aware degradation, and 6-node LangGraph multi-hop reasoning | [ADAPTIVE_HOPS.md](docs/guides/ADAPTIVE_HOPS.md), [LANGGRAPH_GUIDE.md](docs/guides/LANGGRAPH_GUIDE.md) |
 | **OSINT Intelligence Suite** | Email + modular breach sources (`core/osint/sources/`), Phone (E.164, 11-country auto-region), IP (geolocation, ASN, Tor-guarded rDNS, VPN hints), Domain (DNS records, hosting location, port 443 check), 12-platform Social, and natural-language Company Intelligence | [OSINT_USAGE.md](docs/osint/OSINT_USAGE.md), [COMPANY_INTELLIGENCE.md](docs/osint/COMPANY_INTELLIGENCE.md) |
-| **Search, RAG & Memory** | DuckDuckGo + Brave/Serper fallback, regional/language targeting (`country:`, `lang:`, `region:`), ranking profiles (`auto`, `balanced`, `strict_factual`, `osint`), embedded SQLite RAG with weighted hybrid search, and persistent JSON OSINT memory | [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md), [RAG_ANALYSIS.md](docs/guides/RAG_ANALYSIS.md) |
+| **Search, RAG & Memory** | DuckDuckGo + Brave/Serper fallback, own SearXNG instance, PDF reading, regional/language targeting (`country:`, `lang:`, `region:`), ranking profiles (`auto`, `balanced`, `strict_factual`, `osint`), embedded SQLite RAG with weighted hybrid search, and persistent JSON OSINT memory | [SEARCH_IMPROVEMENTS.md](docs/guides/SEARCH_IMPROVEMENTS.md), [RAG_ANALYSIS.md](docs/guides/RAG_ANALYSIS.md) |
 | **Security & Anonymity** | Global fail-closed **Tor Mode** (`socks5h://`, remote DNS), SSRF-hardened `SafeFetcher` (IP-pinned + per-hop redirect checks), prompt-injection defense, Fernet-encrypted report exports (`/export-report`), allowlisted SHA-256-verified plugins, and hardened FastAPI RBAC/CSRF/audit logging | [TOR_MODE.md](docs/guides/TOR_MODE.md), [api-security-guide.md](docs/security/api-security-guide.md), [EXPORT_REPORT.md](docs/guides/EXPORT_REPORT.md) |
 | **Monitoring & Model Arena** | Rich live system monitor (`--monitor`), Tkinter GUI test dashboard (`--tests`), deterministic CI regression suites (`smoke`, `capabilities`), and live answer A/B evaluation (`answers` suite + `arena judge`) | [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md), [ARENA.md](docs/guides/ARENA.md) |
 | **Multi-Provider LLMs** | Local Ollama (`qwen3:8b`, `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`) plus optional OpenAI, Anthropic, and Groq switchable live via `/settings` | [CLOUD_LLM_INTEGRATION.md](docs/guides/CLOUD_LLM_INTEGRATION.md), [CLI_PROVIDER_SELECTION.md](docs/guides/CLI_PROVIDER_SELECTION.md) |
@@ -226,7 +227,6 @@ uv run python -m arena judge --before <run_a> --after <run_b> --gate
 ## Roadmap
 
 - [ ] **Company History Intelligence** — Wayback Machine change timelines ([design plan](docs/osint/COMPANY_HISTORY_PLAN.md))
-- [ ] **Web / Desktop GUI** (Streamlit / Gradio)
 - [ ] **GraphQL API** & Kubernetes deployment manifests
 - [ ] **Redis cache backend** for multi-worker deployments
 - [ ] **Voice interface**

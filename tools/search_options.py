@@ -8,6 +8,8 @@ from tools.search_ranking import DEFAULT_RANKING_PROFILE, DEFAULT_REGION
 
 logger = logging.getLogger("crawllama")
 DEFAULT_PROVIDERS = ("duckduckgo", "brave", "serper")
+# SearXNG has no public default: it needs the address of an instance (SEARXNG_URL)
+KNOWN_PROVIDERS = (*DEFAULT_PROVIDERS, "searxng")
 DEFAULT_TIMEOUT = 10
 
 
@@ -27,7 +29,7 @@ def provider_order(primary: str, fallbacks: list[str] | tuple[str, ...]) -> tupl
     order = []
     for value in (primary, *fallbacks):
         name = value.strip().lower() if isinstance(value, str) else ""
-        if name not in DEFAULT_PROVIDERS:
+        if name not in KNOWN_PROVIDERS:
             raise ValueError("Unknown web search provider")
         if name not in order:
             order.append(name)

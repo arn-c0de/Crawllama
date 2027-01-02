@@ -177,6 +177,7 @@ export const DE = {
     'What do you want to know from your documents?': 'Was möchtest du aus deinen Dokumenten wissen?', 'Answers only from the local documents': 'Antwortet nur aus den lokalen Dokumenten',
     'No documents yet.': 'Noch keine Dokumente.', '{n} characters': '{n} Zeichen', 'Passages: {n}': 'Abschnitte: {n}', '{text} (in my documents)': '{text} (in meinen Dokumenten)', 'Delete document?': 'Dokument löschen?', 'Document not found': 'Dokument nicht gefunden',
     'Adding {name}': 'Füge {name} hinzu', 'Documents added: {n}': 'Dokumente hinzugefügt: {n}', 'Choose text files or drop them here': 'Textdateien auswählen oder hier ablegen',
+    'This model reads at most {n} tokens at once. Long pages and many sources do not fit.': 'Dieses Modell liest höchstens {n} Tokens auf einmal. Lange Seiten und viele Quellen passen nicht hinein.',
     'They stay on this server. The same name replaces the earlier version.': 'Sie bleiben auf diesem Server. Derselbe Name ersetzt die frühere Fassung.',
     'Ask about them with + and "My documents", or mention "my documents" in a question. Everyone who uses this installation can do so.': 'Frage danach über + und „Meine Dokumente“, oder schreibe „in meinen Dokumenten“ in deine Frage. Das können alle, die diese Installation verwenden.',
     'Only text files can be added, for example TXT, Markdown, CSV or HTML. Save PDF and Office files as text first.': 'Es gehen nur Textdateien, zum Beispiel TXT, Markdown, CSV oder HTML. Speichere PDF- und Office-Dateien vorher als Text.',

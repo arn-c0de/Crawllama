@@ -14,6 +14,7 @@ This page lists the directories and the most important modules. Each module star
 Crawllama/
 ├── main.py                    # CLI entry point
 ├── app.py                     # FastAPI application entry point
+├── mcp_server.py              # MCP server (tools for Claude Code and other clients)
 ├── health-dashboard.py        # Health & test dashboard entry point
 ├── setup.sh / setup.bat       # Interactive setup (needs uv)
 ├── run.*, run_api.*, health-dashboard.*  # Launchers (.sh / .bat)

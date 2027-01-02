@@ -22,7 +22,7 @@ from api.routers.system import _uptime, system_metrics
 from api.security_config import _dev_bypass_allowed, env_true
 from api.webui_settings import describe, validated
 from api.worker_queue import run_serialized
-from cli.ollama import fetch_local_ollama_models, is_installed
+from cli.ollama import context_limits, fetch_local_ollama_models, is_installed
 from cli.plugin_commands import command_arguments
 from cli.providers import PROVIDERS, SUGGESTED_OLLAMA_MODELS, configured_provider
 from core.osint.compliance import OSINTCompliance
@@ -193,7 +193,9 @@ async def switch_model(request: ModelSwitch):
         if provider != current_provider:
             changes["provider"] = provider
         _apply({"llm": changes}, restart=True)
-        return {"provider": provider, "model": model}
+        # Lets the page warn about a model that cannot read much at once.
+        limit = context_limits(config, [model]).get(model) if provider == "ollama" else None
+        return {"provider": provider, "model": model, "context_limit": limit}
 
     with http_errors("Failed to switch the model"):
         return await runtime.run_agent_operation(switch)

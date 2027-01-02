@@ -6,7 +6,7 @@ Provider fallback, region targeting and result ranking of the web search. For re
 
 ## Provider Fallback
 
-CrawlLama asks `search.provider` first and then each entry in `search.fallback_providers` until one returns usable results. The default order is DuckDuckGo, Brave, Serper. Brave and Serper need an API key and are skipped without one. An unknown provider name in the configuration disables web search.
+CrawlLama asks `search.provider` first and then each entry in `search.fallback_providers` until one returns usable results. The default order is DuckDuckGo, Brave, Serper. Brave and Serper need an API key and are skipped without one. SearXNG is used only if it is named in the configuration, see [SearXNG](SEARCH_LIMITATIONS.md#searxng). An unknown provider name in the configuration disables web search.
 
 Results are checked for valid HTTP links, deduplicated, filtered against the domain blacklist (`data/blacklist.txt`) and cleaned of prompt-injection text. If all results are filtered out, the next provider is tried.
 

@@ -17,6 +17,7 @@ from core.model_registry import (
     get_model_context_window,
     provider_name,
 )
+from core.ollama_http import model_context_limit
 from core.ollama_response import retry_budget
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget, redact_message_urls
 from utils.sanitize import redact_urls_in_text
@@ -418,8 +419,11 @@ def create_budgeted_llm_client(llm_config: dict[str, Any]) -> BudgetedLLM:
     """
     provider = llm_config.get("provider", "ollama")
     model_name = llm_config.get("model") or default_model_for(provider)
+    model_limit = None
+    if provider_name(provider) == "ollama":
+        model_limit = model_context_limit(llm_config.get("base_url", DEFAULT_OLLAMA_BASE_URL), model_name)
     context_window, safe_max_tokens, response_reserve = compute_token_budgets(
-        llm_config, provider, model_name
+        llm_config, provider, model_name, model_limit
     )
     client = create_llm_client_from_config(
         llm_config,

@@ -15,6 +15,7 @@ Tor mode (off by default, `utils/tor_mode.py`) routes the built-in web clients t
 - **Fail-closed startup:** the CLI and API verify the connection through `https://check.torproject.org/api/ip`. If Tor is unreachable or the traffic does not leave through a Tor exit, startup aborts. There is no fallback to a direct connection, neither at startup nor for later requests.
 - **No local DNS leaks:** hostnames are resolved at the Tor exit (`socks5h://`, `rdns=True`). Lookups that cannot use the proxy are skipped: SSRF pre-resolution, MX checks, DNS analysis of domains, reverse DNS and the port 443 check.
 - **Local connections:** the Ollama client can connect directly to `localhost` and literal loopback, private LAN and link-local addresses. The API requires Redis on a loopback address or Unix socket in Tor mode.
+- **SearXNG:** a local instance is skipped unless `SEARXNG_USES_TOR=true` is set, because it contacts the search engines itself. See [SearXNG](SEARCH_LIMITATIONS.md#searxng).
 - **Model Arena:** live drivers and networked judges verify Tor before making requests. Use the Anthropic API or an OpenAI-compatible endpoint for judging in Tor mode. The Claude Code CLI backend and live comparisons across historical checkouts are unavailable in Tor mode.
 
 **Effect on results:** domain and email reports contain less data, because their DNS sections are skipped. An email domain whose MX check was skipped is not reported as existing.

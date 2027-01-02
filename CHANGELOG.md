@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **MCP server** (`mcp_server.py`, extra `mcp`): web search, page reading, Wikipedia, local documents and OSINT lookups as tools for Claude Code and other MCP clients. Settings, Tor mode, OSINT terms and hourly limits apply as in the CLI. See the [MCP guide](docs/guides/MCP_SERVER.md).
+- **PDF files on the web**: the page reader reads PDF files with text, in the agents and the MCP server. Parsing runs in a separate process with time and memory limits. Scanned PDFs need OCR first.
+- **SearXNG** as search provider: set `SEARXNG_URL` and `search.provider`. In Tor mode a local instance is used only if `SEARXNG_USES_TOR=true` confirms that it uses Tor. See [Search limitations](docs/guides/SEARCH_LIMITATIONS.md#searxng).
 - **Web UI**: the page at `/` is now a full chat app. It keeps many chats (full-text search, rename, pin, delete, export), shows the answer while an Ollama model writes it, with a stop button that takes effect at once, sources, answer details and report export, and lets you edit or repeat questions. Model switch, settings, memory, plugins, status, cache and restart are available from menus and `Ctrl+K`; the CLI's `/commands` work in the message box. Open tabs stay in sync, and the tab title shows answers finished in the background. English and German, light and dark, desktop and phone.
 - **API for the web UI**: `/chats` (saved chats per principal, answers streamed as progress events) and `/webui` (state, models, settings, restart, plugin commands; changes need the admin role). See the [API guide](docs/guides/API_USAGE.md#web-ui-and-chats).
 - **Local documents in the web UI**: add text files by file picker or drag and drop, list and delete them, and ask about them with + > *My documents*. Until now documents could only be added from Python. API: `/documents` (admin role). Document hits now reach the model with up to 800 characters instead of 300, the passages behind an answer can be opened below it, and the search also works in *Without web* mode. Document questions have their own prompt, so small models no longer turn file names into web links
@@ -38,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Questions about chosen sources** (CLI, API and web UI): `sources 1, 3: who runs the company?` answers the question from these pages. Before, the question was ignored and the pages were only summarized.
 
 ### Changed
+- A `context_window` larger than the Ollama model supports is reduced to its limit. Before, Ollama silently cut long prompts. `/model` lists the limits, and switching to a model below 8192 tokens shows a warning.
 - Questions about local documents find passages with the exact file name, setting or version in the question (`breach_index.db`, `TOR_MODE`, `3.14`).
 - **Document search in other languages**: `rag.ollama_embedding_model` uses an installed Ollama model such as `qwen3-embedding:0.6b` instead of the built-in English one. `/settings` asks for it and tests it before storing it. If the model does not answer, searches and uploads say so instead of blaming the index. See the [RAG guide](docs/guides/RAG_ANALYSIS.md#search-in-other-languages).
 - Tables, code and link lists in newly uploaded documents are stored in smaller passages, because the model did not read the end of long ones. Documents uploaded earlier keep working; upload them again to benefit.

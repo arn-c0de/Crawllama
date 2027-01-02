@@ -262,10 +262,16 @@ export function isCurrentModel(name, info) {
     return info.provider === 'ollama' ? tagged(name) === tagged(info.model) : name === info.model;
 }
 
+/** Below this, search results, pages and the chat hardly fit into one request. */
+const SMALL_CONTEXT = 8192;
+
 export async function switchModel(app, model, provider) {
     try {
-        await busy(t('Switching to {model}', {model}), () => api.post('/webui/model', {model, provider}));
+        const {context_limit: limit} = await busy(t('Switching to {model}', {model}), () => api.post('/webui/model', {model, provider}));
         toast(t('Now using {model}', {model}));
+        if (limit && limit < SMALL_CONTEXT) {
+            toast(t('This model reads at most {n} tokens at once. Long pages and many sources do not fit.', {n: formatNumber(limit)}), 'error');
+        }
         return true;
     } catch (error) {
         toast(error.message, 'error');

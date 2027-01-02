@@ -27,7 +27,7 @@ from tools.search_ranking import (
 from utils import tor_mode
 from utils.content_sanitizer import filter_prompt_injection
 from utils.domain_blacklist import filter_safe_urls
-from utils.http_response import request_provider
+from utils.http_response import PROVIDER_BODY_LIMIT, NoRedirectSession, read_response_body, request_provider
 from utils.parallel_search import parallel_map
 from utils.patterns import unique_by_url
 from utils.proxy_validator import ProxyValidator, remote_dns_proxy
@@ -72,12 +72,18 @@ class DDGS(_DDGS):
         return None
 
 
+class SearchSetupError(ValueError):
+    """A provider is not set up correctly. The message names no address or query."""
+
+
 def _describe_error(exc: BaseException) -> str:
     """Exception text that is safe to log.
 
     The message of a requests/DDGS error contains the request URL and with it
     the user's search query (``...?q=<query>``), which must not reach the log.
     """
+    if isinstance(exc, SearchSetupError):
+        return str(exc)
     status = getattr(getattr(exc, "response", None), "status_code", None)
     return f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
 
@@ -577,6 +583,75 @@ def serper_search(
     )
 
 
+def _searxng_endpoint(address: str) -> str:
+    """Search address of the configured instance. Queries leave the local network only encrypted."""
+    parts = urlsplit(address.strip())
+    host = parts.hostname or ""
+    local = tor_mode.is_local_bypass_host(host)
+    if not host or parts.username is not None or parts.query or parts.fragment or (
+        parts.scheme != "https" and not (parts.scheme == "http" and local)
+    ):
+        raise SearchSetupError("SEARXNG_URL must be an HTTPS address, or HTTP in the local network")
+    # A local instance is reached directly and then asks the search engines over its own connection.
+    if local and tor_mode.is_tor_enabled() and os.getenv("SEARXNG_USES_TOR", "").strip().lower() not in ("1", "true"):
+        raise SearchSetupError("Tor mode skips the local SearXNG instance unless SEARXNG_USES_TOR=true confirms it uses Tor")
+    return f"{address.strip().rstrip('/')}/search"
+
+
+def _searxng_request(endpoint: str, params: dict[str, str | int], timeout: float) -> requests.Response:
+    """Ask the instance, without a proxy if it runs in the local network."""
+    if not tor_mode.is_local_bypass_host(urlsplit(endpoint).hostname or ""):
+        return request_provider("GET", endpoint, params=params, timeout=timeout)
+    with _DirectSession() as session, session.get(
+        endpoint, params=params, timeout=timeout, allow_redirects=False, stream=True
+    ) as response:
+        response._content = read_response_body(
+            response, PROVIDER_BODY_LIMIT, requests.RequestException("SearXNG response exceeds size limit")
+        )
+        return response
+
+
+class _DirectSession(NoRedirectSession):
+    def merge_environment_settings(self, url, proxies, stream, verify, cert):
+        settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
+        settings["proxies"] = {}
+        return settings
+
+
+def _searxng_preferences(region: str | None, safesearch: str | None) -> dict[str, str | int]:
+    level = _SAFESEARCH_LEVELS.get(str(safesearch or "moderate").strip().lower(), "moderate")
+    params: dict[str, str | int] = {"safesearch": ("off", "moderate", "strict").index(level)}
+    if codes := _region_codes(region):
+        params["language"] = f"{codes[1].partition('-')[0]}-{codes[0].upper()}"
+    return params
+
+
+def searxng_search(
+    query: str | _ResolvedQuery,
+    max_results: int = 3,
+    ranking_profile: str = DEFAULT_RANKING_PROFILE,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    region: str | None = None,
+    safesearch: str | None = None,
+) -> list[dict[str, str]]:
+    """Search with the SearXNG instance at ``SEARXNG_URL``. It must allow the JSON format."""
+    def send(address: str, cleaned_query: str) -> requests.Response:
+        response = _searxng_request(
+            _searxng_endpoint(address),
+            {"q": cleaned_query, "format": "json", **_searxng_preferences(region, safesearch)},
+            timeout,
+        )
+        if response.status_code == 403:
+            logger.error("SearXNG refused the request. Add 'json' to search.formats in its settings.yml.")
+        return response
+
+    return _run_api_search(
+        "SearXNG", "SEARXNG_URL", query, max_results, None, ranking_profile,
+        send=send, extract_items=lambda body: body.get("results", []), url_key="url", snippet_key="content",
+    )
+
+
 def _supplement_missing_domains(
     results: list[dict[str, str]],
     domain_candidates: list[str],
@@ -654,6 +729,10 @@ def search_with_fallback(
                 results = _duckduckgo_search(resolved, max_results, safesearch, timeout)
             elif name == "brave":
                 results = brave_search(
+                    resolved, max_results, timeout=timeout, region=resolved.region, safesearch=safesearch,
+                )
+            elif name == "searxng":
+                results = searxng_search(
                     resolved, max_results, timeout=timeout, region=resolved.region, safesearch=safesearch,
                 )
             else:

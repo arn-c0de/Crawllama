@@ -113,8 +113,13 @@ def compute_token_budgets(
     llm_config: dict[str, Any],
     provider: str,
     model_name: str,
+    model_limit: int | None = None,
 ) -> tuple[int, int, int]:
     """Derive safe token budgets from an ``llm`` config section and the model window.
+
+    Args:
+        model_limit: largest window the model supports, if known. A larger
+            configured or registered window is reduced to it.
 
     Returns:
         ``(context_window, safe_max_tokens, response_reserve)``: the model's
@@ -129,6 +134,13 @@ def compute_token_budgets(
         provider,
         context_window_override if context_window_override > 0 else None,
     )
+
+    if model_limit and context_window > model_limit:
+        logger.warning(
+            "Model '%s' supports a context window of %d tokens. Using that instead of %d.",
+            model_name, model_limit, context_window,
+        )
+        context_window = model_limit
 
     if context_window < 2:
         raise ValueError("Context window needs room for both input and output")
