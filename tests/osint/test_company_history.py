@@ -57,6 +57,13 @@ class FakeArchive:
         return WaybackProvider(FakeFetcher(json.dumps([["timestamp"], ["20050101000000"], ["20050201000000"], ["20070101000000"]]))).coverage(domain)
 
 
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    waited = []
+    monkeypatch.setattr(company_history.time, "sleep", waited.append)
+    return waited
+
+
 def history(pages, **options):
     return CompanyHistoryIntelligence({}, provider=FakeArchive(pages), live_fetcher=FakeFetcher(missing=True), **options)
 
@@ -236,6 +243,24 @@ def test_a_repeated_query_asks_the_archive_nothing(tmp_path):
     assert len(intel.provider.requests) == asked
     assert intel.list_coverage("Example", "example.com") == intel.list_coverage("Example", "example.com")
     assert all("<html" not in path.read_text() for path in tmp_path.glob("*.json"))
+
+
+def test_failed_versions_are_tried_once_more_in_order(pauses):
+    intel = history({(year, HOME): page(f"Acme {year}") for year in (2005, 2006, 2007)})
+    fetch, failures = intel.provider.fetch_snapshot, [None]
+
+    def flaky(snapshot):
+        return failures.pop() if snapshot.timestamp.startswith("2006") and failures else fetch(snapshot)
+
+    intel.provider.fetch_snapshot = flaky
+    data = intel.analyze("Example", "example.com", 2005, 2007)
+    assert [version["date"][:4] for version in data["versions"]] == ["2005", "2006", "2007"]
+    assert data["skipped"] == 0 and len(pauses) == 1
+
+
+def test_menus_before_html5_are_found():
+    html = "<title>x</title><ul id='main-nav'><li><a href='/p'>Products</a></ul><div class='topmenu'><a href='/s'>Support</a></div><p class='navy'><a href='/o'>Other</a></p>"
+    assert extract_page(html, "example.com")["menu"] == ["Products", "Support"]
 
 
 def test_the_time_limit_is_reported(monkeypatch):

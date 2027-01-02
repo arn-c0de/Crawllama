@@ -24,6 +24,9 @@ _DOMAIN_RE = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.
 _MAX_COVERAGE_ROWS = 15_000
 _MAX_YEAR_ROWS = 100
 _TIMEOUT_SECONDS = 30
+# The archive drops connections of clients that ask too fast, for a short time
+_REQUESTS_PER_SECOND = 0.5
+RETRY_PAUSE_SECONDS = 15
 _NO_ACCESS = "The Wayback Machine did not answer or does not allow this request. Try again later."
 _TOR_HINT = " Tor mode is on, and the archive may not answer requests from Tor."
 
@@ -104,7 +107,10 @@ class WaybackProvider:
     name = "web.archive.org"
 
     def __init__(self, fetcher: SafeFetcher | None = None, *, max_page_mb: int = 2):
-        self._fetcher = fetcher or SafeFetcher(allowed_domains={self.name}, requests_per_second=1.0)
+        self._fetcher = fetcher or SafeFetcher(
+            allowed_domains={self.name}, requests_per_second=_REQUESTS_PER_SECOND,
+            circuit_breaker_timeout=RETRY_PAUSE_SECONDS,
+        )
         self._max_page_mb = max_page_mb
 
     def list_snapshots(self, domain: str, from_year: int | None = None, to_year: int | None = None) -> list[Snapshot]:

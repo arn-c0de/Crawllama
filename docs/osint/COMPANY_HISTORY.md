@@ -43,7 +43,7 @@ An entry of `timeline`:
 2. At most 12 versions are loaded, evenly spread and always with the first and the last. Each may add one linked imprint or about page on the same domain.
 3. `CompanyHistoryIntelligence` in `core/osint/company_history.py` extracts the facts and compares each version with the one before. If the range reaches the current year, today's website is the last version.
 
-Requests to the archive go only to `web.archive.org`, one per second, and respect its `robots.txt`. A lookup starts no new request after 120 seconds and reports the versions it left out. Lists and extracted facts are cached (`cache.ttl_hours`), never the HTML. Archive lookups count towards `osint.general_osint_limit`.
+Requests to the archive go only to `web.archive.org`, one every two seconds, and respect its `robots.txt`. Versions that fail are tried once more after a pause. Repeating a lookup loads only what is still missing. A lookup starts no new request after 120 seconds and reports the versions it left out. Lists and extracted facts are cached (`cache.ttl_hours`), never the HTML. Archive lookups count towards `osint.general_osint_limit`.
 
 ## Limits
 

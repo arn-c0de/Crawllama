@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 
 from core.osint.archive_provider import (
     FIRST_ARCHIVE_YEAR,
+    RETRY_PAUSE_SECONDS,
     ArchiveCoverage,
     ArchiveError,
     ArchiveProvider,
@@ -38,9 +39,10 @@ _MAX_ITEMS = 40
 _MAX_TEXT = 120
 _MAX_PAGE_TEXT = 60_000
 _LISTED_ITEMS = 5
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 _LINKED_PAGE_RE = re.compile(r"impressum|imprint|legal[\s_-]?notice|about|über[\s_-]?uns|ueber[\s_-]?uns|management", re.IGNORECASE)
+_MENU_NAME_RE = re.compile(r"(?:^|[-_])(?:main|top|site|primary)?(?:nav|menu|navigation|navbar)(?:$|[-_])", re.IGNORECASE)
 # Pages with legal details first, they name the managers as well
 _LEGAL_PAGE_RE = re.compile(r"impressum|imprint|legal", re.IGNORECASE)
 _ROLES = {
@@ -117,6 +119,13 @@ def _leaders(text: str) -> list[str]:
     return _limited(f"{_ROLES[role.lower()]}: {_plain(name, 60)}" for role, name in found)
 
 
+def _menus(soup) -> list:
+    """Menus of a page. Before HTML5 only an id or a class told them apart."""
+    return soup.find_all(["nav", "menu"])[:5] or [
+        *soup.find_all(id=_MENU_NAME_RE)[:3], *soup.find_all(class_=_MENU_NAME_RE)[:3],
+    ]
+
+
 def extract_page(html: str, domain: str) -> dict[str, Any]:
     """The comparable facts of one page. Only these are kept, never the HTML."""
     soup = parse_html(html)
@@ -124,7 +133,7 @@ def extract_page(html: str, domain: str) -> dict[str, Any]:
     canonical_host = url_host(str(canonical.get("href") or "")).removeprefix("www.") if canonical else ""
     menu = [
         _plain(link.get_text(" "), 40)
-        for area in soup.find_all(["nav", "menu"])[:5] for link in area.find_all("a")[:_MAX_ITEMS]
+        for area in _menus(soup) for link in area.find_all("a")[:_MAX_ITEMS]
     ]
     contact = get_text_cleaner().extract_contact_info(soup)
     title = _plain(soup.title.get_text(" ")) if soup.title else ""
@@ -344,14 +353,26 @@ class CompanyHistoryIntelligence:
 
     def _load(self, snapshots: list[Snapshot], domain: str, deadline: float) -> tuple[list[_Version], int]:
         """Extract the versions until the time is up; the number left out is reported."""
-        versions = []
-        for snapshot in snapshots:
-            if time.monotonic() >= deadline:
-                logger.info("Company history stopped at its time limit")
-                break
-            page = self._cached(f"page:{snapshot.raw_url}", lambda item=snapshot: self._extract_snapshot(item, domain))
-            if page is not None:
-                versions.append(_Version(snapshot.date, snapshot.archive_url, page))
+        loaded: dict[Snapshot, dict[str, Any]] = {}
+        for attempt in range(2):
+            missing = [snapshot for snapshot in snapshots if snapshot not in loaded]
+            if attempt and missing:
+                # The archive refuses connections for a short time after many requests
+                if time.monotonic() + RETRY_PAUSE_SECONDS >= deadline:
+                    break
+                time.sleep(RETRY_PAUSE_SECONDS + 1)
+            for snapshot in missing:
+                if time.monotonic() >= deadline:
+                    logger.info("Company history stopped at its time limit")
+                    break
+                page = self._cached(
+                    f"page:{snapshot.raw_url}", lambda item=snapshot: self._extract_snapshot(item, domain)
+                )
+                if page is not None:
+                    loaded[snapshot] = page
+        versions = [
+            _Version(snapshot.date, snapshot.archive_url, loaded[snapshot]) for snapshot in snapshots if snapshot in loaded
+        ]
         return versions, len(snapshots) - len(versions)
 
     def _extract_snapshot(self, snapshot: Snapshot, domain: str) -> dict[str, Any] | None:
