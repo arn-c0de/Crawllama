@@ -17,6 +17,7 @@ from core.model_registry import (
     get_model_context_window,
     provider_name,
 )
+from core.ollama_limits import supported_window
 from core.ollama_response import retry_budget
 from core.prompt_budget import compute_token_budgets, fit_messages_to_budget, redact_message_urls
 from utils.sanitize import redact_urls_in_text
@@ -346,11 +347,14 @@ def create_llm_client_from_config(
     temperature = llm_config.get("temperature", 0.7)
     if context_window is None:
         context_window = llm_config.get("context_window") or None
+    requested = context_window
+    if provider == "ollama" and context_window:
+        context_window = supported_window(llm_config.get("base_url"), model, context_window)
     if max_tokens is None:
         max_tokens = llm_config.get("max_tokens", 4096)
-        if context_window and max_tokens >= context_window:
+        if context_window and (max_tokens >= context_window or context_window != requested):
             _, max_tokens, _ = compute_token_budgets(
-                {**llm_config, "context_window": context_window}, provider, model
+                {**llm_config, "context_window": requested}, provider, model
             )
 
     if provider == "ollama":

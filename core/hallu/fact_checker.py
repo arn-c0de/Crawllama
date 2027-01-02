@@ -1,11 +1,15 @@
 """Fact checking against Wikipedia / web search for hallucination detection."""
 import logging
 import re
-from difflib import SequenceMatcher
 from typing import Any
 
 from core.hallu.cache import LRUCache
-from core.hallu.constants import FACT_CHECK_STOP_WORDS, WIKIPEDIA_SIMILARITY_THRESHOLD
+from core.hallu.constants import (
+    FACT_CHECK_STOP_WORDS,
+    GERMAN_SHARED_WORDS,
+    GERMAN_STOP_WORDS,
+    WIKIPEDIA_SUPPORT_THRESHOLD,
+)
 from utils.parallel_search import parallel_map
 from utils.wikimedia import wiki_best_match
 
@@ -14,6 +18,33 @@ logger = logging.getLogger("crawllama")
 # Article lookups per claim, and lookups sent to Wikipedia at the same time
 _TERMS_PER_CLAIM = 2
 _PARALLEL_LOOKUPS = 5
+# The most the API returns. Dates and sizes are rarely in the first 300 characters.
+_INTRODUCTION_CHARS = 1200
+
+_IGNORED_WORDS = FACT_CHECK_STOP_WORDS | GERMAN_STOP_WORDS | GERMAN_SHARED_WORDS
+_WORD = re.compile(r"[^\W\d_]{3,}")
+# "Albert Einstein", "Eiffelturm": one or more capitalized words in a row
+_NAME = re.compile(r"\b[^\W\d_a-zäöüß][^\W\d_]{2,}(?:[ -][^\W\d_a-zäöüß][^\W\d_]{2,}){0,3}\b")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# Compared word beginning, so that "gebaut" and "Gebäude" differ but "Turms" and "Turm" agree
+_STEM_CHARS = 5
+
+
+def _language(claim: str) -> str:
+    """Wikipedia language of a claim: German or English."""
+    words = re.findall(r"[^\W\d_]+", claim.lower())
+    german = sum(word in GERMAN_STOP_WORDS or any(char in "äöüß" for char in word) for word in words)
+    english = sum(word in FACT_CHECK_STOP_WORDS - GERMAN_SHARED_WORDS for word in words)
+    return "de" if german > english else "en"
+
+
+def _stems(text: str) -> set[str]:
+    return {word[:_STEM_CHARS] for word in _WORD.findall(text.lower()) if word not in _IGNORED_WORDS}
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers without thousands separators: "1.000" and "1,000" are the same."""
+    return {re.sub(r"[.,](?=\d{3}\b)", "", number).replace(",", ".") for number in _NUMBER.findall(text)}
 
 
 class FactChecker:
@@ -80,7 +111,9 @@ class FactChecker:
 
         The articles for all terms of all claims are fetched together.
         """
-        terms = [self._extract_key_terms(claim)[:_TERMS_PER_CLAIM] for claim in claims]
+        terms = [
+            [(_language(claim), term) for term in self._extract_key_terms(claim)[:_TERMS_PER_CLAIM]] for claim in claims
+        ]
         entries = self._wikipedia_entries(list(dict.fromkeys(term for found in terms for term in found)))
         results = []
         for claim, found in zip(claims, terms, strict=True):
@@ -89,30 +122,37 @@ class FactChecker:
             results.append(match or {**self._unverified_result(), "checked": bool(articles)})
         return results
 
-    def _wikipedia_entries(self, terms: list[str]) -> dict[str, dict[str, Any] | None]:
-        """Cached entries of *terms*; missing ones are fetched in parallel."""
-        entries = {term: self.cache.get(term) for term in terms}
+    def _wikipedia_entries(self, terms: list[tuple[str, str]]) -> dict[tuple[str, str], dict[str, Any] | None]:
+        """Cached entries of ``(language, term)``; missing ones are fetched in parallel."""
+        entries = {term: self.cache.get(":".join(term)) for term in terms}
         missing = [term for term, entry in entries.items() if entry is None]
         if missing:
-            fetched = parallel_map(self._fetch_wikipedia_entry, missing, max_workers=_PARALLEL_LOOKUPS)
+            # One limit for all lookups: an answer must not wait through several timeouts
+            fetched = parallel_map(
+                self._fetch_wikipedia_entry, missing, max_workers=_PARALLEL_LOOKUPS, timeout=self.wikipedia_timeout,
+            )
             for term, entry in zip(missing, fetched, strict=True):
                 entries[term] = entry
                 if entry is not None:
-                    self.cache.set(term, entry)
+                    self.cache.set(":".join(term), entry)
         return entries
 
     def _match_cached_entry(self, claim: str, cached: dict[str, Any]) -> dict[str, Any] | None:
-        """Verify claim against a cached Wikipedia entry, if similar enough."""
-        similarity = self._calculate_similarity(claim.lower(), cached["content"].lower())
-        if similarity <= WIKIPEDIA_SIMILARITY_THRESHOLD:
+        """Verify claim against a cached Wikipedia entry, if it supports the claim."""
+        support = self._support(claim, f"{cached['title']} {cached['content']}")
+        if support < WIKIPEDIA_SUPPORT_THRESHOLD:
             return None
-        return self._verified_result(cached["title"], cached["url"], similarity)
+        return self._verified_result(cached["title"], cached["url"], support)
 
-    def _fetch_wikipedia_entry(self, term: str) -> dict[str, Any] | None:
+    def _fetch_wikipedia_entry(self, key: tuple[str, str]) -> dict[str, Any] | None:
+        """Introduction of the article about a term; None if the best hit is about something else."""
+        language, term = key
         try:
-            page = wiki_best_match(term, characters=300, timeout=self.wikipedia_timeout)
-            if page and page.content and not page.disambiguation:
-                return {"content": page.content[:300], "url": page.url, "title": page.title}
+            page = wiki_best_match(
+                term, lang=language, characters=_INTRODUCTION_CHARS, timeout=self.wikipedia_timeout,
+            )
+            if page and page.content and not page.disambiguation and _stems(term) & _stems(page.title):
+                return {"content": page.content[:_INTRODUCTION_CHARS], "url": page.url, "title": page.title}
         except Exception as e:
             logger.debug("Wikipedia fact check failed (%s)", type(e).__name__)
         return None
@@ -144,17 +184,35 @@ class FactChecker:
         return self._unverified_result()
 
     def _extract_key_terms(self, text: str) -> list[str]:
-        """Extract key terms from text for fact checking."""
-        # Extract words (letters of any alphabet, 3+ chars)
-        words = re.findall(r'\b[^\W\d_]{3,}\b', text.lower())
+        """Terms to look up, the most specific first: names, then the longest other words."""
+        # Unique and in text order, so that equally long terms are picked the
+        # same way in every process
+        names = list(dict.fromkeys(filter(None, map(self._without_article, _NAME.findall(text)))))
+        # A multi-word name says more than a single capitalized word, which in
+        # German can be any noun.
+        names.sort(key=lambda name: (len(_WORD.findall(name)), len(name)), reverse=True)
+        if names:
+            return names
+        words = [word for word in _WORD.findall(text.lower()) if word not in _IGNORED_WORDS]
+        return sorted(dict.fromkeys(words), key=len, reverse=True)
 
-        # Filter out stop words and get unique terms in text order, so that
-        # equally long terms are picked the same way in every process
-        key_terms = list(dict.fromkeys(word for word in words if word not in FACT_CHECK_STOP_WORDS))
+    @staticmethod
+    def _without_article(name: str) -> str:
+        """"Der Eiffelturm" at the start of a sentence is looked up as "Eiffelturm"."""
+        while name and name.split()[0].lower() in _IGNORED_WORDS:
+            name = name.partition(" ")[2]
+        return name
 
-        # Sort by length (longer terms often more specific)
-        return sorted(key_terms, key=len, reverse=True)
-    
-    def _calculate_similarity(self, text1: str, text2: str) -> float:
-        """Calculate text similarity score."""
-        return SequenceMatcher(None, text1, text2).ratio()
+    @staticmethod
+    def _support(claim: str, article: str) -> float:
+        """Share of the claim's words and numbers that the article contains.
+
+        0 if it has numbers and none of them is in the article: then the same
+        topic is no confirmation.
+        """
+        numbers = _numbers(claim)
+        known_numbers = numbers & _numbers(article)
+        words = _stems(claim)
+        if numbers and not known_numbers or not (numbers or words):
+            return 0.0
+        return (len(words & _stems(article)) + len(known_numbers)) / (len(words) + len(numbers))

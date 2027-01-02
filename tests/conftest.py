@@ -39,6 +39,16 @@ def _default_dev_mode_off():
             os.environ["CRAWLLAMA_DEV_MODE"] = prev
 
 
+@pytest.fixture(autouse=True)
+def _no_ollama_lookup(monkeypatch):
+    """Token budgets must not depend on the models installed on the test machine."""
+    from core import ollama_limits
+
+    monkeypatch.setattr(ollama_limits, "_read_limit", lambda base_url, model: None)
+    monkeypatch.setattr(ollama_limits, "_known", {})
+    monkeypatch.setattr(ollama_limits, "_failed", {})
+
+
 @pytest.fixture
 def fake_redis_server():
     """A distinct in-memory database for each test, even with a fixed host."""

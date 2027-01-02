@@ -232,7 +232,7 @@ def parallel_map(
     func: Callable[[Any], Any],
     items: list[Any],
     max_workers: int = 4,
-    timeout: int | None = None
+    timeout: float | None = None
 ) -> list[Any]:
     """
     Simple parallel map operation.

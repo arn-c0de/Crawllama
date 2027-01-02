@@ -19,6 +19,7 @@ from typing import Any
 from core.llm_client import OllamaClient
 from core.memory_store import MemoryStore, get_memory_store
 from core.model_registry import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
+from core.ollama_limits import supported_window
 from core.osint import (
     DomainIntelligence,
     EmailIntelligence,
@@ -680,7 +681,10 @@ def osint_search(query: str, config: dict | None = None) -> str:
     llm = OllamaClient(
         base_url=llm_config.get('base_url', DEFAULT_OLLAMA_BASE_URL),
         model=llm_config.get('model', DEFAULT_OLLAMA_MODEL),
-        num_ctx=llm_config.get('context_window') or 0,  # a different window reloads the model
+        # a different window reloads the model
+        num_ctx=supported_window(
+            llm_config.get('base_url'), llm_config.get('model', DEFAULT_OLLAMA_MODEL), llm_config.get('context_window') or 0,
+        ),
         **{key: llm_config[key] for key in ('keep_alive', 'unload_on_exit') if key in llm_config},
     )
     osint = OSINTTool(llm, config)

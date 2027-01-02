@@ -8,7 +8,8 @@ actual question last, so keeping head and tail preserves the question.
 import logging
 from typing import Any
 
-from core.model_registry import get_model_context_window
+from core.model_registry import get_model_context_window, provider_name
+from core.ollama_limits import supported_window
 from utils.sanitize import redact_urls_in_text
 from utils.tokens import CHARS_PER_TOKEN
 
@@ -118,7 +119,8 @@ def compute_token_budgets(
 
     Returns:
         ``(context_window, safe_max_tokens, response_reserve)``: the model's
-        context window (``llm.context_window`` overrides the registry when > 0),
+        context window (``llm.context_window`` overrides the registry when > 0,
+        and an installed Ollama model never gets more than it supports),
         the generation budget clamped to fit that window, and the share of the
         window to keep free for the response when sizing prompt context.
     """
@@ -130,11 +132,23 @@ def compute_token_budgets(
         context_window_override if context_window_override > 0 else None,
     )
 
+    requested = context_window
+    if provider_name(provider) == "ollama":
+        context_window = supported_window(llm_config.get("base_url"), model_name, context_window)
+
     if context_window < 2:
         raise ValueError("Context window needs room for both input and output")
     # The usual minimum output allowance cannot consume the entire window.
     minimum_output = min(64, max(1, context_window // 2))
     safe_max_tokens = min(configured_max_tokens, max(minimum_output, context_window - 512))
+    if context_window < requested:
+        # The answer length was chosen for the larger window. Left at nearly
+        # the whole smaller one, it would push out instructions and sources.
+        safe_max_tokens = min(safe_max_tokens, max(minimum_output, context_window // 4))
+        logger.warning(
+            "Model %s supports %d context tokens, not the configured %d. Using %d.",
+            model_name, context_window, requested, context_window,
+        )
     if safe_max_tokens < configured_max_tokens:
         logger.warning(
             "Configured llm.max_tokens=%d exceeds safe generation budget for model window=%d. "
@@ -145,5 +159,7 @@ def compute_token_budgets(
         )
 
     response_reserve = default_response_reserve(context_window, safe_max_tokens)
+    if context_window < requested:
+        response_reserve = max(response_reserve, safe_max_tokens)
 
     return context_window, safe_max_tokens, response_reserve
