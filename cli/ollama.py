@@ -58,6 +58,29 @@ def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
         return [], failure_message(e)
 
 
+def ollama_catalog(config: dict) -> tuple[dict[str, dict], str]:
+    """Installed models by name, each with its size in bytes and the capabilities Ollama reports."""
+    try:
+        payload = _ollama_get_json(ollama_base_url(config.get("llm", {})), "/api/tags", _OLLAMA_LIST_TIMEOUT)
+        names = _ollama_model_names(payload)
+    except Exception as e:
+        return {}, failure_message(e)
+    rows = {}
+    for row in payload["models"]:
+        for key in ("name", "model"):
+            if isinstance(row, dict) and isinstance(row.get(key), str):
+                rows.setdefault(row[key].strip(), row)
+    catalog = {}
+    for name in names:
+        size, capabilities = rows[name].get("size"), rows[name].get("capabilities")
+        catalog[name] = {
+            "size": size if type(size) is int and size > 0 else None,
+            # Left out by older Ollama versions
+            "capabilities": [c for c in capabilities if isinstance(c, str)] if isinstance(capabilities, list) else [],
+        }
+    return catalog, ""
+
+
 def with_default_tag(model: str) -> str:
     """Ollama lists "llama3.1" as "llama3.1:latest"."""
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"

@@ -129,6 +129,15 @@ def test_list_models_keeps_valid_names_when_some_entries_are_incomplete(monkeypa
     assert bootstrap.fetch_local_ollama_models({}) == (["A", "B"], "")
 
 
+def test_catalog_tolerates_missing_details(monkeypatch):
+    payload = {"models": [None, {"name": " A ", "size": 5, "capabilities": ["vision", 1]}, {"model": "B", "size": "x"}]}
+    monkeypatch.setattr(ollama, "_ollama_get_json", lambda *args: payload)
+    assert ollama.ollama_catalog({}) == (
+        {"A": {"size": 5, "capabilities": ["vision"]}, "B": {"size": None, "capabilities": []}}, "")
+    monkeypatch.setattr(ollama, "_ollama_get_json", lambda *args: {"models": None})
+    assert ollama.ollama_catalog({})[0] == {}
+
+
 def test_registry_port_is_not_a_model_tag():
     assert ollama.with_default_tag("host:1234/org/model") == "host:1234/org/model:latest"
     assert ollama.with_default_tag("host:1234/org/model:v2") == "host:1234/org/model:v2"

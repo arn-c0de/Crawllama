@@ -140,6 +140,11 @@ export const DE = {
     'All providers and models': 'Alle Anbieter und Modelle', 'Model settings': 'Modell-Einstellungen', 'Free model memory': 'Modellspeicher freigeben', 'Unloads the Ollama model from RAM and VRAM': 'Entlädt das Ollama-Modell aus RAM und VRAM',
     'Model unloaded. The next question loads it again.': 'Modell entladen. Die nächste Frage lädt es wieder.', 'Runs on your own hardware': 'Läuft auf deiner eigenen Hardware', 'Cloud, requests leave this computer': 'Cloud, Anfragen verlassen diesen Rechner',
     'Needs {name} in the .env file on the server.': 'Benötigt {name} in der .env-Datei auf dem Server.', 'No Ollama models installed. Run: ollama pull {model}': 'Keine Ollama-Modelle installiert. Führe aus: ollama pull {model}',
+    'OSINT': 'OSINT', 'Code': 'Code', 'Reasoning': 'Denken', 'Images': 'Bilder', 'Fast': 'Schnell', 'All-round': 'Allround', 'Slow here': 'Hier langsam', 'Show only': 'Nur anzeigen',
+    'Probably does not fit into the graphics memory. Part of it then runs on the processor, which is much slower.': 'Passt wahrscheinlich nicht in den Grafikspeicher. Ein Teil läuft dann auf dem Prozessor, das ist viel langsamer.',
+    'Uncensored: rarely refuses research about people and companies': 'Unzensiert: lehnt Recherchen zu Personen und Firmen selten ab', 'Trained for programming': 'Fürs Programmieren trainiert',
+    'Thinks before it answers: better for hard questions, but slower': 'Denkt vor der Antwort nach: besser bei schweren Fragen, aber langsamer', 'The model understands images. CrawlLama only sends it text.': 'Das Modell versteht Bilder. CrawlLama schickt ihm nur Text.',
+    'Small model: quick answers, less knowledge': 'Kleines Modell: schnelle Antworten, weniger Wissen', 'For everyday questions and research': 'Für alltägliche Fragen und Recherchen',
     'Other model name': 'Anderer Modellname', 'Switching to {model}': 'Wechsle zu {model}', 'Now using {model}': '{model} ist jetzt aktiv', 'Running answers finish first. This can take a moment.': 'Laufende Antworten werden zuerst beendet. Das kann einen Moment dauern.',
     // settings
     'Applying settings': 'Einstellungen werden übernommen', 'Settings saved': 'Einstellungen gespeichert', 'Saved to config.json. The agent restarts with the new values.': 'Wird in config.json gespeichert. Der Agent startet mit den neuen Werten neu.',

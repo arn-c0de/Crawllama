@@ -71,6 +71,21 @@ footer.dialog-foot { padding: 0 1.3rem 1.2rem; }
 .model-list { display: grid; gap: 2px; }
 .model { display: flex; align-items: center; justify-content: space-between; min-height: 38px; padding: 0 .7rem; border-radius: var(--radius); overflow-wrap: anywhere; }
 .model:hover:not(:disabled) { background: var(--hover); }
+.model-entry { flex: 1; display: grid; gap: .2rem; min-width: 0; padding: .3rem 0; text-align: left; }
+.model-labels { display: flex; flex-wrap: wrap; gap: .25rem; }
+.model-label { display: inline-flex; align-items: center; gap: .25rem; padding: 0 .4rem; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); font-size: .75rem; font-weight: 400; line-height: 1.5; white-space: nowrap; }
+.model-label .icon { flex: none; width: 13px; height: 13px; color: var(--accent); }
+.model-label.osint { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.model-label.osint .icon { color: inherit; }
+.model-labels small { align-self: center; margin-left: .15rem; color: var(--muted); font-size: .75rem; font-weight: 400; }
+.model-label.slow .icon { color: var(--danger); }
+.model-filters { display: flex; flex-wrap: wrap; gap: .3rem; }
+.model-picker:not(.full) .model-filters { padding: .5rem .65rem .1rem; }
+.model-filters .model-label { min-height: 26px; }
+.model-filters .model-label:hover { background: var(--hover); color: var(--text); }
+.model-filters .model-label.osint { background: none; color: var(--muted); }
+.model-filters .model-label[aria-pressed="true"] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.model-filters .model-label[aria-pressed="true"] .icon { color: inherit; }
 .model[aria-current] { background: var(--soft); font-weight: 600; }
 .memory-list { display: grid; gap: 1.1rem; }
 .memory-list h3 { display: flex; align-items: center; }

@@ -30,15 +30,16 @@ from api.routers.system import _uptime, system_metrics
 from api.security_config import _dev_bypass_allowed, env_true
 from api.webui_settings import describe, validated
 from api.worker_queue import run_serialized
-from cli.ollama import fetch_local_ollama_models, is_installed
+from cli.ollama import fetch_local_ollama_models, is_installed, ollama_catalog
 from cli.plugin_commands import command_arguments
-from cli.providers import PROVIDERS, SUGGESTED_OLLAMA_MODELS, configured_provider
+from cli.providers import PROVIDERS, SUGGESTED_OLLAMA_MODELS, configured_provider, ollama_base_url
 from core.osint.compliance import OSINTCompliance
 from core.plugins import get_plugin_manager
 from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
 from core.rbac_manager import Role
 from utils.config_file import ConfigConflict
 from utils.patterns import strip_control_chars
+from utils.validators import is_loopback_host, url_host
 
 logger = logging.getLogger("crawllama")
 router = APIRouter(prefix="/webui", tags=["webui"])
@@ -143,12 +144,15 @@ async def accept_osint_terms():
 async def list_models():
     """Current model, installed Ollama models and the known providers (``/model``)."""
     with http_errors("Failed to list models"):
-        installed, error = await asyncio.to_thread(fetch_local_ollama_models, config)
+        catalog, error = await asyncio.to_thread(ollama_catalog, config)
+        # Embedding models cannot answer questions.
+        answering = {name: info for name, info in catalog.items() if "embed" not in name.lower()}
         return {
             "provider": configured_provider(config),
             "model": str(config.get("llm", {}).get("model") or ""),
-            # Embedding models cannot answer questions.
-            "installed": [name for name in installed if "embed" not in name.lower()],
+            "installed": list(answering),
+            "details": answering,
+            "gpu_memory_gb": _gpu_memory_gb(),
             "error": error,
             "providers": [{
                 "name": provider.name,
@@ -159,6 +163,16 @@ async def list_models():
                 "ready": not provider.needs_api_key or bool(os.getenv(provider.api_key_env)),
             } for provider in PROVIDERS.values()],
         }
+
+
+def _gpu_memory_gb() -> float | None:
+    """Graphics memory available to Ollama; None if unknown or if Ollama runs on another computer."""
+    metrics = runtime.system_monitor.get_latest_metrics() if runtime.system_monitor else None
+    try:
+        local = is_loopback_host(url_host(ollama_base_url(config.get("llm", {}))))
+    except ValueError:
+        local = False
+    return (sum(metrics.gpu_memory_total) or None) if metrics and local else None
 
 
 def _hinted(provider) -> list[str]:

@@ -399,9 +399,24 @@ def test_read_only_deployments_refuse_settings(admin, config_file, monkeypatch):
 
 
 def test_model_list_hides_embedding_models(admin, config_file, monkeypatch):
-    monkeypatch.setattr(webui, "fetch_local_ollama_models", lambda _config: (["llama3.1:8b", "nomic-embed-text:latest"], None))
-    assert admin("GET", "/webui/models").json()["installed"] == ["llama3.1:8b"]
+    monkeypatch.setattr(webui, "fetch_local_ollama_models", lambda _config: (["llama3.1:8b"], None))
+    details = {"size": 4_900_000_000, "capabilities": ["completion"]}
+    monkeypatch.setattr(webui, "ollama_catalog", lambda _config: ({"llama3.1:8b": details, "nomic-embed-text:latest": {}}, ""))
+    listed = admin("GET", "/webui/models").json()
+    assert listed["installed"] == ["llama3.1:8b"] and listed["details"] == {"llama3.1:8b": details}
     assert admin("POST", "/webui/model", {"model": "missing:1b"}).status_code == 400
+
+
+@pytest.mark.parametrize(("url", "memory", "expected"), [
+    ("http://127.0.0.1:11434", [10.0], 10.0),
+    ("http://127.0.0.1:11434", [], None),
+    ("http://192.168.1.5:11434", [10.0], None),  # the graphics card of this computer says nothing about that one
+])
+def test_graphics_memory_is_only_reported_for_ollama_on_this_computer(monkeypatch, url, memory, expected):
+    monkeypatch.setattr(webui, "config", {"llm": {"base_url": url}})
+    metrics = SimpleNamespace(gpu_memory_total=memory)
+    monkeypatch.setattr(runtime, "system_monitor", SimpleNamespace(get_latest_metrics=lambda: metrics))
+    assert webui._gpu_memory_gb() == expected
 
 
 def test_model_unload_resolves_live_agent_after_restart(admin, config_file, monkeypatch):

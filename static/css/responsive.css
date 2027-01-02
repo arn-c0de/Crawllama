@@ -44,6 +44,7 @@
     .palette kbd { display: none; }
     .source-tools .icon-button { width: 40px; height: 40px; }
     .source-card a { display: inline-block; margin-block: -.4rem; padding-block: .4rem; }
+    .model-filters .model-label { min-height: 36px; padding: 0 .6rem; }
     .chat-list a, .menu-item, .new-chat, .model-fold { min-height: 44px; }
 }
 /* The setting of the page: "Subtle" keeps only what reports progress. */

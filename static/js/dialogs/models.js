@@ -2,6 +2,7 @@
 import {api} from '../api.js';
 import {h, icon, toast} from '../dom.js';
 import {t} from '../i18n.js';
+import {FILTERS, labelBadges, modelLabels, modelSize} from '../model-labels.js';
 import {openDialog} from '../overlays.js';
 import {submitButton} from '../widgets.js';
 import {busy, fill} from './common.js';
@@ -32,12 +33,14 @@ export function modelPicker(info, pick, {full = false} = {}) {
         const label = providerLabel(provider.name);
         const rows = modelNames(provider, info).map(name => {
             const current = active && isCurrentModel(name, info);
+            const details = local ? info.details?.[name] : undefined;
+            const labels = modelLabels(name, details, info.gpu_memory_gb);
             const node = h('button', {
                 type: 'button', class: full ? 'model' : 'menu-item', role: full ? null : 'menuitem',
                 'aria-current': current ? 'true' : null, disabled: !provider.ready || (full && current),
                 onclick: () => pick(name, provider.name, current),
-            }, h('span', {class: 'menu-text'}, name), current && icon('check'));
-            return {node, text: `${label} ${name}`.toLowerCase(), usable: provider.ready && !current};
+            }, h('span', {class: 'model-entry'}, h('span', {class: 'menu-text'}, name), labelBadges(labels, modelSize(details?.size))), current && icon('check'));
+            return {node, labels, text: [label, name, ...labels.map(item => item.text())].join(' ').toLowerCase(), usable: provider.ready && !current};
         });
         const other = h('input', {type: 'text', required: true, placeholder: t('Other model name'), 'aria-label': t('Other model name'), spellcheck: 'false'});
         // Everything that is not a model: hidden while searching.
@@ -60,35 +63,48 @@ export function modelPicker(info, pick, {full = false} = {}) {
         };
         show(open);
         const node = h('section', {class: 'provider'}, h(full ? 'h3' : 'div', {class: 'provider-head'}, fold || title), body);
-        return {node, rows, notes, filter(words) {
+        return {node, rows, notes, filter(words, wanted) {
             let found = 0;
             for (const row of rows) {
-                const hit = words.every(word => row.text.includes(word));
+                const hit = words.every(word => row.text.includes(word)) && (!wanted || row.labels.some(item => item.id === wanted));
                 row.node.hidden = !hit;
                 found += hit;
             }
-            for (const note of notes) note.hidden = words.length > 0;
-            node.hidden = words.length > 0 && !found;
-            show(words.length ? found > 0 : open);
+            const filtering = words.length > 0 || Boolean(wanted);
+            for (const note of notes) note.hidden = filtering;
+            node.hidden = filtering && !found;
+            show(filtering ? found > 0 : open);
             return found;
         }};
     });
     const nothing = h('p', {class: 'model-note', role: 'status'}, t('Nothing found'));
     nothing.hidden = true;
+    let wanted = null; // the label chosen as a filter
+    const update = () => {
+        const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+        const found = groups.reduce((sum, group) => sum + group.filter(words, wanted), 0);
+        nothing.hidden = found > 0 || !(words.length || wanted);
+    };
+    const used = FILTERS.filter(label => groups.some(group => group.rows.some(row => row.labels.includes(label))));
+    const filters = used.map(label => h('button', {
+        type: 'button', class: `model-label ${label.id}`, title: label.hint(), 'aria-pressed': 'false',
+        onclick: () => {
+            wanted = wanted === label.id ? null : label.id;
+            used.forEach(({id}, index) => filters[index].setAttribute('aria-pressed', String(id === wanted)));
+            update();
+        },
+    }, icon(label.icon), label.text()));
     const search = h('input', {
         type: 'search', class: 'model-search', placeholder: t('Search models'), 'aria-label': t('Search models'), spellcheck: 'false', autocomplete: 'off',
-        oninput: () => {
-            const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
-            const found = groups.reduce((sum, group) => sum + group.filter(words), 0);
-            nothing.hidden = !words.length || found > 0;
-        },
+        oninput: update,
         onkeydown: event => {
             if (event.key !== 'Enter' || event.isComposing) return;
             event.preventDefault();
             if (search.value.trim()) groups.flatMap(group => group.rows).find(row => row.usable && !row.node.hidden)?.node.click();
         },
     });
-    return h('div', {class: `model-picker ${full ? 'full' : ''}`.trim()}, search, groups.map(group => group.node), nothing);
+    return h('div', {class: `model-picker ${full ? 'full' : ''}`.trim()}, search,
+        filters.length > 1 && h('div', {class: 'model-filters', role: 'group', 'aria-label': t('Show only')}, filters), groups.map(group => group.node), nothing);
 }
 
 export async function switchModel(app, model, provider) {

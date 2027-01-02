@@ -221,7 +221,7 @@ Run the web UI and `/chats` on a single API worker. Live answers, stream reconne
 | `GET /webui/state` | any | Role, model and version for the page |
 | `POST /webui/login`, `DELETE /webui/login` | any | Keep this browser signed in for 30 days, or sign it out |
 | `GET /webui/system` | any | Load of the computer and uptime; does not wait for an answer in progress |
-| `GET /webui/models`, `POST /webui/model` | admin | List or switch models |
+| `GET /webui/models`, `POST /webui/model` | admin | List models (installed ones with size and capabilities) or switch |
 | `POST /webui/model/unload` | admin | Free the memory of the Ollama model |
 | `GET /webui/settings`, `PUT /webui/settings` | admin | Read or change settings in `config.json` |
 | `POST /webui/restart` | admin | Load `config.json` again and restart agents and plugins |

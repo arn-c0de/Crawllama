@@ -308,6 +308,45 @@ test('the model list folds providers without a key and filters by every word', a
     assert.equal(picker.childNodes.at(-1).hidden, true);
 });
 
+test('models are labelled by what they are good for, and the labels can be searched', async t => {
+    fakeDocument(t);
+    const {modelLabels} = await load('model-labels.js');
+    const {modelPicker} = await load('dialogs/models.js');
+    for (const [name, ids] of Object.entries({
+        'wizardlm-uncensored:13b': 'osint', 'dolphin-phi:2.7b': 'osint fast', 'hf.co/x/Qwen3.5-9B-Uncensored-Heretic-GGUF:Q4_K_M': 'osint reasoning',
+        'qwen2.5-coder:7b': 'code', 'starcoder:15b': 'code', 'qwen3-coder:30b': 'code', 'qwen2.5vl:7b': 'vision',
+        'qwen3:4b': 'reasoning fast', 'qwen3:30b': 'reasoning', 'llama3.1:8b': 'allround', 'llama-3.1-8b-instant': 'fast',
+        'openai/gpt-oss-20b': 'reasoning', 'gpt-4o': 'allround', 'gpt-4o-mini': 'fast', 'gemini-pro': 'allround', 'claude-haiku-4-5': 'fast',
+    })) assert.equal(modelLabels(name).map(label => label.id).join(' '), ids, name);
+
+    const installed = ['llama3.1:8b', 'wizardlm-uncensored:13b'];
+    const picked = [];
+    const picker = modelPicker({
+        provider: 'ollama', model: 'llama3.1:8b', installed, error: '', providers: [{name: 'ollama', ready: true, suggestions: []}],
+    }, name => picked.push(name));
+    const [search] = all(picker, 'INPUT');
+    search.value = 'osint';
+    search.fire('input');
+    search.fire('keydown', {key: 'Enter'});
+    assert.deepEqual(picked, ['wizardlm-uncensored:13b']);
+
+    // Clicking a label shows only its models, a second click all of them.
+    search.value = '';
+    search.fire('input');
+    const shown = () => all(picker, 'BUTTON').filter(node => node.className === 'menu-item' && !node.hidden).length;
+    const filter = all(picker, 'BUTTON').find(node => node.className === 'model-label osint');
+    filter.click();
+    assert.deepEqual([shown(), filter.getAttribute('aria-pressed')], [1, 'true']);
+    filter.click();
+    assert.deepEqual([shown(), filter.getAttribute('aria-pressed')], [2, 'false']);
+
+    const ids = (...model) => modelLabels(...model).map(label => label.id).join(' ');
+    assert.equal(ids('mine', {size: 5e9, capabilities: ['thinking', 'vision']}, 10), 'reasoning vision');
+    assert.equal(ids('wizardlm-uncensored:13b', {size: 7.4e9}, 10), 'osint slow');
+    assert.equal(ids('llama3.1:8b', {size: 4.9e9}, 10), 'allround');
+    assert.equal(ids('llama3.1:70b', {size: 40e9}, null), 'allround', 'unknown graphics memory');
+});
+
 test('the message box is redrawn without a tool field', () => {
     // Without a tool both ids are undefined: the missing field must not be read.
     const source = fs.readFileSync(path.join(scripts, 'chat/composer.js'), 'utf8');

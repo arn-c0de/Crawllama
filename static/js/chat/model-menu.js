@@ -4,6 +4,7 @@ import {loading} from '../dialogs/common.js';
 import {modelPicker, switchModel} from '../dialogs/models.js';
 import {h, icon, toast} from '../dom.js';
 import {t} from '../i18n.js';
+import {modelLabels} from '../model-labels.js';
 import {closeMenu, showMenu} from '../overlays.js';
 import {touchScreen} from '../widgets.js';
 import {app} from './state.js';
@@ -14,7 +15,7 @@ export function modelButton(attributes = {}, options = {}) {
     const node = h('button', {
         type: 'button', class: 'model-button', title: t('Switch model'), 'aria-haspopup': 'menu', disabled: !state.is_admin,
         onclick: () => modelMenu(node, options), ...attributes,
-    }, h('span', {}, state.model || t('No model')), state.is_admin && icon('chevron'));
+    }, state.model && icon(modelLabels(state.model)[0].icon), h('span', {}, state.model || t('No model')), state.is_admin && icon('chevron'));
     return node;
 }
 
