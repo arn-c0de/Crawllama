@@ -8,6 +8,8 @@ Supports operators like:
 - filetype:pdf
 - email:test@example.com
 - phone:"+49 123 456789"
+- company-history:"Example Corp" from:2015 to:2026
+- archive-coverage:"Example Corp"
 """
 
 import logging
@@ -54,6 +56,10 @@ _REPR_OPERATOR_FIELDS = (
     ('domain', False),
     ('ip', False),
     ('username', False),
+    ('company_history', True),
+    ('archive_coverage', True),
+    ('year_from', False),
+    ('year_to', False),
     ('country', False),
     ('lang', False),
     ('region', False),
@@ -75,6 +81,10 @@ class SearchQuery:
     domain: str | None = None
     ip: str | None = None
     username: str | None = None
+    company_history: str | None = None
+    archive_coverage: str | None = None
+    year_from: int | None = None  # only with company_history
+    year_to: int | None = None
     country: str | None = None
     lang: str | None = None
     region: str | None = None
@@ -138,6 +148,10 @@ class OSINTQueryParser:
             r'(?<![\w-])username:(?:(?<=^username:)\s+(?=\S+$))?'
             r'([^\s,;]+(?:(?:\s*[,;]\s*[^\s,;:]+)+(?=\s*$|\s+\w+:))?)[,;]*'
         ),
+        'company_history': r'(?<![\w-])company-history:(?:"([^"]+)"|([^\s"]+))',
+        'archive_coverage': r'(?<![\w-])archive-coverage:(?:"([^"]+)"|([^\s"]+))',
+        'year_from': r'(?<![\w-])from:(\d{4})(?!\S)',
+        'year_to': r'(?<![\w-])to:(\d{4})(?!\S)',
         'country': r'(?<![\w-])country:([^\s]+)',
         'lang': r'(?<![\w-])lang:([^\s]+)',
         'region': r'(?<![\w-])region:([^\s]+)',
@@ -191,6 +205,7 @@ class OSINTQueryParser:
         # IMPORTANT: Parse memory operators FIRST (forget, remember, recall)
         # These need priority because they can contain other operator keywords like "email:" or "phone:"
         remaining = self._extract_memory_operators(parsed, remaining)
+        remaining = self._extract_history_operators(parsed, remaining)
 
         remaining = self._extract_plain_operator(parsed, 'site', remaining)
         remaining = self._extract_plain_operator(parsed, 'inurl', remaining)
@@ -257,6 +272,18 @@ class OSINTQueryParser:
         if forget_type:
             parsed.forget_type, parsed.forget_value = forget_type, forget_value
 
+        return remaining
+
+    def _extract_history_operators(self, parsed: SearchQuery, remaining: str) -> str:
+        """Extract the archive lookups. "from:" and "to:" are ordinary words without them."""
+        remaining = self._extract_quoted_operator(parsed, 'company_history', remaining)
+        remaining = self._extract_quoted_operator(parsed, 'archive_coverage', remaining)
+        if parsed.company_history:
+            for name in ('year_from', 'year_to'):
+                match = self._search_operator(name, remaining)
+                if match:
+                    setattr(parsed, name, int(match.group(1)))
+                    remaining = _cut(remaining, match)
         return remaining
 
     def _extract_plain_operator(self, parsed: SearchQuery, name: str, remaining: str) -> str:

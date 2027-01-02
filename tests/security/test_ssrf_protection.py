@@ -265,7 +265,8 @@ class TestDNSRebindingDetection:
         is_safe, error = validate_url_ssrf_safe("http://example.com/", check_dns_rebinding=True)
         assert is_safe
         assert error is None
-        mock_sleep.assert_called_once_with(0.1)
+        # time.sleep is patched for the whole process: ignore the polling of other threads
+        assert [call.args for call in mock_sleep.call_args_list].count((0.1,)) == 1
     
     @patch('socket.getaddrinfo')
     def test_skip_dns_rebinding_check_if_disabled(self, mock_getaddrinfo):

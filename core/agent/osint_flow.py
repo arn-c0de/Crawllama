@@ -79,6 +79,9 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
             return compliance_result
 
         logger.info("Parsed OSINT query")
+        if any(getattr(parsed, field, None) for field in ("company_history", "archive_coverage")):
+            report = self._company_history_report(parsed, query)
+            return "\n".join([report, *self._append_usage_stats(components.compliance)])
         response_parts = []
 
         has_entity = False
@@ -166,6 +169,53 @@ class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTM
 
         stats_parts = self._append_usage_stats(compliance)
         return report + "\n" + "\n".join(stats_parts)
+
+    def _company_history_report(self, parsed, query: str) -> str:
+        """Report of ``company-history:`` or ``archive-coverage:``; ``domain:`` names the website."""
+        history = self._history_component()
+        if history is None:
+            return "⚠️ Company history could not be initialized."
+        with telemetry.tool_span("osint.company_history", query):
+            if parsed.company_history:
+                return history.format_report(history.analyze(
+                    parsed.company_history, parsed.domain, parsed.year_from, parsed.year_to,
+                ))
+            return history.format_coverage(history.list_coverage(parsed.archive_coverage, parsed.domain))
+
+    def company_history(
+        self, company_name: str, domain: str | None = None, *,
+        from_year: int | None = None, to_year: int | None = None, coverage: bool = False,
+    ) -> dict:
+        """Structured archive lookup for the API. A refusal or failure is in ``error``."""
+        if not getattr(self.agent, "enable_web", True):
+            return {"error": "This lookup requires search tools, which are disabled."}
+        if not self._enabled():
+            return {"error": OSINT_DISABLED}
+        from core.osint import OSINTCompliance
+
+        compliance = self._init_compliance(OSINTCompliance)
+        if not compliance:
+            return {"error": _COMPLIANCE_INIT_FAILED}
+        refusal = self._check_osint_compliance(compliance, company_name)
+        if refusal:
+            return {"error": refusal}
+        history = self._history_component()
+        if history is None:
+            return {"error": "Company history could not be initialized."}
+        with telemetry.tool_span("osint.company_history", company_name):
+            if coverage:
+                data = history.list_coverage(company_name, domain)
+                return {**data, "report": history.format_coverage(data)}
+            data = history.analyze(company_name, domain, from_year, to_year)
+            return {**data, "report": history.format_report(data)}
+
+    def _history_component(self):
+        from core import osint
+
+        return safe_execute(
+            lambda: osint.CompanyHistoryIntelligence(self.agent.config, cache=getattr(self.agent, "cache", None)),
+            default=None, log_error=True,
+        )[1]
 
     def _init_compliance(self, compliance_cls):
         """The compliance checker for the agent's config, or None if it cannot be built."""

@@ -265,6 +265,31 @@ class TestOSINTEndpoints:
         )
         assert response.status_code == 422
 
+    def test_osint_company_history(self, test_client, monkeypatch):
+        """The timeline and the coverage are structured; bad years and names are refused."""
+        calls = []
+
+        def lookup(name, domain=None, **options):
+            calls.append((name, domain, options))
+            return {"domain": domain, "timeline": [], "report": "## Company History"}
+
+        monkeypatch.setattr(mock_agent.osint_flow, "company_history", lookup)
+        response = test_client(
+            "POST", "/osint/company/history",
+            json={"company_name": "Example", "domain": "example.com", "from_year": 2005, "to_year": 2012},
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "success" and response.json()["timeline"] == []
+        response = test_client("GET", "/osint/company/history/coverage?company_name=Example&domain=example.com")
+        assert response.status_code == 200
+        assert calls == [
+            ("Example", "example.com", {"from_year": 2005, "to_year": 2012}), ("Example", "example.com", {"coverage": True}),
+        ]
+        for body in ({"company_name": ""}, {"company_name": "x", "from_year": 1990},
+                     {"company_name": "x", "from_year": 2012, "to_year": 2005}):
+            assert test_client("POST", "/osint/company/history", json=body).status_code == 422
+        assert test_client("GET", "/osint/company/history/coverage").status_code == 422
+
 
 class TestMemoryEndpoints:
     """Test memory store endpoints."""

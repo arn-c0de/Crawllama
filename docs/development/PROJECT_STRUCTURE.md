@@ -89,7 +89,7 @@ api/
     ├── config.py        # GET/PATCH /config
     ├── documents.py     # /documents (local documents)
     ├── memory.py        # /memory, /memory/remember, /recall, /stats, /forget
-    ├── osint.py         # /osint/query, /osint/company
+    ├── osint.py         # /osint/query, /osint/company, /osint/company/history
     ├── plugins.py       # /plugins, /plugins/{name}/load|unload|reload, /tools
     ├── query.py         # /query, /query-adaptive
     ├── session.py       # /session/*, /cache/*
@@ -172,6 +172,8 @@ core/
     ├── domain_intel.py        # DNS records, hosting location, port 443 check
     ├── social_intel.py / social_platforms.py  # Username and profile discovery
     ├── linkedin_api_intel.py  # Optional LinkedIn API
+    ├── archive_provider.py    # Wayback Machine
+    ├── company_history.py     # Changes of a company website
     ├── company_intel.py       # Company reports
     ├── compliance.py          # Terms, blacklist & rate limits
     ├── formatting.py / _common.py  # Report formatting & shared helpers

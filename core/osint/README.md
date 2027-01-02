@@ -28,6 +28,8 @@ core/osint/
 ├── social_intel.py       # 12-platform username checks
 ├── social_platforms.py   # Platform definitions
 ├── linkedin_api_intel.py # Optional LinkedIn API client
+├── archive_provider.py   # Archived website versions (Wayback Machine)
+├── company_history.py    # Changes of a company website
 ├── company_intel.py      # Company reports from plain language
 ├── query_enhancer.py     # LLM query suggestions
 ├── compliance.py         # Terms, blocked terms, limits, audit log
@@ -199,7 +201,6 @@ uv run pytest tests/osint/ -v
 
 ## Planned
 
-- Company history from the Wayback Machine, see the [plan](../../docs/osint/COMPANY_HISTORY_PLAN.md)
 - Social graph visualization, real-time monitoring and fake account detection
 
 ## Resources

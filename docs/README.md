@@ -51,7 +51,7 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 | [health/HEALTH_DASHBOARD.md](health/HEALTH_DASHBOARD.md) | Current | v1.4.12 | 2027-01-01 |
 | [health/HEALTH_FEATURES.md](health/HEALTH_FEATURES.md) | Current | v1.4.12 | 2027-01-01 |
 | [health/HEALTH_MONITORING.md](health/HEALTH_MONITORING.md) | Current | v1.4.12 | 2027-01-01 |
-| [osint/COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md) | Planned (Not Implemented) | v1.4.12 | 2027-01-01 |
+| [osint/COMPANY_HISTORY.md](osint/COMPANY_HISTORY.md) | Current | v1.4.12 | 2027-01-02 |
 | [osint/COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md) | Current | v1.4.12 | 2027-01-01 |
 | [osint/OSINT_CONTEXT_USAGE.md](osint/OSINT_CONTEXT_USAGE.md) | Current | v1.4.12 | 2027-01-01 |
 | [osint/OSINT_USAGE.md](osint/OSINT_USAGE.md) | Current | v1.4.12 | 2027-01-01 |
@@ -98,7 +98,7 @@ Open Source Intelligence modules:
 - **[SOCIAL_INTELLIGENCE.md](osint/SOCIAL_INTELLIGENCE.md)** – 12-platform social media intelligence & optional LinkedIn API
 - **[PHONE_INTELLIGENCE.md](osint/PHONE_INTELLIGENCE.md)** – Phone parsing, auto-region detection & E.164 normalization
 - **[COMPANY_INTELLIGENCE.md](osint/COMPANY_INTELLIGENCE.md)** – Natural-language company intelligence
-- **[COMPANY_HISTORY_PLAN.md](osint/COMPANY_HISTORY_PLAN.md)** – *(Planned)* Wayback Machine company history implementation plan
+- **[COMPANY_HISTORY.md](osint/COMPANY_HISTORY.md)** – Changes of a company website from archived versions
 
 ### [Health Monitoring](health/)
 System monitoring and test dashboard:

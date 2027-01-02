@@ -111,7 +111,7 @@ Roles are hierarchical (`admin` > `user` > `read_only`). A principal without an 
 | Endpoint | Limit per minute |
 |----------|------------------|
 | `/query` | 10 |
-| `/osint/query`, `/osint/company` | 5 each |
+| `/osint/query`, `/osint/company`, `/osint/company/history`, `/osint/company/history/coverage` | 5 each |
 | `/memory/remember` | 30 |
 | All others, including `/query-adaptive` | 60 each |
 
@@ -373,6 +373,10 @@ curl -X POST http://localhost:8000/osint/company \
 | `language` | Two-letter code such as `de` or `en` |
 
 Both endpoints return `status`, `query`, `answer` and `elapsed_time`; `/osint/company` adds `company_name`.
+
+#### `POST /osint/company/history` - Company History
+
+Compares archived versions of a company website: `{"company_name": "Example Corp", "domain": "example.com", "from_year": 2015, "to_year": 2026}`. `GET /osint/company/history/coverage?company_name=...` lists the archived years. Fields and limits: [Company History](../osint/COMPANY_HISTORY.md).
 
 ---
 

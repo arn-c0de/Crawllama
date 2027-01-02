@@ -233,7 +233,7 @@ uv run python -m arena judge --before <run_a> --after <run_b> --gate
 
 ## Roadmap
 
-- [ ] **Company History Intelligence** — Wayback Machine change timelines ([design plan](docs/osint/COMPANY_HISTORY_PLAN.md))
+- [x] **Company History** — website changes from Wayback Machine versions ([guide](docs/osint/COMPANY_HISTORY.md))
 - [ ] **Web / Desktop GUI** (Streamlit / Gradio)
 - [ ] **GraphQL API** & Kubernetes deployment manifests
 - [ ] **Redis cache backend** for multi-worker deployments
