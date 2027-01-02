@@ -48,8 +48,8 @@ def load_encrypted_api_keys(encryption_key_path: str | Path = ".encryption_key")
         try:
             key = read_private_secret(Path(encryption_key_path))
             os.environ[name] = Fernet(key).decrypt(token.encode()).decode()
-        except Exception as error:
-            logger.warning("%s could not be decrypted (%s). Run --setup-keys again.", name, type(error).__name__)
+        except Exception:
+            logger.warning("An encrypted API key could not be decrypted. Run --setup-keys again.")
 
 
 class SecureConfig:

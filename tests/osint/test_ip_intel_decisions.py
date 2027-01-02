@@ -1,6 +1,7 @@
 """IP intelligence: which addresses leave the machine, how service replies are merged and reported."""
 import asyncio
 import json
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -22,7 +23,7 @@ def _lookup(monkeypatch, ip, replies=None, hostname=None):
 
     async def provider_response(url, session=None):
         urls.append(url)
-        service = "ipinfo" if "ipinfo.io" in url else "ipwhois"
+        service = {"ipinfo.io": "ipinfo", "ipwho.is": "ipwhois"}[urlsplit(url).hostname]
         status, body = (replies or {}).get(service, (503, b""))
         if isinstance(body, Exception):
             raise body

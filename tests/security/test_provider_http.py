@@ -217,8 +217,7 @@ def test_search_provider_does_not_receive_credential_urls(monkeypatch):
         api_key="fixture-provider-key",
     )
     query = request.call_args.kwargs["params"]["q"]
-    assert "https://example.org/" in query
-    assert "lang=en" in query
+    assert query == "find https://example.org/?lang=en&sig=***REDACTED***"
     assert "fixture-secret" not in query
     assert "fixture-signature" not in query
 

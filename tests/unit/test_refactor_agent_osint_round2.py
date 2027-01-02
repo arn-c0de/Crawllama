@@ -1,6 +1,7 @@
 """Helpers and tables introduced in the second agent/OSINT refactoring pass."""
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from bs4 import BeautifulSoup
 
@@ -9,6 +10,7 @@ from core.agent.osint_entity_flow import _present
 from core.agent.result_flow import MULTI_PAGE_SEARCH_KEYWORDS, ResultFlow
 from core.agent.tools_flow import ToolsFlow
 from core.osint import compliance as compliance_module
+from core.osint import domain_intel
 from core.osint.company_intel import CompanyIntelligence
 from core.osint.domain_intel import DomainIntelligence
 from core.osint.ip_intel import IPIntelligence, _service_geo
@@ -120,11 +122,10 @@ def test_domain_map_links_and_geolocation_lines():
 def test_domain_geolocation_failure_keeps_result_shape(monkeypatch):
     import requests
 
-    def fail(*args, **kwargs):
-        raise requests.ConnectionError("down")
-
-    monkeypatch.setattr(requests, "get", fail)
+    request = Mock(side_effect=requests.ConnectionError("down"))
+    monkeypatch.setattr(domain_intel, "request_provider", request)
     geo = DomainIntelligence()._geolocate_ip("8.8.8.8")
+    request.assert_called_once()
     assert list(geo) == [
         "ip", "country", "country_code", "region", "city", "latitude", "longitude",
         "timezone", "isp", "org", "as", "source",

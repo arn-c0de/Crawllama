@@ -570,8 +570,13 @@ def test_conversation_context_includes_only_pages_that_belong_to_the_current_res
     agent.session.loaded_pages_cache[2] = {"title": "B", "url": "https://b.example/", "content": "stale body B"}
     context = agent.context_builder.build_conversation_context()
 
-    assert "--- Search results ---" in context and "https://a.example/" in context
-    assert "--- Loaded page [1] ---\nTitle: A\nURL: https://a.example/\nContent:\npage body A" in context
+    lines = context.splitlines()
+    search_start = lines.index("--- Search results ---")
+    page_start = lines.index("--- Loaded page [1] ---")
+    assert "URL: https://a.example/" in lines[search_start:page_start]
+    assert lines[page_start + 1:page_start + 5] == [
+        "Title: A", "URL: https://a.example/", "Content:", "page body A",
+    ]
     assert "stale body B" not in context
 
 

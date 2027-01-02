@@ -1,6 +1,7 @@
 """Username scans: a refused request is neither a hit nor a miss."""
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -39,8 +40,8 @@ def _intel(status, final_url=None, robots=True):
     (200, "https://other.github.com/alice", True, "platforms_unchecked"),
     (404, "https://github.com/login", True, "platforms_unchecked"),
     (200, "https://github.com/Alice/", True, "platforms_found"),
-    # Only the mirror denies the profile
-    (lambda url: 404 if "nitter" in url or "x.com" in url else 403, None, True, "platforms_unchecked"),
+    # A missing profile on alternate endpoints cannot settle a refused primary check.
+    (lambda url: 404 if urlsplit(url).hostname in {"nitter.net", "x.com"} else 403, None, True, "platforms_unchecked"),
 ])
 async def test_answers_are_classified(status, final_url, robots, outcome):
     platform = "twitter" if callable(status) else "github"

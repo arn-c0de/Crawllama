@@ -53,4 +53,4 @@ def test_answered_search_without_risks_is_reported_as_such(monkeypatch):
     report = _report(monkeypatch, lambda query, **options: [hit])
     assert "No strong risk signals found." in report
     assert "Not assessed" not in report
-    assert "https://acme.example/" in report
+    assert f"   {hit['url']}" in report.splitlines()

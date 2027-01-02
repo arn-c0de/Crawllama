@@ -43,7 +43,7 @@ def test_contacts_keep_page_order_without_fragments():
     ("Tel. 0201 / 123 45 67, Fax (0201) / 1234568", ["0201 / 123 45 67", "(0201) / 1234568"]),
     ("Tel. +49 (0)201/1234567 12.05.2024", ["+49 (0)201/1234567"]),
     ("Season 2024/2025, due 01/02/2024, page 10/1234567x", ["1234567"]),
-    ("https://x.de/0201/12345", []),
+    ("<p>https://x.de/0201/12345</p>", []),
 ])
 def test_area_code_before_a_slash_is_kept(text, phones):
     assert [phone.strip() for phone in get_text_cleaner().extract_contact_info(text)["phones"]] == phones

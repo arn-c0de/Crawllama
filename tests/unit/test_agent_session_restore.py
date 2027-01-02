@@ -1,5 +1,7 @@
 """Restoring an untrusted JSON session keeps only usable state."""
 
+import json
+
 import pytest
 
 from core.agent.session import SessionManager
@@ -12,7 +14,10 @@ def test_session_context_redacts_credentials_before_storing_excerpts(tmp_path):
     session.record_history(address, f"See {address}", 25)
     assert session.save()
     payload = session.session_file.read_text()
-    assert "https://example.org/" in payload
+    assert json.loads(payload)["conversation_history"] == [{
+        "query": "https://example.org/?sig=***REDACTED***",
+        "response": "See https://example.org/?",
+    }]
     assert "fixture-secret" not in payload
     assert "fixture-signature" not in payload
 

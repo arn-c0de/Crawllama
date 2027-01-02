@@ -1,4 +1,5 @@
 """API key storage: which form is stored, what a damaged key does, the interactive setup."""
+import logging
 import os
 
 import pytest
@@ -31,7 +32,7 @@ def test_plain_variable_wins_over_the_encrypted_one(secure, monkeypatch):
 
 
 @pytest.mark.parametrize("damage", ["missing key file", "other key", "garbled token"])
-def test_undecryptable_key_is_left_unset_and_startup_continues(secure, monkeypatch, damage):
+def test_undecryptable_key_is_left_unset_and_startup_continues(secure, monkeypatch, caplog, damage):
     secure.set_api_key("SERPER_API_KEY", "stored", encrypt=True)
     monkeypatch.delenv("SERPER_API_KEY")
     if damage == "missing key file":
@@ -42,6 +43,10 @@ def test_undecryptable_key_is_left_unset_and_startup_continues(secure, monkeypat
         monkeypatch.setenv("SERPER_API_KEY_ENCRYPTED", "gAAAA-not-a-token")
 
     load_encrypted_api_keys(secure.encryption_key_path)
+    assert caplog.record_tuples == [
+        ("crawllama", logging.WARNING, "An encrypted API key could not be decrypted. Run --setup-keys again."),
+    ]
+    assert caplog.records[0].exc_info is None
     assert "SERPER_API_KEY" not in os.environ
     assert secure.get_api_key("SERPER_API_KEY", encrypted=True) is None
     assert secure.validate_keys()["SERPER_API_KEY"] is False
