@@ -48,7 +48,10 @@ export const app = {
             document.documentElement.dataset.theme = theme;
             storage.set('theme', theme);
         }
+        app.themeChanged?.();
     },
+    isDark: () => app.theme() === 'dark' || (app.theme() === 'system' && matchMedia('(prefers-color-scheme: dark)').matches),
+    toggleTheme: () => app.setTheme(app.isDark() ? 'light' : 'dark'),
 
     reading: name => document.documentElement.dataset[name] ?? 'normal',
     /** Text *size* (small, normal, large) or column *width* (normal, wide). theme.js restores both. */

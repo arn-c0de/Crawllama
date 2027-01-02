@@ -8,6 +8,7 @@ export function actions(app) {
         {id: 'new', icon: 'edit', label: 'New chat', slash: ['new'], keys: 'Ctrl+Shift+O', run: app.newChat},
         {id: 'model', icon: 'chevron', label: 'Switch model', slash: ['model'], admin: true, run: app.modelDialog},
         {id: 'settings', icon: 'settings', label: 'Settings', slash: ['settings'], keys: 'Ctrl+,', run: () => app.settings()},
+        {id: 'theme', icon: 'moon', label: 'Switch day and night mode', slash: ['theme'], run: app.toggleTheme},
         {id: 'memory', icon: 'memory', label: 'Memory', slash: ['memory', 'recall'], hint: 'View, add and delete entries', run: app.memory},
         {id: 'documents', icon: 'file', label: 'Local documents', slash: ['documents'], hint: 'Add, list and delete', admin: true, run: app.documents},
         {id: 'sources', icon: 'sources', label: 'Show or hide sources', slash: ['sources'], hint: 'Results of the latest search', chat: true, run: () => app.toggleSources()},

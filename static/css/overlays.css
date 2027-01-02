@@ -119,6 +119,6 @@ body.dropping::after { content: ''; position: fixed; inset: .5rem; z-index: 50; 
 
 .toasts { position: fixed; z-index: 100; top: 1rem; left: 50%; transform: translateX(-50%); display: grid; gap: .5rem; justify-items: center; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
 .toast { padding: .6rem 1rem; border-radius: var(--radius); border: 1px solid var(--line); box-shadow: var(--shadow); overflow-wrap: anywhere; }
-.toast button { margin-left: .9rem; color: var(--primary); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; pointer-events: auto; }
+.toast button { margin-left: .9rem; color: #f8a83d; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; pointer-events: auto; }
 .toast.error { background: #b3261e; border-color: transparent; color: #fff; }
 

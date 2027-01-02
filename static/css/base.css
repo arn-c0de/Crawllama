@@ -1,17 +1,24 @@
-/* The logo's own colours: navy #06203a, orange #f8a83d and #ca6513, cyan #00bdc8.
-   Orange marks the action, cyan what is found or running. Both are fills with
-   navy on top; cyan as text on white is darkened (--accent) to stay readable. */
+/* The logo's own colours: cyan #00bdc8 (its speech bubble), orange #f8a83d and #ca6513, navy #06203a.
+   Cyan is the colour of the page: tints of it by day, deep shades of it by night, and full
+   behind the heads of dialogs. Orange marks the action. Both are fills with navy on top;
+   cyan as text on white is darkened (--accent) to stay readable.
+   The two dark blocks are the same: one for the choice, one for the system's setting. */
 :root {
     color-scheme: light;
     --bg: #ffffff;
-    --side: #eff9fa;
+    --side: #d9f5f7;
     --raised: #ffffff;
-    --soft: #e2f5f6;
-    --hover: #cdecef;
-    --line: #c5dbe2;
+    --soft: #e3f7f8;
+    --hover: #bcebef;
+    --line: #b3dae1;
+    --edge: #008e99;
     --text: #06203a;
-    --muted: #4b6178;
-    --accent: #00717a;
+    --muted: #45607a;
+    --accent: #006b75;
+    --head: #00bdc8;
+    --head-hover: #5ad8df;
+    --on-head: #06203a;
+    --navy: #06203a;
     --primary: #f8a83d;
     --primary-hover: #e68522;
     --on-primary: #06203a;
@@ -23,10 +30,8 @@
     --ok: #1d7a4c;
     --ok-soft: #e9f6ef;
     --shadow: 0 8px 30px rgb(16 32 52 / 14%);
-    --navy: #06203a;
     --cyan: #00bdc8;
     --radius: 5px;
-    --edge: #06203a;
     --column: 46rem;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
     font-size: 16px;
@@ -34,24 +39,27 @@
 }
 :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #06203a;
-    --navy: #041729;
-    --side: #041729;
-    --raised: #0d2f50;
-    --soft: #0f3355;
-    --hover: #184468;
-    --line: #214a6e;
-    --edge: #4f7b9f;
-    --text: #e8edf3;
-    --muted: #a5bacd;
-    --accent: #3bd3db;
+    --bg: #0b2c42;
+    --side: #10405a;
+    --raised: #124460;
+    --soft: #144a66;
+    --hover: #195570;
+    --line: #27667f;
+    --edge: #35a9b8;
+    --text: #eef7f9;
+    --muted: #b3ced9;
+    --accent: #4fdce4;
+    --head: #08707f;
+    --head-hover: #0b8796;
+    --on-head: #ffffff;
+    --navy: #071f31;
     --primary: #f8a83d;
     --primary-hover: #ffbf66;
     --on-primary: #06203a;
     --code-keyword: #ffbf66;
     --code-string: #74d6a2;
     --code-number: #cfa8f0;
-    --danger: #ff9a91;
+    --danger: #ffaca4;
     --danger-soft: #3a2024;
     --ok: #74d6a2;
     --ok-soft: #16322a;
@@ -60,24 +68,27 @@
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme]) {
         color-scheme: dark;
-        --bg: #06203a;
-        --navy: #041729;
-        --side: #041729;
-        --raised: #0d2f50;
-        --soft: #0f3355;
-        --hover: #184468;
-        --line: #214a6e;
-        --edge: #4f7b9f;
-        --text: #e8edf3;
-        --muted: #a5bacd;
-        --accent: #3bd3db;
+        --bg: #0b2c42;
+        --side: #10405a;
+        --raised: #124460;
+        --soft: #144a66;
+        --hover: #195570;
+        --line: #27667f;
+        --edge: #35a9b8;
+        --text: #eef7f9;
+        --muted: #b3ced9;
+        --accent: #4fdce4;
+        --head: #08707f;
+        --head-hover: #0b8796;
+        --on-head: #ffffff;
+        --navy: #071f31;
         --primary: #f8a83d;
         --primary-hover: #ffbf66;
         --on-primary: #06203a;
         --code-keyword: #ffbf66;
         --code-string: #74d6a2;
         --code-number: #cfa8f0;
-        --danger: #ff9a91;
+        --danger: #ffaca4;
         --danger-soft: #3a2024;
         --ok: #74d6a2;
         --ok-soft: #16322a;
@@ -150,7 +161,7 @@ input[type="checkbox"]:not(.switch):disabled { opacity: .5; cursor: default; }
 .segmented { display: inline-flex; padding: 3px; border-radius: var(--radius); background: var(--soft); }
 .segmented input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented span { display: block; padding: .3rem .8rem; border-radius: var(--radius); cursor: pointer; }
-.segmented input:checked + span { background: var(--raised); box-shadow: 0 1px 3px rgb(0 0 0 / 18%); font-weight: 550; }
+.segmented input:checked + span { background: var(--cyan); color: #06203a; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); font-weight: 550; }
 .segmented input:focus-visible + span { outline: 2px solid var(--accent); }
 .notice { padding: .7rem .9rem; border-radius: var(--radius); background: var(--soft); }
 .notice .row { margin-top: .6rem; }

@@ -40,10 +40,13 @@ def _default_dev_mode_off():
 
 
 @pytest.fixture(autouse=True)
-def _no_model_probe(monkeypatch):
-    """Agents ask Ollama for the model's context limit; tests must not depend on a running one."""
-    monkeypatch.setattr("core.cloud_llm_client.model_context_limit", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("cli.ollama.model_context_limit", lambda *_args, **_kwargs: None)
+def _no_ollama_lookup(monkeypatch):
+    """Token budgets must not depend on the models installed on the test machine."""
+    from core import ollama_limits
+
+    monkeypatch.setattr(ollama_limits, "_read_limit", lambda base_url, model: None)
+    monkeypatch.setattr(ollama_limits, "_known", {})
+    monkeypatch.setattr(ollama_limits, "_failed", {})
 
 
 @pytest.fixture

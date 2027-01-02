@@ -11,9 +11,9 @@ from core.ollama_http import (
     check_status,
     failure_message,
     json_object,
-    model_context_limit,
     unload_model,
 )
+from core.ollama_limits import context_limit
 from utils.parallel_search import parallel_map
 from utils.tor_mode import TorError, is_local_bypass_host, verified_tor_scope
 
@@ -96,7 +96,7 @@ SMALL_CONTEXT_WINDOW = 8192
 def context_limits(config: dict, models: list[str]) -> dict[str, int]:
     """Largest context window of each installed model; models Ollama does not describe are left out."""
     base_url = ollama_base_url(config.get("llm", {}))
-    limits = parallel_map(lambda model: model_context_limit(base_url, model), models)
+    limits = parallel_map(lambda model: context_limit(base_url, model), models)
     return {model: limit for model, limit in zip(models, limits, strict=True) if limit}
 
 

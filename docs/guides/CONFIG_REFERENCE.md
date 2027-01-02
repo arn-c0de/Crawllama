@@ -48,7 +48,7 @@ The pairs in the header are `llm.max_tokens` and `security.max_context_length`. 
 | `model` | `string` | `"qwen3:8b"` | Model identifier for the selected provider |
 | `temperature` | `float` | `0.7` | Sampling temperature (`0.0` deterministic – `1.0+` creative) |
 | `max_tokens` | `int` | `2048` | Maximum tokens generated per response |
-| `context_window` | `int` | `0` | Context window override (`0` = look up the model in `core/model_registry.py`) |
+| `context_window` | `int` | `0` | Context window override (`0` = look up the model in `core/model_registry.py`). An Ollama model never gets more than it supports |
 | `think` | `bool` | not set | Ollama only: force reasoning on or off for final answers of thinking models such as qwen3. Without it, the model decides |
 | `stream` | `bool` | `true` | Enable streaming output where supported |
 | `timeout` | `int` | `120` | Ollama request timeout in seconds |
@@ -57,7 +57,7 @@ The pairs in the header are `llm.max_tokens` and `security.max_context_length`. 
 | `max_requests_per_minute` | `int` | `60` | Client-side rate limit for Ollama requests (`0` = unlimited) |
 
 - **The window never exceeds what an Ollama model supports.** CrawlLama asks Ollama for the limit when an agent starts and reduces a larger `context_window` with a warning in the log. Without this, Ollama would cut the prompt silently. `/model` shows the limit of each installed model.
-- **Unknown Ollama models get a context window of 4096 tokens.** Together with a high `max_tokens`, this leaves little room for the question and its context, so set `context_window` for such models. `qwen3:4b` and `phi3:14b` are known with 32768; set a smaller window if memory runs out.
+- **Unknown Ollama models get a context window of 4096 tokens.** Together with a high `max_tokens`, this leaves little room for the question and its context, so set `context_window` for such models. A value above the model's own limit is lowered to it, and the answer then gets at most a quarter of the window. `qwen3:4b` and `phi3:14b` are known with 32768; set a smaller window if memory runs out.
 - `base_url` can include an HTTP(S) reverse proxy prefix or an IPv6 host such as `http://[::1]:11434`. Omit query parameters and fragments.
 - The CLI treats a model name without a tag as `:latest`, including registry names that contain a port.
 - Text chats reserve `max_tokens` for the answer and estimate the input at four characters per token. When space runs out, the oldest turns are removed first, then the latest question is shortened in the middle. System instructions stay intact. If they leave no room for the question, reduce `max_tokens`. Structured content such as image blocks bypasses this estimate.

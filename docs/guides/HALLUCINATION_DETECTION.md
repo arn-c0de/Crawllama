@@ -70,7 +70,7 @@ The client checks non-streaming answers and appends a quality warning when the r
 | Claims that Wikipedia does not support | `unverified_facts` | low |
 
 - **Context alignment** is the share of the answer's concepts that occur in the context, reduced by 0.2 for each negation conflict. It is skipped without a context.
-- **Fact check:** up to 5 sentences with at least 20 characters and a year, quantity, name or relationship are compared with the first 300 characters of the best Wikipedia hit via the HTTPS MediaWiki API. Claims that could not be compared do not count as wrong.
+- **Fact check:** up to 5 sentences with at least 20 characters and a year, quantity, name or relationship are compared with the introduction of a Wikipedia article, in German for German sentences and otherwise in English. The article must be about a name in the sentence. It supports the sentence if it contains at least half of its words and numbers, and at least one number if there are any. Claims that could not be compared do not count as wrong.
 - **Score:** findings add 0.1 (low), 0.3 (medium) or 0.6 (high); each type counts once. Poor context alignment, repetition and vague wording add more; the sum is capped at 1.0.
 - **Risk:** `high` from a score of 0.8 or two high findings, `medium` from 0.5 or one high finding, otherwise `low`.
 
@@ -106,7 +106,7 @@ Keys of the config dictionary (and of the `hallucination_detection` section):
 | `fact_checking_enabled` | `true` | Run the fact check |
 | `context_analysis_enabled` | `true` | Run the context check |
 | `fact_checker.wikipedia_check` | `true` | Query Wikipedia |
-| `fact_checker.wikipedia_timeout` | `5.0` | Seconds per Wikipedia call |
+| `fact_checker.wikipedia_timeout` | `5.0` | Seconds for the Wikipedia lookups of an answer |
 | `fact_checker.max_cache_size` | `100` | Cached Wikipedia entries |
 
 These keys are accepted but **currently have no effect**: `fact_checker.web_search_check` (placeholder) and `fact_checker.min_claim_length`. Keys of earlier versions that never had an effect (`detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `context_analyzer.*`) may stay in an existing `config.json`; they are ignored.
@@ -115,7 +115,7 @@ These keys are accepted but **currently have no effect**: `fact_checker.web_sear
 
 ## Privacy
 
-The fact check sends single words from the **answer** to Wikipedia (up to two per claim). If an answer contains personal or confidential terms, these can be among them. Set `fact_checking_enabled` or `wikipedia_check` to `false` to keep the check local.
+The fact check sends names and single words from the **answer** to Wikipedia (up to two per claim). If an answer contains personal or confidential terms, these can be among them. Set `fact_checking_enabled` or `wikipedia_check` to `false` to keep the check local.
 
 ## Troubleshooting
 

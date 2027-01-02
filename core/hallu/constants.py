@@ -1,6 +1,7 @@
 """Shared constants, patterns and stop-word sets for hallucination detection."""
-# Minimum text similarity for a Wikipedia article to count as supporting a claim.
-WIKIPEDIA_SIMILARITY_THRESHOLD = 0.3
+# Share of a claim's words that must occur in the introduction of a Wikipedia
+# article for the article to count as supporting the claim.
+WIKIPEDIA_SUPPORT_THRESHOLD = 0.5
 
 # Common words ignored when extracting key terms for fact checking.
 FACT_CHECK_STOP_WORDS = {
@@ -8,6 +9,17 @@ FACT_CHECK_STOP_WORDS = {
     "of", "with", "by", "is", "are", "was", "were", "be", "been", "have",
     "has", "had", "do", "does", "did", "will", "would", "could", "should"
 }
+
+# German counterpart. Also tells German claims from English ones, so words that
+# exist in both languages ("die", "in", "war") are only in GERMAN_SHARED_WORDS.
+GERMAN_STOP_WORDS = {
+    "aber", "als", "auch", "auf", "aus", "bei", "beim", "bis", "das", "dass", "dem", "den", "der", "des", "diese",
+    "dieser", "dieses", "durch", "ein", "eine", "einem", "einen", "einer", "eines", "er", "es", "etwa", "für",
+    "gegen", "hat", "hatte", "ihr", "ihre", "im", "ist", "kann", "laut", "mit", "nach", "nicht", "noch", "nur",
+    "oder", "rund", "sein", "seine", "seit", "sich", "sie", "sind", "sowie", "über", "um", "und", "unter", "vom",
+    "von", "vor", "waren", "werden", "wird", "wurde", "wurden", "zu", "zum", "zur", "zwischen",
+}
+GERMAN_SHARED_WORDS = {"am", "an", "die", "in", "so", "war", "was", "wie"}
 
 # Common words ignored when extracting concepts for context analysis.
 CONCEPT_STOP_WORDS = {

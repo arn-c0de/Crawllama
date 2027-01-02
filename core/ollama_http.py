@@ -161,31 +161,6 @@ def json_object(response: requests.Response) -> dict[str, Any]:
     return result
 
 
-def reply_context_limit(info: dict[str, Any]) -> int | None:
-    """Context length the weights were trained for, out of an ``/api/show`` reply."""
-    details = info.get("model_info")
-    if not isinstance(details, dict):
-        return None
-    limit = details.get(f"{details.get('general.architecture')}.context_length")
-    return limit if type(limit) is int and limit > 1 else None
-
-
-def model_context_limit(base_url: str, model: str, timeout: float = 3) -> int | None:
-    """Largest usable context window of an installed model, None if Ollama does not tell.
-
-    Ollama accepts a larger ``num_ctx`` without an error and then silently cuts
-    the prompt to this size.
-    """
-    try:
-        with OllamaSession() as session, closing(session.post(
-            f"{normalize_base_url(base_url)}/api/show", json={"model": model}, timeout=timeout
-        )) as response:
-            check_status(response)
-            return reply_context_limit(json_object(response))
-    except (requests.RequestException, ValueError):
-        return None
-
-
 def unload_model(post: Callable[..., requests.Response], base_url: str, model: str, timeout: float) -> None:
     """Unload through either a pooled session or a one-off CLI request."""
     with closing(post(
