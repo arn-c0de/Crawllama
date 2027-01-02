@@ -11,7 +11,7 @@ Thank you for your interest in contributing. You don't need to code: documentati
 | Area | Ideas |
 |------|-------|
 | Testing | Add unit or integration tests (`core/`, `tools/`, `utils/`), test on macOS, Linux and Windows, report bugs or performance issues |
-| Documentation | Improve guides, examples and docstrings, translate documentation (German, Spanish, French, Chinese, ...) |
+| Documentation | Improve guides, examples and docstrings, translate documentation (German, Spanish, French, Chinese, ...) — see [TRANSLATIONS.md](../docs/development/TRANSLATIONS.md) |
 | Design | Logo, GitHub banner, UI mockups, architecture diagrams, tutorial graphics |
 | Development | Review pull requests, refactor, fix bugs or add features ([open issues](https://github.com/arn-c0de/Crawllama/issues)) |
 | Community | Answer questions on GitHub, share use cases and tutorials |

@@ -6,7 +6,11 @@ const test = require('node:test');
 const {pathToFileURL} = require('node:url');
 
 const scripts = path.resolve(__dirname, '../../static/js');
+const locales = path.resolve(__dirname, '../../static/locales');
 const load = name => import(pathToFileURL(path.join(scripts, name)));
+/** The language files that hold texts, without the list that names them. */
+const languageFiles = () => fs.readdirSync(locales).filter(name => name.endsWith('.js') && name !== 'index.js')
+    .map(name => name.replace(/\.js$/, '')).sort();
 const unescape = text => text.replace(/\\(.)/g, '$1');
 /** The modules that show text, without their comments. */
 const sources = () => fs.readdirSync(scripts, {recursive: true}).filter(name => name.endsWith('.js') && name !== 'i18n.js').map(name => [name,
@@ -150,10 +154,12 @@ test('the language is the saved choice, else that of the browser, else English',
     assert.equal(await chosen('en', 'de-DE'), 'en');
     assert.equal(await chosen(null, 'de-AT'), 'de');
     assert.equal(await chosen(null, 'DE'), 'de');
-    assert.equal(await chosen(null, 'fr-FR'), 'en');
+    // A language that is not a file in static/locales is none the page can be shown in.
+    const {CODES} = await started(null, 'en-US');
+    const unused = ['fr', 'zz'].find(code => !CODES.includes(code));
+    assert.equal(await chosen(null, `${unused}-FR`), 'en');
     assert.equal(await chosen(null, undefined), 'en');
-    // Anything else in the storage is not a language of the page.
-    assert.equal(await chosen('fr', 'de-DE'), 'de');
+    assert.equal(await chosen(unused, 'de-DE'), 'de');
     assert.equal(await chosen('__proto__', 'en-GB'), 'en');
     // A browser that blocks the storage still gets a page, and can still switch.
     const blocked = await started(new Error('SecurityError'), 'de-DE');
@@ -165,4 +171,22 @@ test('the language is the saved choice, else that of the browser, else English',
     assert.equal(document.documentElement.lang, 'en');
     page.setLanguage('de');
     assert.deepEqual([page.stored, page.t('Cancel'), page.formatNumber(1234.5)], [{crawllama_language: 'de'}, 'Abbrechen', '1.234,5']);
+});
+
+test('every language is a file of its own, complete and with the placeholders of the German one', async () => {
+    const {LANGUAGES} = await import(pathToFileURL(path.join(locales, 'index.js')));
+    const {DE} = await load('i18n.js');
+    // English is the source language and needs no file; every other language is listed and has one.
+    assert.deepEqual(Object.keys(LANGUAGES).filter(code => code !== 'en').sort(), languageFiles(),
+        'the files in static/locales/ and the list in static/locales/index.js differ');
+    for (const [code, entry] of Object.entries(LANGUAGES)) {
+        assert.ok(entry.name.trim(), `${code}: no name for the settings`);
+        if (code === 'en') continue;
+        const missing = Object.keys(DE).filter(text => !Object.hasOwn(entry.texts, text));
+        const unknown = Object.keys(entry.texts).filter(text => !Object.hasOwn(DE, text));
+        assert.deepEqual([missing, unknown], [[], []], `${code}: does not match the entries of de.js`);
+        const wrong = Object.entries(entry.texts)
+            .filter(([source, text]) => !text.trim() || text !== text.trim() || holes(text).join() !== holes(source).join());
+        assert.deepEqual(wrong, [], `${code}: empty, untrimmed or with other placeholders`);
+    }
 });

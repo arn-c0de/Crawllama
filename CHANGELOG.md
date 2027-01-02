@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Web UI translations as files**: the texts of a language live in `static/locales/<code>.js`, and `static/locales/index.js` lists the languages that the settings offer. A new language is a copied file plus one line there, without a change in the code; `tests/frontend/i18n.test.cjs` fails when a language misses an entry, adds one or has other placeholders. See [Translations](docs/development/TRANSLATIONS.md).
+
 ### Planned
 - GraphQL API
 - Redis cache for production

@@ -33,6 +33,7 @@ Crawllama/
 ├── plugins/                   # Plugin files (example_plugin.py)
 ├── static/                    # Web UI served at / (index.html, no build step)
 │   ├── css/                   # Stylesheets by area; index.html sets their order
+│   ├── locales/               # Translations: one file per language, index.js lists them
 │   └── js/                    # app.js (start), shared modules (dom, widgets, overlays, storage, api, i18n, ...)
 │       ├── chat/              # Parts of the chat page; state.js holds the shared state
 │       └── dialogs/           # One module per dialog

@@ -1,4 +1,5 @@
 // Settings: appearance, config.json, data and version.
+import {LANGUAGES} from '../../locales/index.js';
 import {api} from '../api.js';
 import {button, h, toast} from '../dom.js';
 import {formatNumber, language, setLanguage, t} from '../i18n.js';
@@ -139,7 +140,7 @@ function appearance(app, dialog) {
             app.reading('size'), value => app.setReading('size', value))),
         settingRow(t('Width of the conversation'), segmented(t('Width of the conversation'), [['normal', t('Normal')], ['wide', t('Wide')]],
             app.reading('width'), value => app.setReading('width', value)), t('Wide leaves more room for tables')),
-        settingRow(t('Language'), segmented(t('Language'), [['en', 'English'], ['de', 'Deutsch']], language(), key => {
+        settingRow(t('Language'), segmented(t('Language'), Object.entries(LANGUAGES).map(([code, entry]) => [code, entry.name]), language(), key => {
             setLanguage(key);
             app.redraw();
             dialog.close();
