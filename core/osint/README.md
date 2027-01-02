@@ -18,6 +18,7 @@ Queries through the agent, the API and `OSINTTool` pass terms acceptance, rate l
 core/osint/
 ├── __init__.py           # Lazy exports
 ├── _common.py            # Shared helpers (Tor-guarded reverse DNS, provider URLs)
+├── module.py             # IntelModule protocol and module registry
 ├── query_parser.py       # Operator parsing
 ├── email_intel.py        # Email analysis and breach lookup
 ├── email_vuln.py         # Email vulnerability check
@@ -51,6 +52,8 @@ tools/
 `uv sync` removes extras that are not named, so list all you need in one command.
 
 ## Python API
+
+The email, phone, IP, domain, social and company classes share two methods (`IntelModule` in `module.py`): `analyze(target)` returns the result dictionary and `format(result)` the report text. `analyze` is synchronous in every class, also where the specific method (`lookup_ip`, `analyze_username`) is asynchronous. The specific methods shown below remain.
 
 ### Operators
 
@@ -131,8 +134,6 @@ enhancer = QueryEnhancer(OllamaClient())
 enhancer.generate_variations("security researcher", max_variations=5)
 enhancer.suggest_operators("find Example Corp on LinkedIn")  # e.g. {"site": "linkedin.com"}
 enhancer.identify_entity_type("test@example.com")            # "email"
-enhancer.suggest_sources("Python developer", "person")       # up to 5 sites
-enhancer.expand_context("Example Corp", "company")
 ```
 
 ### Compliance

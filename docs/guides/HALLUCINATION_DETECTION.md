@@ -109,7 +109,7 @@ Keys of the config dictionary (and of the `hallucination_detection` section):
 | `fact_checker.wikipedia_timeout` | `5.0` | Seconds per Wikipedia call |
 | `fact_checker.max_cache_size` | `100` | Cached Wikipedia entries |
 
-These keys are accepted but **currently have no effect**: `detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `fact_checker.web_search_check` (placeholder), `fact_checker.min_claim_length`, `context_analyzer.min_context_overlap` and `context_analyzer.contradiction_threshold`.
+These keys are accepted but **currently have no effect**: `fact_checker.web_search_check` (placeholder) and `fact_checker.min_claim_length`. Keys of earlier versions that never had an effect (`detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `context_analyzer.*`) may stay in an existing `config.json`; they are ignored.
 
 ---
 

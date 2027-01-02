@@ -131,7 +131,7 @@ The [API Security Hardening Guide](docs/security/api-security-guide.md) describe
 | API key rotation | Several active keys per user, expiry and revocation through `/admin/api-keys/*` |
 | Security headers | Content-Security-Policy, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `X-XSS-Protection`, `Referrer-Policy`, `Permissions-Policy`; `Strict-Transport-Security` over HTTPS |
 | Startup validation | Strict mode requires separate API and rate-limit secrets of at least 32 characters, verified TLS for remote Redis, and development mode disabled |
-| Input validation | `is_safe_url()`, `validate_url_ssrf_safe()`, `validate_query()`, `sanitize_llm_output()` (importable from `utils/validators.py`) |
+| Input validation | `is_safe_url()`, `validate_url_ssrf_safe()`, `validate_query()` (importable from `utils/validators.py`) |
 | Domain blacklist | `data/blacklist.txt`, one regular expression per line |
 | Plugin verification | A plugin runs only if `config.json` lists it with `enabled: true` and a matching SHA-256; the hash is checked on the exact bytes executed, and plugin names are validated against path traversal |
 | Encrypted keys | `SecureConfig().set_api_key("NAME", "secret", encrypt=True)` (`utils/secure_config.py`) stores a key encrypted in `.env`; without `encrypt=True` it is stored as plain text |
@@ -177,9 +177,9 @@ REDIS_URL=redis://localhost:6379/0  # for distributed deployments
 
 - [ ] `pip-audit` shows no critical or high vulnerabilities
 - [ ] No secrets in code or config (`uv run python scripts/secret_scanner.py`), and `.env.example` contains only placeholders
-- [ ] Security tests pass (`uv run pytest tests/security/ -v`). They cover rate limiting (Redis and fallback), input validation, CSRF, RBAC and managed keys, key storage, session isolation, file permissions, and headers on `403`/`429`
+- [ ] Security tests pass (`uv run pytest tests/security/ -v`). They cover rate limiting (Redis and fallback), input validation, CSRF, RBAC and managed keys, the access level of every route (`test_route_authorization.py`), key storage, session isolation, file permissions, and headers on `403`/`429`
 - [ ] New write endpoints have CSRF protection and a role check
-- [ ] LLM output is sanitized where it is displayed
+- [ ] LLM output is shown as text or through the escaping Markdown renderer (`static/js/markdown.js`), never inserted as HTML
 - [ ] Domain blacklist updated
 - [ ] Startup validation passes with `SECURITY_STRICT_MODE=true`
 - [ ] Production configuration reviewed (`ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `HMAC_KEY`, `RATE_LIMIT_SECRET`, Redis, TLS)

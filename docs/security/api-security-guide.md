@@ -10,7 +10,7 @@ How CrawlLama's FastAPI layer is protected, and how to configure it. All endpoin
 | Authentication, roles, CSRF tokens and rate limits per endpoint | `api/dependencies.py` |
 | Startup checks, development-mode guard | `api/startup.py`, `api/security_config.py` |
 | Per-principal sessions | `api/sessions.py` |
-| Managers | `core/csrf_manager.py`, `core/rbac_manager.py`, `core/audit_logger.py`, `core/api_key_manager.py` |
+| Managers | `core/csrf_manager.py`, `core/rbac_manager.py`, `core/audit_logger.py`, `core/api_key_manager.py`; their Redis, memory and file backends are in `core/security_storage.py` |
 
 The middleware order ensures that `429` rate-limit and CSRF `403` responses are audited and still carry security and CORS headers.
 
@@ -249,7 +249,7 @@ Set `CRAWLLAMA_DEV_MODE=true` and `SECURITY_STRICT_MODE=false` for local develop
 
 The shipped unit (`deployment/crawllama.service`) runs under the dedicated `crawllama` system user and group. Create that account before enabling the unit. Make the application and virtual environment readable and executable by the service account, with write access limited to `/opt/crawllama/data` and `/opt/crawllama/logs`. For an existing installation under `www-data`, migrate the ownership of those runtime directories during the service upgrade.
 
-Set `CRAWLLAMA_API_KEY`, `RATE_LIMIT_SECRET` and a dedicated `HMAC_KEY` in the root-owned, mode-0600 file `/etc/crawllama/crawllama.env`. The `HMAC_KEY` lets the service derive private identifiers without creating a key in the read-only installation directory. Preserve the existing HMAC key value during a migration when stored identifiers must remain stable. Keep development mode disabled. The unit uses route-template logging and serves `config.json` read-only. Edit it on the host and restart the service to apply changes.
+Set `CRAWLLAMA_API_KEY`, `RATE_LIMIT_SECRET`, a dedicated `HMAC_KEY` and any provider credentials in the root-owned, mode-0600 file `/etc/crawllama/crawllama.env`. The unit loads this file through systemd and disables loading the project's `.env`. The `HMAC_KEY` lets the service derive private identifiers without creating a key in the read-only installation directory. Preserve the existing HMAC key value during a migration when stored identifiers must remain stable. Keep development mode disabled. The unit uses route-template logging and serves `config.json` read-only. Edit it on the host and restart the service to apply changes.
 
 ## Examples
 

@@ -101,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced the vulnerable `orjson` dependency with `meteorjson` for ChromaDB, LangSmith and LangGraph SDK (#168–#170). Use uv 0.9.8 or newer and run `uv sync` with your usual extras to update existing installations.
 - GitHub workflows reference every action by full commit SHA instead of a movable version tag (`actions/checkout`, `actions/configure-pages`, `actions/jekyll-build-pages`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `astral-sh/setup-uv`); the versions are the ones the tags pointed to, so the runs do not change.
 - **Refactoring pass** (no intended behavior change unless listed): duplicated logic moved into shared helpers and magic numbers into named constants across agent core, OSINT, tools/utils, core services, API, CLI and arena.
-  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `section_header`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
+  - New shared helpers: `utils/units.py` (`mb_to_bytes`, `bytes_to_mb`), `cli/providers.py` (`PROVIDERS` registry used by setup and `/settings`), `core/osint/_common.py` (`classify_severity`, `EMAIL_SYNTAX_RE`), `core.agent.constants.is_result_reference` (CLI, API and agent), `arena.statistics.mean`, `HallucinationResult.disabled()`, `DEFAULT_OLLAMA_BASE_URL` / `DEFAULT_OLLAMA_MODEL` in `core/model_registry.py`.
   - `utils.safe_fetch.ResponseTooLargeError` (a `ValueError`) replaces matching on the error text for oversized responses.
   - `OllamaClient` now honors `max_retries`, `retry_min_wait` and `retry_max_wait` (they were ignored; the effective defaults of 3 attempts and 2-10 s stay the same, so the `retry_min_wait` default is now 2).
   - `UnifiedLoader.get_tool` raises `ValueError` for a tool config with neither `class` nor `func` instead of returning `None`.
@@ -118,9 +118,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New shared helpers: `unique_by_url`, `keyword_regex`, `truncate_at_word`, `chmod_quietly`/`create_owner_only`, `security_store_errors`, `create_budgeted_llm_client`, `default_response_reserve`, route guard sets (`ADMIN_WRITE`, `USER_WRITE`, ...) and `DEFAULT_REGION`/`DEFAULT_RANKING_PROFILE`/`DEFAULT_USER_AGENT`.
   - OSINT breach sources share the request, failure guard and result factory; arena shares the secure-write primitive, judge retry loop and run labels; health singletons use `lazy_singleton`.
   - Removed code without any caller, e.g. `utils/resource_monitor.py`, `web_search_news`, `wiki_search`, `safe_post`, deprecated `text_cleaner` wrappers and the unused loader shims in `core/unified_loader.py`.
+- **Refactoring pass, round 4** (output, stored formats and routes unchanged; removed settings and functions are listed under *Removed*):
+  - New modules: `core/security_storage.py` (Redis, memory and file backends of the API-key, role and CSRF managers), `core/osint/module.py` (`IntelModule` protocol and registry; every OSINT module has `analyze()` and `format()`), `core/llm_protocol.py` (`LLMClient`, the interface shared by the Ollama and cloud clients), `static/js/answers.js` and `static/js/palette.js` (split out of `app.js`).
+  - `POST /query-adaptive` routes through `route_query` in `core/agent/routing.py`, the function the CLI and the web chat use. As before, it runs no memory commands and needs the Adaptive System.
+  - `SearchAgent` no longer forwards to its flows. They call each other through public methods (`result_flow.handle_result_reference`, `context_builder.build_conversation_context`, `intel_flow.memory_store_context`); `query_direct` and `depends_on_conversation` are public, and `stream_enabled(config)` is a function in `core/agent/answers.py`.
+  - The `/settings` editor is built from one table (`SETTINGS` in `cli/settings_editor.py`). `api.runtime.agent_session` switches the shared agent to a chat's session and back.
+  - `tests/security/test_route_authorization.py` records what every API route requires (key, role, CSRF token). A new or changed route fails there until its access level is stated.
+- A Redis outage in the rate limiter and an unexpected error are logged separately, the second with its traceback. Both still fall back to the limit kept in the process.
+- The circuit breaker counts failures per host regardless of spelling (upper case, trailing dot, credentials in the URL). Different ports of one host stay separate.
+- `AuditLogger.get_stats` reads a rotated log file once and parses it again only when it changes. The current file is read on every call.
+- The system monitor samples the CPU once per reading instead of twice.
+- `deployment/crawllama.service` sets more systemd restrictions (`ProtectKernelLogs`, `ProtectClock`, `ProtectHostname`, `RestrictRealtime`, `RestrictNamespaces`, `RestrictAddressFamilies`, `LockPersonality`, `SystemCallArchitectures=native`) and does not load the project's `.env`. Put all secrets into `/etc/crawllama/crawllama.env`.
+- OSINT lookups write one kind of info line to the log (`Analyzing <type>: <redacted value>`).
+- The application code (`api`, `cli`, `core`, `tools`, `utils`, `arena`) is type-checked with mypy, including the bodies of functions without annotations (`check_untyped_defs`), against Python 3.11, the lowest supported version. All files pass except `api/chat_runs.py`, `tools/vector_index.py` and `tools/rag_legacy.py` (9 errors), which are still being reworked.
+- `ruff` also checks builtin shadowing, async pitfalls, comprehensions, logging, pytest style, returns and simplifications (rule families `A`, `ASYNC`, `C4`, `FLY`, `FURB`, `LOG`, `PERF`, `PGH`, `PIE`, `PT`, `RET`, `SIM`).
 
 ### Removed
 - `utils/cli_helper.py`: not imported anywhere.
+- Hallucination settings that never had an effect: `detection_level`, `fact_confidence_threshold`, `max_processing_time`, `cache_enabled`, `batch_size`, `context_analyzer.min_context_overlap` and `context_analyzer.contradiction_threshold`. They are gone from `config/config.json.example`, and `/settings` no longer asks for the detection level and the processing time. An existing `config.json` may keep them; they are ignored.
+- Python functions that nothing in the application called:
+  - OSINT: `EmailIntelligence.search_email_online`, `find_company_pattern` and `generate_breach_report`, `EmailVulnerabilityIntel.generate_vulnerability_report`, `PhoneIntelligence.search_phone_online`, `QueryEnhancer.expand_context` and `suggest_sources`, `OSINTTool.enhance_query` and `OSINTTool.discover_social_profiles_by_email`, and the breach sources' `health_check`, `BreachManager.health_check_all` and `SourceHealth`.
+  - LLM client: `OllamaClient.stream_generate` and `OllamaClient.get_embeddings`.
+  - Security: `sanitize_llm_output` with `DANGEROUS_PATTERNS` (applied nowhere; the web UI escapes answers in its Markdown renderer), and `ENDPOINT_PERMISSIONS` with `RBACManager.get_endpoint_required_role` (never enforced and different from the routes; the roles are checked on the routes themselves).
+  - Parameters without effect: `performance_tracker` of `AdaptiveHopManager` and `metadata` of the hallucination detector's `detect()`.
+- `scripts/1.4.5_all_functions_complete.txt` and `scripts/check_issues.ps1`.
 
 ### Fixed
 - Web pages whose server names no character set are decoded correctly: "Über München" became "Ãber MÃ¼nchen". Plain text and Markdown files can be read, and `<base href>` is respected for links.
@@ -191,6 +212,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arena: the agent's "could not generate an answer" notices count as a missing answer, and the progress line names the failed checks. The judge is told when a live agent called no tool.
 - Arena: Ctrl+C during a run keeps the finished questions as a partial run instead of losing them. `arena run` has `--area` and `--repeats` and shows progress, as does `arena tune`. Questions whose wording changed since the baseline are not compared. Reports name hard gates that newly fail.
 - Arena: identical answers are no longer sent to the judge for comparison, and local judges are counted in the call statistics.
+- Web UI: typing in the chat search of the sidebar redraws only the chat list, not the search field.
+- Web UI: an answer with a long row of backticks or underscores no longer freezes the page or stops it from being drawn.
+- Web UI: code blocks inside a list item no longer start every line with the spaces that indent the block.
+- Windows: `run.bat`, `run_api.bat`, `health-dashboard.bat` and `setup.bat` change to the project directory first, so they work when called from elsewhere. `run.bat`, `run_api.bat` and `setup.bat` no longer close the terminal they were called from; `run.bat` and `run_api.bat` return the program's exit code.
+- `run_api.sh` and `run_api.bat` print the configured port (`CRAWLLAMA_PORT`, then `PORT`, then 8000) instead of always 8000.
+- `python scripts/cleanup_memory.py` starts again. It could not import the project's modules when run as a script.
+- Health test dashboard: when pytest output has no summary line, colored `PASSED`/`FAILED` results are counted as well.
+- Roles compare by level in every direction. Only `>=` did; `>`, `<` and `<=` compared the names, so `Role.ADMIN > Role.USER` was false.
+- Health test dashboard: the widgets no longer replace Tk's own `update()`. Their methods are now `show_summary`, `record_result` and `advance`.
+- `list_sources()` and `remove_source()` on a closed or failed local index raise a `RuntimeError` ("Local index not available") instead of an `AttributeError`.
+- Redis rate limiter: a bucket that does not refill reports a reset time. Before, the check failed internally and fell back to the limit kept in the process.
+- IP lookups that overlap on one `IPIntelligence` (as the OSINT tool shares it) each use their own connection. Before, the second could borrow the first's session and fail with `AttributeError` or a closed session when the first finished.
+- `POST /session/save`, `/session/load` and `/session/clear` answer 503 when the agent is released while the request waits for it (shutdown), instead of 500.
+- IP addresses and numbers inside links are no longer stored as phone numbers by auto-store.
+- Auto-store no longer takes IBANs, order and invoice numbers, versions and ticket IDs for phone numbers, and keeps the last group of a dotted number such as `030.123.456.78`.
+- Email lookups still show the breach and leak results when the social platform lookup fails; the platforms are then reported as unknown. Before, the whole section became "Could not complete analysis".
+- `osint.general_osint_limit` also applies to IP and username lookups. They were limited to 100 per hour whatever was configured.
+- A single word such as `node.js`, `covid-19`, `python3`, `gpt-4` or `e.g.` is no longer scanned as a username on social platforms. Names joined by `_` and names ending in two or more digits (`john_doe`, `jdoe92`) still are; use `username:` or `@` for all others.
+- IP reports show coordinates on the equator or the prime meridian and coordinates a service sends as text, and label `127.0.0.1` and `::1` as loopback instead of private.
+- `/status`: when the conversation exceeds the budget, "Available" shows 0 instead of a negative number and the usage bar stays at its full width. "Last Search" and short notes in the memory context end in `...` only when they were cut.
+- Log lines show only the country code of a phone number written without separators: `+493090120000` appeared as `+493`.
+- A domain with spaces around it is recognized without asking the model.
+- An invalid number of zeros such as `0000000` no longer gets the search spelling `+00000`.
+- Tests with coverage (`pytest --cov`) no longer run into the timeout while loading the phone number data.
 
 ### Planned
 - GUI with Streamlit/Gradio

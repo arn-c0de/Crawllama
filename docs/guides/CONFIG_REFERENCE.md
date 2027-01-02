@@ -111,10 +111,10 @@ Each key under `"plugins"` is a plugin filename (without `.py`) inside `plugins/
 | Key | Type | Default (`example_plugin`) | Description |
 |-----|------|----------------------------|-------------|
 | `plugins.<name>.enabled` | `bool` | `false` | Must be `true` for `PluginManager` (and `POST /plugins/{name}/load`) to load the plugin |
-| `plugins.<name>.sha256` | `string` | `"9b109089..."` | Mandatory SHA-256 hex digest of `plugins/<name>.py`, verified before execution. Recalculate it after every change to the file |
+| `plugins.<name>.sha256` | `string` | `"b3a1d59a..."` | Mandatory SHA-256 hex digest of `plugins/<name>.py`, verified before execution. Recalculate it after every change to the file |
 | `plugins.<name>.*` | `any` | — | Additional plugin-specific settings passed to `Plugin.initialize(config)` |
 
-The example digest does not match the current `plugins/example_plugin.py`. Before enabling the plugin, replace it with the output of `sha256sum plugins/example_plugin.py`.
+The digest in `config/config.json.example` matches the shipped `plugins/example_plugin.py`. After any change to a plugin file, replace it with the output of `sha256sum plugins/<name>.py`.
 
 ### 6. `osint` — OSINT & Breach Intelligence
 
@@ -127,7 +127,7 @@ The example digest does not match the current `plugins/example_plugin.py`. Befor
 | `max_snippet_chars` | `int` | `220` | Max characters per OSINT snippet |
 | `email_search_limit` | `int` | `50` | Hourly compliance limit for email intelligence queries |
 | `phone_search_limit` | `int` | `50` | Hourly compliance limit for phone intelligence queries |
-| `general_osint_limit` | `int` | `100` | Hourly compliance limit for general OSINT queries |
+| `general_osint_limit` | `int` | `100` | Hourly compliance limit for general OSINT queries, and for IP and username lookups (each counted separately) |
 | `breach_sources` | `dict` | all enabled except `paste` | Per-source `{ "enabled": bool, "priority": int }` for `hibp`, `leakcheck`, `intelx`, `dehashed`, `snusbase`, `github`, `local_db`, `paste`. Lower numbers run first. `paste` has no effect because no provider is implemented |
 | `safesearch` | `string` | `"strict"` | DuckDuckGo safesearch level for OSINT searches: `"off"`, `"moderate"`, `"strict"` |
 | `ranking_profile` | `string` | `"auto"` | Re-ranking profile for OSINT queries |
@@ -175,23 +175,16 @@ See [Tor Mode Guide](TOR_MODE.md) for details.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `enabled` | `bool` | `false` | Turn detection on. `OllamaClient` defaults to `false`, direct `create_detector()` calls to `true` |
-| `detection_level` | `string` | `"medium"` | Sensitivity: `"low"`, `"medium"`, `"high"` |
 | `hallucination_threshold` | `float` | `0.7` | Score threshold (`0.0–1.0`) to flag a hallucination |
 | `context_alignment_threshold` | `float` | `0.4` | Minimum acceptable context alignment (`0.0–1.0`) |
-| `fact_confidence_threshold` | `float` | `0.6` | Minimum confidence for verified factual claims |
 | `fact_checking_enabled` | `bool` | `true` | Enable external fact-checking |
 | `context_analysis_enabled` | `bool` | `true` | Enable context overlap & contradiction checks |
-| `max_processing_time` | `float` | `10.0` | Time budget per check in seconds |
-| `cache_enabled` | `bool` | `true` | Enable LRU caching for checks |
-| `batch_size` | `int` | `5` | Max claims checked per batch |
 | `warning_mode` | `string` | `"flag_response"` | Action on detection: `"silent"`, `"log"`, `"flag_response"`, `"block"` |
 | `fact_checker.wikipedia_check` | `bool` | `true` | Verify claims against Wikipedia |
 | `fact_checker.web_search_check` | `bool` | `false` | Verify claims via web search |
 | `fact_checker.min_claim_length` | `int` | `10` | Minimum claim character length |
 | `fact_checker.wikipedia_timeout` | `float` | `5.0` | Timeout per Wikipedia API call (seconds) |
 | `fact_checker.max_cache_size` | `int` | `100` | Max cached fact-check entries |
-| `context_analyzer.min_context_overlap` | `float` | `0.3` | Minimum concept overlap with context |
-| `context_analyzer.contradiction_threshold` | `float` | `0.7` | Contradiction sensitivity threshold |
 
 ### 11. `logging`, `paths`, `context_limits`, `ui`
 

@@ -66,27 +66,35 @@ The [documentation index](../README.md) lists every document with its status.
 
 ```
 api/
+├── agent_reload.py      # Settings changes & agent restart inside the running API
 ├── app_config.py        # Loaded config.json and its write lock
+├── chat_runs.py         # Background answers for web chats with live progress
+├── chats.py             # Saved chats of the web UI (transcript & agent session per chat)
 ├── constants.py         # Request limits & validation constants
 ├── dependencies.py      # Authentication, role, CSRF & rate-limit dependencies
 ├── errors.py            # Maps failures to HTTP errors
 ├── middleware.py        # Body limit, hosts, CSRF origin check, audit, headers, CORS
 ├── models.py            # Pydantic request/response models
-├── runtime.py           # Shared runtime components & per-principal binding
+├── reference.py         # OpenAPI reference page without third-party requests
+├── runtime.py           # Shared runtime components, per-principal binding & agent_session
 ├── security_config.py   # Secrets, client IP & development-mode guard
 ├── sessions.py          # Conversation session per principal
 ├── startup.py           # Security preflight checks & component wiring
 ├── validation.py        # Input validators & config redaction
+├── webui_settings.py    # Settings the web UI may edit (fields of the CLI's /settings)
 ├── worker_queue.py      # Serializes operations that share a resource
 └── routers/
     ├── admin.py         # /admin/roles/*, /admin/audit/*, /admin/api-keys/*
+    ├── chats.py         # /chats (saved web UI chats per principal)
     ├── config.py        # GET/PATCH /config
+    ├── documents.py     # /documents (local documents)
     ├── memory.py        # /memory, /memory/remember, /recall, /stats, /forget
     ├── osint.py         # /osint/query, /osint/company
     ├── plugins.py       # /plugins, /plugins/{name}/load|unload|reload, /tools
     ├── query.py         # /query, /query-adaptive
     ├── session.py       # /session/*, /cache/*
-    └── system.py        # /, /api, /health, /stats, /context/status, /csrf-token, /security-info, /dev/api-key
+    ├── system.py        # /, /api, /health, /stats, /context/status, /csrf-token, /security-info, /dev/api-key
+    └── webui.py         # /webui (state, model, settings, restart, plugin commands)
 ```
 
 ### `cli/` — Interactive CLI
@@ -101,7 +109,7 @@ cli/
 ├── ollama.py            # Model discovery, tag comparison & unloading
 ├── plugin_commands.py   # /plugins & plugin commands
 ├── providers.py         # LLM provider registry
-├── settings_editor.py   # /settings menu
+├── settings_editor.py   # /settings menu, built from the SETTINGS table
 ├── startup_checks.py    # Provider, directory, proxy & Tor checks
 └── ui.py                # Shared Rich console
 ```
@@ -115,8 +123,10 @@ core/
 ├── agent_runtime.py           # Ownership and release of agent resources
 ├── bootstrap.py               # Component construction shared by CLI and API
 ├── llm_client.py              # Ollama client
+├── llm_protocol.py            # LLMClient: interface shared by Ollama and cloud clients
 ├── ollama_http.py / ollama_response.py  # Ollama transport & reply decoding
-├── cloud_llm_client.py        # OpenAI, Anthropic & Groq clients
+├── cloud_llm_client.py / cloud_http.py  # OpenAI, Anthropic & Groq clients & their transport policy
+├── live_draft.py              # Passes an answer to the web chat while the model writes it
 ├── model_registry.py          # Default model & context windows
 ├── context_manager.py / prompt_budget.py  # Token counting, prompt assembly & truncation
 ├── decision_markers.py        # Parses decision markers in model replies
@@ -129,10 +139,13 @@ core/
 ├── audit_logger.py            # Audit log (JSON, owner-only)
 ├── csrf_manager.py            # CSRF tokens (Redis or memory)
 ├── rbac_manager.py            # Roles (Redis or memory)
+├── security_storage.py        # Storage backends of the API-key, role & CSRF managers
+├── _exports.py                # Lazy package exports
 ├── hallu_detect.py / memory_store.py / plugin_manager.py  # Compatibility imports
 │
 ├── agent/                     # SearchAgent
 │   ├── agent.py               # Coordinator
+│   ├── routing.py             # route_query: routing shared by CLI, web chat & /query-adaptive
 │   ├── tools_flow.py          # Tool routing & final answer
 │   ├── result_flow.py         # Questions about numbered search results (+ result_*.py)
 │   ├── source_context.py      # Context from saved sources
@@ -151,6 +164,7 @@ core/
 ├── plugins/                   # Plugin system: manager, loader, SHA-256 verification, lifecycle, tool routing
 ├── health/                    # Monitoring, alerts, component checks, Tk and Rich dashboards, test runner
 └── osint/                     # OSINT modules
+    ├── module.py              # IntelModule protocol (analyze/format) & module registry
     ├── query_parser.py / query_enhancer.py  # Operators & query variations
     ├── email_intel.py / email_vuln.py  # Email analysis & breach lookups
     ├── phone_intel.py         # Phone parsing & variations
@@ -239,7 +253,7 @@ time out, remaining aspects are reported as timed out without starting them.
 | `uv-env.sh` | Virtual environment location on shared folders |
 | `check_docs.py`, `check_installed.py`, `check_packages.py` | Checks that also run in CI |
 | `secret_scanner.py` | Searches the working directory for secrets |
-| `install-hooks.*`, `run-codeql.*`, `check_issues.*`, `check_sarif.py` | CodeQL hooks, local scan & result check |
+| `install-hooks.*`, `run-codeql.*`, `check_issues.py`, `check_sarif.py` | CodeQL hooks, local scan & result check |
 | `cleanup_memory.py`, `cleanup_nul.bat` | Cleanup helpers |
 | `debug_ddgs.py`, `extract_all_functions.py` | Developer helpers |
 
@@ -249,9 +263,9 @@ time out, remaining aspects are reported as timed out without starting them.
 |-----------|---------|
 | `unit/` | Unit and regression tests |
 | `integration/` | API, search and adaptive integration |
-| `security/` | SSRF, CSRF, XSS, RBAC, rate limits, prompt injection, sessions, file permissions |
+| `security/` | SSRF, CSRF, XSS, RBAC, route authorization, rate limits, prompt injection, sessions, file permissions |
 | `osint/`, `multihop/`, `quality/`, `robustness/` | OSINT, multi-hop reasoning, hallucination detection, fallbacks |
 | `arena/` | Model Arena |
-| `frontend/` | Web console (`console.test.cjs`) |
+| `frontend/` | Web UI (`app.test.cjs`) and web console (`console.test.cjs`) |
 | `other/` | Health monitoring |
 | `fixtures/` | Sample breach files |
