@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import requests
 
+from core import llm_client
 from core.ollama_http import OllamaSession
 from tools import page_reader, wiki_lookup
 from tools import web_search as web
@@ -354,6 +355,29 @@ def test_ollama_encoder_batches_and_checks_replies(monkeypatch):
 def test_only_the_new_setting_selects_an_ollama_model(config, name, url):
     encoder = configured_encoder(config)
     assert (getattr(encoder, "name", None), getattr(encoder, "_url", None)) == (name, url)
+
+
+@pytest.mark.parametrize(("llm", "unloaded"), [
+    ({"unload_on_exit": True}, True),
+    ({}, False),
+    ({"unload_on_exit": True, "keep_alive": -1}, False),
+])
+def test_embedding_model_follows_unload_on_exit(monkeypatch, llm, unloaded):
+    sent = []
+
+    def post(self, url, json, timeout):
+        sent.append((url, json))
+        reply = {"embeddings": [[1.0, 0.0]]} if url.endswith("/embed") else {"done": True}
+        return _page(dumps(reply).encode(), "application/json")
+
+    monkeypatch.setattr(llm_client, "_pending_unloads", {})
+    monkeypatch.setattr(OllamaSession, "post", post)
+    encoder = configured_encoder({"rag": {"ollama_embedding_model": "m"}, "llm": {"base_url": "http://box:1", **llm}})
+    llm_client.unload_used_models()
+    assert sent == []  # not used yet
+    encoder(["x"])
+    llm_client.unload_used_models()
+    assert sent[1:] == ([("http://box:1/api/generate", {"model": "m", "keep_alive": 0})] if unloaded else [])
 
 
 def test_dense_passages_are_divided_until_the_encoder_reads_them(tmp_path):

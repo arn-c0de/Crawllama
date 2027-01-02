@@ -1,14 +1,16 @@
 """Local documents the agent can search. They are shared by all users of the installation."""
+import asyncio
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from api import runtime
 from api.dependencies import ADMIN_READ, ADMIN_WRITE, get_principal_id
 from api.errors import http_errors, require_available
 from api.sessions import principal_file_name
+from tools.document_text import UnreadableDocument, extract_text
 from tools.documents import IndexFull, UploadConflict, UploadEmpty, UploadPart
 from tools.rag_search import EMBEDDING_ERROR, EmbeddingUnavailable
 from tools.vector_index import VectorIndex
@@ -19,6 +21,7 @@ logger = logging.getLogger("crawllama")
 MAX_PART_CHARS = 40_000
 MAX_PARTS = 100
 MAX_PASSAGES = 50_000
+_converting = asyncio.Semaphore(1)  # one file at a time: reading a PDF keeps a core busy
 
 
 def _name(value: str) -> str:
@@ -106,6 +109,21 @@ async def add_document(request: DocumentPart, principal_id: str = Depends(get_pr
 
     with http_errors("Failed to add the document"):
         return await runtime.run_agent_operation(add)
+
+
+@router.post("/text", dependencies=ADMIN_WRITE)
+async def document_text(request: Request):
+    """Convert a PDF or Word file, sent as the request body, to text.
+
+    Nothing is saved. The page adds the text like that of any other document.
+    """
+    data = await request.body()
+    with http_errors("Failed to read the file"):
+        try:
+            async with _converting:
+                return {"text": await asyncio.to_thread(extract_text, data)}
+        except UnreadableDocument as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 @router.delete("", dependencies=ADMIN_WRITE)

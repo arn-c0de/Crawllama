@@ -5,7 +5,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from api import middleware
-from api.constants import MAX_REQUEST_BODY_BYTES
+from api.constants import MAX_DOCUMENT_FILE_BYTES, MAX_REQUEST_BODY_BYTES
 from app import app
 
 ORIGIN = {"Origin": "http://localhost:3000", "Content-Type": "application/json"}
@@ -188,3 +188,18 @@ async def test_exact_limit_with_leading_zeroes_reaches_authentication():
             "Origin": "http://localhost:3000",
         })
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_only_the_file_route_accepts_larger_bodies_and_checks_the_key_first():
+    async def content():
+        pytest.fail("The server read a file without a valid key")
+        yield b""
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        async def post(path, size):
+            return (await client.post(path, content=content(), headers={**ORIGIN, "Content-Length": str(size)})).status_code
+
+        assert await post("/documents/text", MAX_REQUEST_BODY_BYTES + 1) == 401
+        assert await post("/documents/text", MAX_DOCUMENT_FILE_BYTES + 1) == 413
+        assert await post("/documents", MAX_REQUEST_BODY_BYTES + 1) == 413

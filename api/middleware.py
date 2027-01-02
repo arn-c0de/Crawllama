@@ -22,8 +22,9 @@ from starlette.datastructures import Headers
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from api.constants import MAX_REQUEST_BODY_BYTES
+from api.constants import MAX_DOCUMENT_FILE_BYTES, MAX_REQUEST_BODY_BYTES
 from api.dependencies import DistributedRateLimitExceeded
+from api.login_cookie import remembered_key
 from api.security_config import (
     RATE_LIMIT_SECRET,
     _dev_bypass_allowed,
@@ -87,6 +88,8 @@ ALLOWED_ORIGINS = _load_cors_origins()
 # Paths exempt from rate limiting and audit logging (public docs/health endpoints)
 PUBLIC_PATHS = frozenset({"/health", "/", "/docs", "/redoc", "/openapi.json"})
 _REQUEST_BODY_TIMEOUT = 15
+# Files take longer than JSON and may only go to these routes
+_FILE_ROUTES = {("POST", "/documents/text"): (MAX_DOCUMENT_FILE_BYTES, 120)}
 _MAX_BUFFERED_BODIES = 64
 _MAX_BUFFERED_BODIES_PER_CLIENT = 8
 _CHAT_STREAM_WRITE_TIMEOUT = 15
@@ -119,7 +122,10 @@ class RequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        detail = f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."
+        limit, timeout = _FILE_ROUTES.get(
+            (scope.get("method", ""), scope.get("path", "")), (MAX_REQUEST_BODY_BYTES, _REQUEST_BODY_TIMEOUT)
+        )
+        detail = f"Request body exceeds {limit} bytes."
         close_headers = {"Connection": "close"} if scope.get("http_version") in ("1.0", "1.1") else {}
         headers = Headers(scope=scope)
         lengths = headers.getlist("content-length")
@@ -133,7 +139,7 @@ class RequestBodyLimitMiddleware:
                 await response(scope, receive, send)
                 return
             digits = length.lstrip("0") or "0"
-            maximum = str(MAX_REQUEST_BODY_BYTES)
+            maximum = str(limit)
             if (len(digits), digits) > (len(maximum), maximum):
                 response = JSONResponse({"detail": detail}, status_code=413, headers=close_headers)
                 await response(scope, receive, send)
@@ -178,7 +184,7 @@ class RequestBodyLimitMiddleware:
                     self._active += 1
                     self._active_clients[client_bucket] += 1
                     reading = True
-                deadline = loop.time() + _REQUEST_BODY_TIMEOUT
+                deadline = loop.time() + timeout
             try:
                 if loop.time() >= deadline:
                     raise TimeoutError
@@ -190,7 +196,7 @@ class RequestBodyLimitMiddleware:
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
                 finished = not message.get("more_body", False)
-                if received_bytes > MAX_REQUEST_BODY_BYTES:
+                if received_bytes > limit:
                     aborted = True
                     raise HTTPException(status_code=413, detail=detail, headers=close_headers)
                 if declared_bytes is not None and (
@@ -380,7 +386,7 @@ async def audit_logging_middleware(request: Request, call_next):
 
     # Callers without a key are identified by their address
     peer = client_ip(request)
-    api_key = request.headers.get("X-API-Key", "")
+    api_key = request.headers.get("X-API-Key") or remembered_key(request) or ""
     user_id = _short_id(hmac_sha256_hex(api_key, key=RATE_LIMIT_SECRET)) if api_key else peer
 
     response = None

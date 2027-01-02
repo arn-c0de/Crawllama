@@ -52,6 +52,7 @@ dependencies = [
 # ===== API (FastAPI server features) =====
 api = [
     "fastapi>=0.136.0",
+    "pypdf>=6.0",              # text of PDF files added as local documents
     "starlette>=1.3.1",        # Range header DoS (CVE-2025-62727) + request.form() limit DoS (#76) + request.url.hostname authority poisoning (#75)
     "uvicorn>=0.45.0",
 ]

@@ -63,7 +63,7 @@ test('a file the server refuses at once leaves nothing to withdraw, and an empty
     requests.length = 0;
     const {t: translate} = await load('i18n.js');
     await assert.rejects(addDocument(file('empty.txt', ' \n\t ')), {message: translate('The file is empty')});
-    await assert.rejects(addDocument(file('scan.pdf', '%PDF-1.7 text')), Error);
+    await assert.rejects(addDocument(file('scan.bin', '%PDF-1.7 text')), Error);
     assert.deepEqual(requests, []);
 });
 

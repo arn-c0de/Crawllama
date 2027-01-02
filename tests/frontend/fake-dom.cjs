@@ -13,6 +13,7 @@ class Node {
         const names = () => new Set(this.className.split(/\s+/).filter(Boolean));
         this.classList = {
             contains: name => names().has(name),
+            add: name => { this.className = [...names().add(name)].join(' '); },
             toggle: (name, on) => {
                 const set = names();
                 if (on ?? !set.has(name)) set.add(name);

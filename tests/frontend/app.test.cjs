@@ -11,7 +11,7 @@ const load = name => import(pathToFileURL(path.join(scripts, name)));
 test('every literal text of the page has a German translation with the same placeholders', async () => {
     const {DE} = await load('i18n.js');
     const missing = new Set();
-    for (const file of fs.readdirSync(scripts).filter(name => name !== 'i18n.js')) {
+    for (const file of fs.readdirSync(scripts, {recursive: true}).filter(name => name.endsWith('.js') && name !== 'i18n.js')) {
         const source = fs.readFileSync(path.join(scripts, file), 'utf8');
         for (const [, text] of source.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) {
             if (!Object.hasOwn(DE, text.replace(/\\(.)/g, '$1'))) missing.add(`${file}: ${text}`);
@@ -198,6 +198,47 @@ test('steps and errors of an answer are named, unknown ones in general terms', a
     assert.equal(errorText('no_such_code'), errorText('failed'));
 });
 
+test('the llama shows the state of a running answer and the symbol of its tool', async () => {
+    const {runMood} = await load('llama.js');
+    const {ICONS} = await load('icons.js');
+    const mood = (steps, more = {}) => runMood({steps, lost: false, stopping: false, writing: false, ...more});
+    const search = {step: 'tool', name: 'web_search'};
+    assert.deepEqual(mood([]), ['wait', '']);
+    assert.deepEqual(mood([{step: 'started'}]), ['start', '']);
+    assert.deepEqual(mood([search]), ['tool', 'search']);
+    assert.deepEqual(mood([{step: 'tool', name: 'my.custom_tool'}]), ['tool', 'plugin']);
+    assert.deepEqual(mood([search, {step: 'llm', seconds: 1}]), ['think', '']);
+    assert.deepEqual(mood([{step: 'escalated'}]), ['deep', '']);
+    assert.deepEqual(mood([search], {writing: true}), ['write', '']);
+    assert.deepEqual(mood([search], {writing: true, stopping: true}), ['stop', '']);
+    assert.deepEqual(mood([search], {stopping: true, lost: true}), ['lost', '']);
+    for (const name of ['web_search', 'wiki_lookup', 'rag_search', 'read_page', 'osint.email', 'osint.company']) {
+        assert.ok(ICONS[mood([{step: 'tool', name}])[1]], name);
+    }
+});
+
+test('the llama turns its face towards a point, but only so far', async () => {
+    const {gaze} = await load('llama.js');
+    const box = {left: 100, top: 100, width: 200, height: 200};
+    assert.deepEqual(gaze(box, 200, 188), [0, 0]);
+    assert.deepEqual(gaze(box, 400, 88), [3.5, -1.2]);
+    assert.deepEqual(gaze(box, -9000, 9000), [-7, 5]);
+});
+
+test('suggestions of a new chat put the most used tools first', async () => {
+    const {suggestedTools} = await load('welcome.js');
+    assert.deepEqual(suggestedTools({}, 3), ['domain', 'email', 'site']);
+    assert.deepEqual(suggestedTools({ip: 2, site: 5, gone: 9}, 3), ['site', 'ip', 'domain']);
+});
+
+test('every finished step has an icon', async () => {
+    const {stepSymbol} = await load('llama.js');
+    const {ICONS} = await load('icons.js');
+    for (const step of [{step: 'started'}, {step: 'thinking'}, {step: 'llm'}, {step: 'escalated'}, {step: 'new'}, {step: 'tool', name: 'x'}, {step: 'tool', name: 'osint.ip'}]) {
+        assert.ok(ICONS[stepSymbol(step)], JSON.stringify(step));
+    }
+});
+
 test('the details of an answer list only what is known', async t => {
     fakeDocument(t);
     const {report} = await load('answers.js');
@@ -230,4 +271,102 @@ test('the command palette offers actions, research tools and chats that match', 
     const reader = fakeApp({is_admin: false, can_write: false}).app;
     reader.chats = [];
     assert.deepEqual(paletteEntries(reader, 'domain').tools, []);
+});
+
+test('the model list folds providers without a key and filters by every word', async t => {
+    fakeDocument(t);
+    const {modelPicker} = await load('dialogs/models.js');
+    const provider = (name, ready, suggestions) => ({name, ready, suggestions, default_model: 'x', api_key_env: `${name.toUpperCase()}_API_KEY`});
+    const picked = [];
+    const picker = modelPicker({
+        provider: 'ollama', model: 'qwen3', installed: ['qwen3:latest', 'gemma3:4b'], error: '',
+        providers: [provider('ollama', true, []), provider('openai', true, ['gpt-a']), provider('groq', false, ['gemma-g'])],
+    }, (...choice) => picked.push(choice));
+    const [local, cloud, locked] = all(picker, 'SECTION');
+    const body = section => section.childNodes[1];
+    assert.deepEqual([local, cloud, locked].map(section => body(section).hidden), [false, false, true]);
+    assert.match(locked.textContent, /GROQ_API_KEY/);
+    const fold = all(locked, 'BUTTON')[0];
+    fold.click();
+    assert.equal(body(locked).hidden, false);
+    fold.click();
+
+    const [search] = all(picker, 'INPUT');
+    const type = text => { search.value = text; search.fire('input'); };
+    type('GEMMA');
+    assert.deepEqual([local, cloud, locked].map(section => section.hidden), [false, true, false]);
+    assert.equal(body(locked).hidden, false);
+    search.fire('keydown', {key: 'Enter'});
+    assert.deepEqual(picked, [['gemma3:4b', 'ollama', false]]);
+    type('groq gemma');
+    search.fire('keydown', {key: 'Enter'});
+    assert.equal(picked.length, 1, 'a model without a key cannot be chosen');
+    type('nope');
+    assert.equal(picker.childNodes.at(-1).hidden, false);
+    type('');
+    assert.deepEqual([local, cloud, locked].map(section => body(section).hidden), [false, false, true]);
+    assert.equal(picker.childNodes.at(-1).hidden, true);
+});
+
+test('the message box is redrawn without a tool field', () => {
+    // Without a tool both ids are undefined: the missing field must not be read.
+    const source = fs.readFileSync(path.join(scripts, 'chat/composer.js'), 'utf8');
+    const [, expression] = /const fieldValue = (.+);/.exec(source);
+    const value = new Function('sameChat', 'oldField', 'tool', `return ${expression}`);
+    assert.equal(value(true, null, null), '');
+    assert.equal(value(true, null, {id: 'site'}), '');
+    assert.equal(value(true, {dataset: {tool: 'site'}, value: 'example.com'}, {id: 'site'}), 'example.com');
+    assert.equal(value(true, {dataset: {tool: 'site'}, value: 'example.com'}, {id: 'domain'}), '');
+});
+
+test('a kept chat is shown again only while it is up to date', async () => {
+    const {app} = await load('chat/state.js');
+    const {keepChat, keptChat} = await load('chat/kept-chats.js');
+    const open = (id, messages = []) => {
+        app.chat = {id, title: 'old', pinned: false, updated: '1', messages};
+        app.chats.push({id, title: 'new', pinned: true, updated: '1', running: false});
+        keepChat();
+        return app.chat;
+    };
+    const chat = open('a');
+    assert.equal(keptChat('a'), chat);
+    assert.deepEqual([chat.title, chat.pinned], ['new', true]);
+
+    app.chats[0].updated = '2';
+    assert.equal(keptChat('a'), null, 'changed elsewhere');
+    Object.assign(app.chats[0], {updated: '1', running: true});
+    assert.equal(keptChat('a'), null, 'being answered elsewhere');
+    app.chats[0].running = false;
+    app.runs.set('a', {});
+    assert.equal(keptChat('a'), null, 'being answered here');
+    app.runs.clear();
+    app.chats = [];
+    assert.equal(keptChat('a'), null, 'deleted');
+
+    open('pending', [{pending: true}]);
+    assert.equal(keptChat('pending'), null);
+    for (let n = 0; n < 12; n += 1) open(`n${n}`);
+    assert.equal(app.opened.size, 10);
+    assert.equal(keptChat('n1'), null);
+    assert.ok(keptChat('n2'));
+});
+
+test('the settings show their tabs before the server answers', async t => {
+    const {created} = fakeDocument(t);
+    const {settings} = await load('dialogs/settings.js');
+    const proto = Object.getPrototypeOf(document.body);
+    const before = [globalThis.fetch, globalThis.window];
+    t.after(() => {
+        [globalThis.fetch, globalThis.window] = before;
+        delete proto.showModal;
+        delete proto.querySelector;
+    });
+    proto.showModal = () => {};
+    proto.querySelector = () => null;
+    globalThis.window = {location: new URL('http://localhost:8000/')};
+    globalThis.fetch = () => new Promise(() => {}); // never answers
+    settings({state: {is_admin: true}, theme: () => 'system', reading: () => 'normal', tips: () => true});
+    const nav = created.find(node => node.tagName === 'NAV');
+    assert.deepEqual(nav.childNodes.map(node => [node.textContent, node.attributes['aria-current']]),
+        [['Appearance', 'page'], ['Data', undefined], ['About', undefined]]);
 });

@@ -196,6 +196,21 @@ def test_parallel_health_probes_reuse_result():
     probe.assert_called_once()
 
 
+def test_api_shutdown_unloads_used_models(monkeypatch):
+    from api import startup
+
+    monkeypatch.setattr(startup, "shutdown_plugins", Mock())
+    monkeypatch.setattr(startup, "shutdown_monitoring", Mock())
+    unload = Mock()
+    monkeypatch.setattr(llm_client, "_pending_unloads", {})
+    monkeypatch.setattr(llm_client, "unload_model", unload)
+    llm_client.set_exit_unload("http://box:1", "m", True)
+    startup._shutdown_components()
+    llm_client.unload_used_models()  # the atexit handler finds nothing left
+    unload.assert_called_once()
+    assert unload.call_args.args[1:] == ("http://box:1", "m")
+
+
 def test_pending_unload_does_not_pin_closed_client(monkeypatch):
     monkeypatch.setattr(llm_client, "_pending_unloads", {})
     client = llm_client.OllamaClient(unload_on_exit=True)

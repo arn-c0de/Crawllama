@@ -25,19 +25,7 @@ echo ========================================
 echo CrawlLama API Server
 echo ========================================
 echo Starting FastAPI server...
-REM app.py reads the port from CRAWLLAMA_PORT, then PORT, then 8000.
-set "API_PORT=8000"
-if defined PORT set "API_PORT=%PORT%"
-if defined CRAWLLAMA_PORT set "API_PORT=%CRAWLLAMA_PORT%"
-set "NO_UI="
-for %%a in (%*) do if /i "%%~a"=="--no-ui" set "NO_UI=1"
-if defined NO_UI (
-    echo Web UI: off ^(--no-ui^)
-) else (
-    echo Web UI: http://localhost:%API_PORT%/  ^(turn off with --no-ui^)
-)
-echo API Documentation: http://localhost:%API_PORT%/docs
-echo.
+REM app.py prints the addresses: it picks the next free port if the wanted one is in use.
 echo Press Ctrl+C to stop the server
 echo ========================================
 echo.

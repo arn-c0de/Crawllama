@@ -1,7 +1,7 @@
 // Every CLI command as one action. The command palette, the slash menu in the
 // text box and the help page are all drawn from this list.
 
-/** Actions for the current caller. *app* performs them; see app.js and panels.js. */
+/** Actions for the current caller. *app* performs them; see chat/commands.js. */
 export function actions(app) {
     const {state} = app;
     const list = [

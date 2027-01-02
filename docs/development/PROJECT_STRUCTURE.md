@@ -34,7 +34,11 @@ Crawllama/
 ├── tools/                     # Search, ranking, RAG, page reader, Wikipedia, OSINT tool
 ├── utils/                     # Security, HTTP, Tor, rate limiting, text helpers
 ├── plugins/                   # Plugin files (example_plugin.py)
-├── static/                    # Web UI served at / (index.html, app.css, js/ modules, no build step)
+├── static/                    # Web UI served at / (index.html, no build step)
+│   ├── css/                   # Stylesheets by area; index.html sets their order
+│   └── js/                    # app.js (start), shared modules (dom, widgets, overlays, storage, api, i18n, ...)
+│       ├── chat/              # Parts of the chat page; state.js holds the shared state
+│       └── dialogs/           # One module per dialog
 ├── config/                    # config.json.example, CodeQL config, dependency review list
 ├── deployment/                # systemd unit (crawllama.service)
 ├── scripts/                   # Setup, maintenance and check scripts

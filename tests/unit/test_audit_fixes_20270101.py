@@ -213,7 +213,7 @@ def test_failed_login_is_audited_without_the_key(monkeypatch):
     monkeypatch.setattr(dependencies, "_validate_managed_key", lambda _: (False, None))
     monkeypatch.setattr(dependencies, "client_ip", lambda _: "192.0.2.77")
     monkeypatch.setattr(dependencies, "auth_failure_counts", {})
-    request = SimpleNamespace(state=SimpleNamespace())
+    request = SimpleNamespace(state=SimpleNamespace(), cookies={})
 
     for key, reason in ((None, "missing_api_key"), ("wrong-key", "invalid_api_key")):
         with pytest.raises(HTTPException) as error:

@@ -1,7 +1,8 @@
 // The CLI's search operators and special syntax as form fields: the person
 // fills in a value, build() writes the query the agent understands.
-
 import {t} from './i18n.js';
+
+
 
 const quoted = value => /\s/.test(value) && !/^".*"$/.test(value) ? `"${value.replaceAll('"', '')}"` : value;
 
@@ -36,6 +37,8 @@ export const RESEARCH = [
     {id: 'note', icon: 'note', label: 'Remember a note', placeholder: 'What should be remembered?',
         hint: 'Saved locally, never sent to the model', build: text => `remember note:${text}`},
 ];
+
+export const researchTool = id => RESEARCH.find(tool => tool.id === id);
 
 const OPERATOR = /^analyze company\b|(?:^|\s)(?:email|phone|ip|domain|username|site|inurl|intext|intitle|filetype):\S/i;
 

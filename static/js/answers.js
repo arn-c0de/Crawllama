@@ -3,6 +3,7 @@
 import {h} from './dom.js';
 import {formatNumber, t} from './i18n.js';
 import {hostname, splitSources} from './sources.js';
+import {facts} from './widgets.js';
 
 const STEP_LABELS = {
     web_search: 'Searching the web', wiki_lookup: 'Looking it up on Wikipedia', rag_search: 'Searching local documents',
@@ -57,15 +58,15 @@ export function answerText({content: full, sources}) {
 export const limitsText = content => LIMITS.exec(content)?.[1];
 
 export function lookupLimits(text) {
-    const facts = [...text.matchAll(/^[\s•]*([^:\n]+): *(\S.*)$/gm)];
-    return h('dl', {class: 'facts report'}, facts.map(([, label, value]) => [h('dt', {}, t(LIMIT_LABELS[label] ?? label)), h('dd', {}, value)]));
+    const limits = [...text.matchAll(/^[\s•]*([^:\n]+): *(\S.*)$/gm)];
+    return facts(limits.map(([, label, value]) => [t(LIMIT_LABELS[label] ?? label), value]), 'report');
 }
 
 const COMPLEXITY = {low: 'Low', mid: 'Medium', high: 'High', osint: 'OSINT lookup', result_reference: 'Source of this chat', standard: 'Direct'};
 
 /** How an answer came about: the "Details" below it. */
 export function report(data) {
-    const facts = [
+    return facts([
         [t('Complexity'), t(COMPLEXITY[data.complexity] ?? data.complexity)], [t('Agent'), data.agent],
         [t('Model'), data.model],
         [t('Confidence'), typeof data.confidence === 'number' && `${formatNumber(Math.round(data.confidence * 100))} %`],
@@ -74,8 +75,7 @@ export function report(data) {
         [t('Reasoning'), data.reasoning.join(' · ')], [t('Searched for'), data.search_queries.join(' · ')],
         [t('Fallback'), {multihop_empty: t('A new answer was created with a single search.'), multihop_reused: t('The earlier answer was kept.')}[data.fallback]],
         ...data.escalations.map(item => [t('Escalation'), `${item.from_agent} → ${item.to_agent}${item.reason ? `: ${item.reason}` : ''}`]),
-    ].filter(([, value]) => value);
-    return h('dl', {class: 'facts report'}, facts.map(([label, value]) => [h('dt', {}, label), h('dd', {}, String(value))]));
+    ].filter(([, value]) => value), 'report');
 }
 
 export const passageList = passages => h('div', {class: 'sources passages'}, h('ol', {}, passages.map(passage => h('li', {},

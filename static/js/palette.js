@@ -1,8 +1,10 @@
 // The command palette (Ctrl+K): one search over actions, research tools and chats.
 import {actions, search} from './actions.js';
-import {h, icon, openDialog} from './dom.js';
+import {h, icon} from './dom.js';
 import {t} from './i18n.js';
+import {openDialog} from './overlays.js';
 import {RESEARCH} from './research.js';
+
 
 /** Everything that matches *text*, in the order it is listed: {actions, tools, chats}. */
 export function paletteEntries(app, text) {

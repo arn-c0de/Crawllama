@@ -13,7 +13,7 @@ async function dom(t) {
     setLanguage('en');
     const toasts = document.createElement('div');
     document.getElementById = id => id === 'toasts' ? toasts : null;
-    return {...await load('dom.js'), ...fake, toasts};
+    return {...await load('dom.js'), ...await load('overlays.js'), ...fake, toasts};
 }
 
 test('only complete http(s) addresses without credentials can be opened', async () => {

@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 
 from api import runtime
+from api.login_cookie import remembered_key
 from api.security_config import (
     API_KEY,
     AUTH_FAILURE_LIMIT,
@@ -182,6 +183,8 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     2. Any active, non-expired key issued through the rotation-capable
        :class:`APIKeyManager` (``/admin/api-keys/*``).
 
+    The web UI may send the key in its login cookie instead of the header.
+
     Returns the authenticated plaintext key (needed for rotation/revocation)
     and stores the principal it acts for in ``request.state.principal_id``
     (read it through the :func:`get_principal_id` dependency).
@@ -192,6 +195,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
         return "dev"
 
     ip_address = client_ip(request)
+    x_api_key = x_api_key or remembered_key(request)
 
     # 1. Constant-time comparison against the bootstrap key (prevents timing
     #    side-channel recovery of the shared secret).

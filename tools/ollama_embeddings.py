@@ -5,6 +5,7 @@ from contextlib import closing
 
 import requests
 
+from core.llm_client import DEFAULT_KEEP_ALIVE, exit_unload_wanted, set_exit_unload
 from core.model_registry import DEFAULT_OLLAMA_BASE_URL
 from core.ollama_http import OllamaSession, check_status, failure_message, json_object, normalize_base_url
 from tools.rag_search import EmbeddingUnavailable
@@ -21,11 +22,13 @@ _CONTEXT_TOKENS = 1024
 class OllamaEncoder:
     """Encode text with the Ollama server that also answers the questions."""
 
-    def __init__(self, base_url: str, model: str):
+    def __init__(self, base_url: str, model: str, *, unload_on_exit: bool = False):
         self.model = model
+        self.unload_on_exit = unload_on_exit
         #: stored with the index, so vectors of different models are never compared
         self.name = f"ollama:{model}"
-        self._url = f"{normalize_base_url(base_url)}/api/embed"
+        self._base_url = normalize_base_url(base_url)
+        self._url = f"{self._base_url}/api/embed"
 
     def __call__(self, texts: list[str]) -> list[list[float]]:
         vectors = []
@@ -47,6 +50,7 @@ class OllamaEncoder:
             "model": self.model, "input": texts, "truncate": True, "options": {"num_ctx": _CONTEXT_TOKENS},
         })) as response:
             check_status(response)
+            set_exit_unload(self._base_url, self.model, self.unload_on_exit)
             vectors = json_object(response).get("embeddings")
         if not isinstance(vectors, list) or len(vectors) != len(texts):
             raise ValueError("Expected one Ollama embedding per text")
@@ -67,4 +71,5 @@ def configured_encoder(config: dict) -> OllamaEncoder | None:
     # With a cloud provider, base_url is not an Ollama server
     local = llm.get("provider", "ollama") == "ollama"
     base_url = (llm.get("base_url") if local else None) or DEFAULT_OLLAMA_BASE_URL
-    return OllamaEncoder(base_url, model.strip())
+    unload = exit_unload_wanted(llm.get("unload_on_exit", False), llm.get("keep_alive", DEFAULT_KEEP_ALIVE))
+    return OllamaEncoder(base_url, model.strip(), unload_on_exit=unload)

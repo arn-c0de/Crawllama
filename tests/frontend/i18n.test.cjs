@@ -9,7 +9,7 @@ const scripts = path.resolve(__dirname, '../../static/js');
 const load = name => import(pathToFileURL(path.join(scripts, name)));
 const unescape = text => text.replace(/\\(.)/g, '$1');
 /** The modules that show text, without their comments. */
-const sources = () => fs.readdirSync(scripts).filter(name => name !== 'i18n.js').map(name => [name,
+const sources = () => fs.readdirSync(scripts, {recursive: true}).filter(name => name.endsWith('.js') && name !== 'i18n.js').map(name => [name,
     fs.readFileSync(path.join(scripts, name), 'utf8').replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')]);
 const holes = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
 

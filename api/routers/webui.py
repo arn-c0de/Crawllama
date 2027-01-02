@@ -8,14 +8,22 @@ import logging
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from _version import __version__ as VERSION
-from api import app_config, runtime
+from api import app_config, login_cookie, runtime
 from api.agent_reload import RestartFailed, SettingsRollbackFailed, apply_settings, restart_agents
 from api.app_config import config
-from api.dependencies import ADMIN_READ, ADMIN_WRITE, check_rate_limit, get_principal_id, rbac_manager
+from api.dependencies import (
+    ADMIN_READ,
+    ADMIN_WRITE,
+    AUTHENTICATED_WRITE,
+    check_rate_limit,
+    get_principal_id,
+    rbac_manager,
+    verify_api_key,
+)
 from api.errors import http_errors, require_available
 from api.routers.plugins import _PLUGIN_QUEUE
 from api.routers.system import _uptime, system_metrics
@@ -72,6 +80,7 @@ async def webui_state(request: Request, principal_id: str = Depends(get_principa
             "role": role.value,
             "can_write": role in (Role.USER, Role.ADMIN),
             "is_admin": role is Role.ADMIN,
+            "remembered": login_cookie.remembered_key(request) is not None,
             "agent_ready": runtime.agent is not None,
             "provider": configured_provider(config),
             "model": str(config.get("llm", {}).get("model") or ""),
@@ -82,6 +91,22 @@ async def webui_state(request: Request, principal_id: str = Depends(get_principa
 
     with http_errors("Failed to read the state"):
         return await asyncio.to_thread(collect)
+
+
+@router.post("/login", dependencies=AUTHENTICATED_WRITE)
+async def stay_signed_in(request: Request, response: Response, api_key: str = Depends(verify_api_key)):
+    """Keep this browser signed in for 30 days with an HttpOnly cookie."""
+    if _dev_bypass_allowed(request):
+        return {"remembered": False}  # there is no key to remember
+    login_cookie.remember(request, response, api_key)
+    return {"remembered": True}
+
+
+@router.delete("/login", dependencies=AUTHENTICATED_WRITE)
+async def sign_out(response: Response):
+    """Forget the sign-in of this browser."""
+    login_cookie.forget(response)
+    return {"remembered": False}
 
 
 @router.get("/system", dependencies=[Depends(check_rate_limit)])

@@ -1,6 +1,7 @@
 // REST client: API key, CSRF token and readable errors.
 import {t} from './i18n.js';
 
+
 // Kept in memory only. Anything in localStorage is readable by every script
 // of this origin and would outlive the session.
 let apiKey = '';
@@ -44,12 +45,14 @@ async function send(method, url, body, version) {
     const headers = {};
     if (apiKey) headers['X-API-Key'] = apiKey;
     if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const file = body instanceof Uint8Array;
+    if (body !== undefined) headers['Content-Type'] = file ? 'application/octet-stream' : 'application/json';
     let response;
     try {
         response = await fetch(target.href, {
-            method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+            method, headers, body: body === undefined || file ? body : JSON.stringify(body),
             mode: 'same-origin', redirect: 'error',
+            keepalive: method === 'DELETE', // a deletion also goes through while the page is being closed
         });
     } catch {
         throw new ApiError(0, t('The server cannot be reached'));
@@ -97,6 +100,8 @@ async function json(method, url, body) {
 }
 
 export const api = {
+    /** Get a fresh token beforehand, for a change that can only be sent once. Another tab may have replaced ours. */
+    prepare: () => refreshCsrf(keyVersion),
     get: url => json('GET', url),
     post: (url, body) => json('POST', url, body),
     put: (url, body) => json('PUT', url, body),

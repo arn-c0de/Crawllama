@@ -62,13 +62,28 @@ _pending_unloads: dict[tuple[str, str], None] = {}
 _unload_lock = Lock()
 
 
+def exit_unload_wanted(unload_on_exit: bool, keep_alive: str | int | None) -> bool:
+    """Unload at exit only if asked to and keep_alive is finite."""
+    return bool(unload_on_exit) and keep_alive is not None and not str(keep_alive).strip().startswith("-")
+
+
+def set_exit_unload(base_url: str, model: str, wanted: bool) -> None:
+    """Record after a use of *model* whether it is unloaded at exit. The latest use decides."""
+    with _unload_lock:
+        if wanted:
+            _pending_unloads[(base_url, model)] = None
+        else:
+            _pending_unloads.pop((base_url, model), None)
+
+
 @atexit.register
-def _unload_models_at_exit() -> None:
+def unload_used_models() -> None:
     """Free the VRAM/RAM of models this process used, instead of waiting for keep_alive.
 
     Opt-in (``unload_on_exit``): another process (e.g. the API server) may be
     using the same model, and unloading would cost it a cold load. Never done
     when keep_alive asks to keep the model (negative) or defers to Ollama (None).
+    The API also calls this on shutdown, because SIGTERM skips atexit handlers.
     """
     with _unload_lock:
         pending = tuple(_pending_unloads)
@@ -232,12 +247,7 @@ class OllamaClient:
             raise
         if endpoint in _MODEL_ENDPOINTS:
             self._model_used = True
-            model_key = (self.base_url, self.model)
-            with _unload_lock:
-                if self._should_unload_at_exit():
-                    _pending_unloads[model_key] = None
-                else:
-                    _pending_unloads.pop(model_key, None)
+            set_exit_unload(self.base_url, self.model, self._should_unload_at_exit())
         return response
 
     def _post_json(
@@ -248,11 +258,8 @@ class OllamaClient:
             return json_object(response)
 
     def _should_unload_at_exit(self) -> bool:
-        """Unload at exit only if asked to and keep_alive is finite."""
-        if not (self.unload_on_exit and self._model_used) or self.keep_alive is None:
-            return False
-        keep_alive = str(self.keep_alive).strip()
-        return not keep_alive.startswith("-")
+        """Only a model this client used is unloaded at exit."""
+        return self._model_used and exit_unload_wanted(self.unload_on_exit, self.keep_alive)
 
     def unload(self) -> bool:
         """Ask Ollama to drop this client's model from memory now. Never raises."""
@@ -261,8 +268,7 @@ class OllamaClient:
         except Exception as e:  # noqa: BLE001 - unloading is best effort
             logger.debug("Unloading Ollama model %s failed: %s", self.model, type(e).__name__)
             return False
-        with _unload_lock:
-            _pending_unloads.pop((self.base_url, self.model), None)
+        set_exit_unload(self.base_url, self.model, False)
         self._model_used = False
         logger.debug("Unloaded Ollama model %s", self.model)
         return True

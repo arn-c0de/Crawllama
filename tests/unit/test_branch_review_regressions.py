@@ -170,8 +170,8 @@ def test_exit_unloads_short_lived_clients_once_per_model(monkeypatch):
         del client
     gc.collect()
     post.reset_mock()
-    llm_client._unload_models_at_exit()
-    llm_client._unload_models_at_exit()
+    llm_client.unload_used_models()
+    llm_client.unload_used_models()
     assert post.call_count == 1
     assert post.call_args.kwargs["json"]["keep_alive"] == 0
 
@@ -189,7 +189,7 @@ def test_latest_model_use_replaces_exit_policy(monkeypatch, keep_alive, unload_o
     ):
         client._post("generate", {"model": client.model})
     post.reset_mock()
-    llm_client._unload_models_at_exit()
+    llm_client.unload_used_models()
     post.assert_called_once()
     assert post.call_args.kwargs["json"] == {"model": "other", "keep_alive": 0}
 

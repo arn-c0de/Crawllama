@@ -19,8 +19,11 @@ KEY_ONLY_WRITES = {
     "POST /query", "POST /query-adaptive", "POST /osint/query", "POST /osint/company", "POST /csrf-token",
 }
 
-# A principal manages its own keys without a role. The handlers check ownership.
-OWN_KEY_WRITES = {"POST /admin/api-keys/rotate", "DELETE /admin/api-keys/revoke/{key_id}"}
+# A principal manages its own keys without a role. The handlers check ownership,
+# and may keep its own browser signed in.
+OWN_KEY_WRITES = {
+    "POST /admin/api-keys/rotate", "DELETE /admin/api-keys/revoke/{key_id}", "POST /webui/login", "DELETE /webui/login",
+}
 OWN_KEY_READS = {"GET /admin/api-keys/list", "GET /admin/roles/me"}
 
 # Readable by every valid key although the prefix is otherwise admin-only

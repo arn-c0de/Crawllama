@@ -108,19 +108,33 @@ async def global_exception_handler(request, exc):
 if __name__ == "__main__":
     import uvicorn
 
+    from api.server_port import find_free_port
+
     parser = argparse.ArgumentParser(description="CrawlLama API server")
     parser.add_argument("--no-ui", action="store_true", help="serve only the REST API, without the web UI at /")
-    if parser.parse_args().no_ui:
+    no_ui = parser.parse_args().no_ui
+    if no_ui:
         # uvicorn imports this module again and reads the setting then.
         os.environ["CRAWLLAMA_NO_UI"] = "true"
 
     # Bind host is loopback by default; if overridden via env, the DEV_MODE
     # loopback guard (api.startup._enforce_dev_mode_loopback_only) refuses to
     # start when DEV_MODE is also enabled on a network-reachable host.
+    host = os.getenv("CRAWLLAMA_HOST") or os.getenv("HOST") or "127.0.0.1"
+    wanted_port = int(os.getenv("CRAWLLAMA_PORT") or os.getenv("PORT") or "8000")
+    port = find_free_port(host, wanted_port)
+    if port != wanted_port:
+        print(f"Port {wanted_port} is already in use, using port {port} instead.")
+    if no_ui or env_true("CRAWLLAMA_NO_UI"):
+        print("Web UI:            off")
+    else:
+        print(f"Web UI:            http://localhost:{port}/  (turn off with --no-ui)")
+    print(f"API Documentation: http://localhost:{port}/docs\n", flush=True)
+
     uvicorn.run(
         "app:app",
-        host=os.getenv("CRAWLLAMA_HOST") or os.getenv("HOST") or "127.0.0.1",
-        port=int(os.getenv("CRAWLLAMA_PORT") or os.getenv("PORT") or "8000"),
+        host=host,
+        port=port,
         # Chat generation and its live subscribers share process-local state.
         workers=1,
         reload=False,

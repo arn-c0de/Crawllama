@@ -19,7 +19,7 @@ from api.chats import ChatNotFound, ChatStorageFull, ChatStore, ChatStoreBusy, n
 from api.worker_queue import WorkerQueueFull
 from cli.ollama import fetch_local_ollama_models, is_installed
 from cli.providers import configured_provider
-from core import live_draft, telemetry
+from core import live_draft, live_sources, telemetry
 from core.agent.constants import DEFAULT_HISTORY_CHARS, is_failure_answer
 from core.agent.result_selection import result_url
 from core.agent.routing import route_query
@@ -42,6 +42,7 @@ MAX_SOURCES = 50
 _MAX_SNIPPET = 400
 _MAX_PASSAGES = 20
 _MAX_PROGRESS_EVENTS = 128
+_MAX_LIVE_SOURCES = 60
 _MAX_DRAFT_CHARS = 200_000
 _DRAFT_INTERVAL_SECONDS = 0.08
 _WAITING_NOTICE_SECONDS = 2
@@ -52,6 +53,9 @@ T = TypeVar("T")
 _KEEPALIVE_SECONDS = 15
 # AdaptiveQueryProcessor replaces an exception with this text
 _ADAPTIVE_FAILURE = "Error processing query."
+# Steps worth listing below a finished answer
+_SAVED_STEPS = frozenset({"tool", "escalated", "llm"})
+_MAX_SAVED_STEPS = 40
 
 
 class RunCancelled(BaseException):
@@ -87,6 +91,8 @@ class ChatRun:
         self._queued = False
         self._started = time.monotonic()
         self._progress_events = 0
+        self.timeline: list[dict[str, Any]] = []  # finished work, saved with the answer
+        self._found_urls: set[str] = set()
         # Worker side: text not handed over yet
         self._pending_draft: list[str] = []
         self._draft_chars = 0
@@ -142,6 +148,16 @@ class ChatRun:
             if time.monotonic() - self._draft_sent >= _DRAFT_INTERVAL_SECONDS:
                 self._flush_draft()
 
+    def on_sources(self, results: list[dict[str, Any]]) -> None:
+        """Listener for :mod:`core.live_sources`: pages not reported before, cleaned like saved sources."""
+        found = []
+        for source in _sources(results):
+            if source["url"] not in self._found_urls and len(self._found_urls) < _MAX_LIVE_SOURCES:
+                self._found_urls.add(source["url"])
+                found.append({"url": source["url"], "title": source["title"]})
+        if found:
+            self.publish({"type": "sources", "found": found})
+
     def _report_waiting(self) -> None:
         """One step per model call that stays silent for long."""
         if not self._model_silent:
@@ -161,6 +177,8 @@ class ChatRun:
         if self._progress_events < _MAX_PROGRESS_EVENTS:
             self._progress_events += 1
             self.publish(event)
+            if event["step"] in _SAVED_STEPS and len(self.timeline) < _MAX_SAVED_STEPS:
+                self.timeline.append({key: value for key, value in event.items() if key != "type"})
 
     # Called on the event loop
     def _start_draft(self) -> None:
@@ -356,7 +374,7 @@ def _answer_current_turn(run: ChatRun, store: ChatStore, chat_id: str) -> None:
         try:
             run.check()
             run.publish({"type": "step", "step": "started"})
-            with live_draft.listen(run.on_draft), collect_passages() as passages:
+            with live_draft.listen(run.on_draft), live_sources.listen(run.on_sources), collect_passages() as passages:
                 result = route_query(
                     agent, runtime.adaptive_query_processor, " ".join(run.user_message["content"].split()),
                     **MODES[run.mode],
@@ -365,6 +383,8 @@ def _answer_current_turn(run: ChatRun, store: ChatStore, chat_id: str) -> None:
             message = _assistant_message(run, agent, result, previous_results, time.monotonic() - started)
             if passages and not message.get("error"):
                 message["passages"] = _passages(passages)
+            if run.timeline and not message.get("error"):
+                message["timeline"] = run.timeline
         except RunCancelled:
             message = new_message("assistant", "", error="cancelled")
         except Exception as exc:

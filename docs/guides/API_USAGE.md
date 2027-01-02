@@ -37,7 +37,7 @@ uv run --extra api python app.py      # manually
 ./run_api.sh --no-ui                  # REST API only, without the web UI
 ```
 
-The server binds to `127.0.0.1:8000` by default (change it with `CRAWLLAMA_HOST` / `CRAWLLAMA_PORT`).
+The server binds to `127.0.0.1:8000` by default (change it with `CRAWLLAMA_HOST` / `CRAWLLAMA_PORT`). If the port is in use, the server takes the next free one (up to 19 above) and prints the address at startup.
 
 - Web interface: http://localhost:8000 (with `--no-ui` or `CRAWLLAMA_NO_UI=true`, `/` returns the API information as JSON and `/static` is not served; all API endpoints stay available)
 - Local API reference: http://localhost:8000/docs (`/redoc` also opens the reference)
@@ -209,15 +209,17 @@ Run the web UI and `/chats` on a single API worker. Live answers, stream reconne
 | `GET /chats/search?q=text` | any | Find chats by the text of their messages |
 | `POST /chats` | user | Create an empty chat |
 | `GET /chats/{id}` | any | Chat with all messages |
-| `PATCH /chats/{id}` | user | Change `title` or `pinned` |
+| `PATCH /chats/{id}` | user | Change `title`, `pinned` or `folder` (empty: no folder) |
 | `DELETE /chats/{id}`, `DELETE /chats` | user | Delete one or all chats |
 | `POST /chats/{id}/messages` | user | Ask a question (streamed, see below) |
+| `POST /chats/{id}/messages/{message_id}/version` | user | Show another version of a replaced question: `{"index": 0}`. Returns the chat |
 | `GET /chats/{id}/events` | any | Follow an answer in progress |
 | `POST /chats/{id}/stop` | user | Stop an answer. An Ollama call ends at once, a download or cloud request finishes first |
 | `POST /chats/{id}/clear` | user | Remove messages and context |
 | `GET /chats/{id}/context` | any | Context usage |
 | `GET /chats/{id}/messages/{message_id}/report?format=md` | any | Export an answer (`md` or `txt`) |
 | `GET /webui/state` | any | Role, model and version for the page |
+| `POST /webui/login`, `DELETE /webui/login` | any | Keep this browser signed in for 30 days, or sign it out |
 | `GET /webui/system` | any | Load of the computer and uptime; does not wait for an answer in progress |
 | `GET /webui/models`, `POST /webui/model` | admin | List or switch models |
 | `POST /webui/model/unload` | admin | Free the memory of the Ollama model |
@@ -226,7 +228,9 @@ Run the web UI and `/chats` on a single API worker. Live answers, stream reconne
 | `POST /webui/plugin-command` | admin | Run a plugin command |
 | `GET /webui/osint-terms`, `POST /webui/osint-terms/accept` | any / admin | Terms of use for OSINT lookups |
 
-`POST /chats/{id}/messages` takes `text`, `mode` (`auto`, `low`, `mid`, `high`, `offline`) and optionally `replace_from`, the ID of an earlier question that is replaced together with everything after it. The reply is newline-delimited JSON: `user`, then `step` and `draft` events, then `done` with the saved answer, or `error`. Empty lines keep the connection open. With Ollama, `draft` carries the next piece of the unchecked answer in `text`; `reset: true` means it replaces the draft so far. The checked answer arrives complete in `done`, and it is saved even if the client disconnects.
+`POST /chats/{id}/messages` takes `text`, `mode` (`auto`, `low`, `mid`, `high`, `offline`) and optionally `replace_from`, the ID of an earlier question that is replaced together with everything after it. What was replaced stays available: the new question has `version` (`index`, `count`, up to 5), and the version route switches between them. The reply is newline-delimited JSON: `user`, then `step`, `sources` and `draft` events, then `done` with the saved answer, or `error`. Empty lines keep the connection open. `sources` lists newly found pages in `found` (`url`, `title`) while the search goes on; they have no numbers, and the answer's final list is in `done`. With Ollama, `draft` carries the next piece of the unchecked answer in `text`; `reset: true` means it replaces the draft so far. The checked answer arrives complete in `done`, and it is saved even if the client disconnects.
+
+`POST /webui/login` sets the cookie `crawllama_login`: the API key, encrypted, `HttpOnly` and `SameSite=Strict`. It replaces the `X-API-Key` header; changes still need the CSRF token and a valid origin. Revoking the key or changing `CRAWLLAMA_API_KEY` ends the sign-in. Browsers share cookies between all ports of a host, so do not use it where another port of the same host runs a service you do not trust.
 
 ### Local Documents
 
@@ -236,6 +240,7 @@ Text documents for the local document search. All users of the installation shar
 |---|---|
 | `GET /documents` | List documents with `passages`, `characters` and `added` |
 | `POST /documents` | Add a document: `{"name": "notes.md", "text": "..."}` |
+| `POST /documents/text` | Convert a PDF or `.docx` file (up to 25 MB, sent as the request body) to text. Saves nothing: add the returned `text` with `POST /documents` |
 | `DELETE /documents` | Delete a document: `{"name": "notes.md"}` |
 
 A document with the same name replaces the earlier one. One request takes up to 40,000 characters within the 128 KiB request body limit. For longer text, send up to 100 parts in order using `part` (from 0) and `parts`. Include the `upload` ID from the first response with later parts. The same admin can resend an accepted part with identical text.

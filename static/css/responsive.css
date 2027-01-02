@@ -1,0 +1,58 @@
+/* ---------- small screens ---------- */
+@media (max-width: 1000px) {
+    .welcome { grid-template-columns: minmax(0, 1fr) 10rem; column-gap: 1.25rem; }
+}
+@media (max-width: 800px) {
+    .is-empty .main { grid-template-rows: auto minmax(0, 1fr) auto; }
+    #app, .sidebar-hidden #app { grid-template-columns: minmax(0, 1fr); }
+    .sidebar, .sidebar-hidden .sidebar { display: flex; position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(19rem, 86vw); visibility: hidden; transform: translateX(-100%); transition: transform .2s, visibility .2s; }
+    .drawer-open .sidebar { visibility: visible; transform: none; }
+    .drawer-open .scrim { display: block; position: fixed; z-index: 30; inset: 0; background: rgb(8 16 28 / 50%); }
+    .show-sidebar { display: inline-grid; }
+    .chat-list .icon-button, .message-actions { opacity: 1; }
+    .message.user:not(:last-child) { margin-bottom: -.9rem; }
+    .chat-list a { padding-right: 2.9rem; }
+    .hosts { display: none; }
+    .sources ol { max-height: none; }
+    .welcome { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; padding-inline: 1rem; }
+    .welcome > .llama-stage { grid-area: 3 / 1; justify-self: end; width: 10rem; }
+    .llama-stage > .bubble { right: calc(100% - 1rem); bottom: 3rem; width: 11.5rem; max-width: none; }
+    .llama-stage > .bubble::after { top: auto; bottom: 20px; left: calc(100% - 1px); width: 14px; height: 18px; clip-path: polygon(0 0, 0 100%, 100% 70%); }
+    .dialog-body.split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .tabs { display: flex; overflow-x: auto; scrollbar-width: none; }
+    .tabs button { flex: none; white-space: nowrap; }
+    .tabs button[aria-current] { box-shadow: inset 0 -3px var(--primary); }
+    .setting:has(> input:not([type="checkbox"]), > select) { flex-direction: column; align-items: stretch; gap: .4rem; }
+    .setting > input:not([type="checkbox"]), .setting > select { width: 100%; }
+    .inline-form:has(select) { flex-wrap: wrap; }
+    .inline-form:has(select) select { width: 100%; }
+}
+@media (max-height: 660px) {
+    .is-empty .main { grid-template-rows: auto minmax(0, 1fr) auto; }
+}
+@media (max-height: 560px) {
+    .welcome { grid-template-columns: minmax(0, 1fr); }
+    .welcome > .llama-stage { display: none; }
+}
+@media (hover: hover) and (min-width: 801px) {
+    /* The row of hidden buttons already separates question and answer. */
+    .message.user:not(:last-child) { margin-bottom: -1.5rem; }
+}
+@media (pointer: coarse) {
+    .icon-button, .message-actions .icon-button, .chat-list .icon-button { width: 42px; height: 42px; }
+    input, textarea, select { font-size: 16px; }
+    .palette kbd { display: none; }
+    .source-tools .icon-button { width: 40px; height: 40px; }
+    .source-card a { display: inline-block; margin-block: -.4rem; padding-block: .4rem; }
+    .chat-list a, .menu-item, .new-chat, .model-fold { min-height: 44px; }
+}
+/* The setting of the page: "Subtle" keeps only what reports progress. */
+:root[data-motion="off"] :is(*, *::before, .llama *) { transition: none !important; }
+:root[data-motion="off"] :is(.llama *, .goodbye, .bubble), :root[data-motion="calm"] .llama:is([data-state="idle"], [data-state="sleep"]) * { animation: none !important; }
+:root[data-motion="off"] .spinner { animation-duration: 3s; }
+@media (prefers-reduced-motion: reduce) {
+    *, *::before { transition: none !important; }
+    .spinner { animation-duration: 3s; }
+    /* Ears, visor and symbol still tell the states apart. */
+    .llama *, .goodbye, .bubble { animation: none !important; }
+}

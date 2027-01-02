@@ -1,11 +1,18 @@
 // The panel on the right: every result of a search, to read, filter and choose.
 // Chosen results become "sources 1, 3: question", the syntax of the command line.
-import {copyText, h, icon, iconButton, button, webHref} from './dom.js';
+import {button, copyText, h, icon, iconButton, webHref} from './dom.js';
 import {formatNumber, t} from './i18n.js';
 import {citedNumbers} from './markdown.js';
+import {textButton} from './widgets.js';
 
 export function hostname(url) {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+
+/** A coloured letter per website. Real icons would tell each site, or a service, what is being read. */
+export function siteMark(host) {
+    const tone = [...host].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)) % 997, 7) % 6;
+    return h('span', {class: `site-mark tone-${tone}`, 'aria-hidden': 'true', 'data-letter': [...host][0]?.toUpperCase() ?? '?'});
 }
 
 /** A thorough answer finds dozens of pages and uses a few: those come first. */
@@ -46,14 +53,14 @@ export function sourcePanel({sources, text, queries, canAsk, outdated, canSearch
         const host = hostname(source.url);
         const box = canAsk && h('input', {type: 'checkbox', 'aria-label': t('Select source {n}', {n: source.number}), onchange: () => toggle(source.number)});
         const row = h('li', {
-            class: `source-card ${canAsk ? 'selectable' : ''}`,
+            class: `source-card ${canAsk ? 'selectable' : ''}`, 'data-source': source.number,
             // The whole card selects, except its link and buttons or while text is being marked.
             onclick: event => {
                 if (canAsk && !event.target.closest('a, button, input') && !String(getSelection())) toggle(source.number);
             },
         }, box, h('span', {class: 'source-number'}, source.number), h('div', {},
             h('a', {href: webHref(source.url), target: '_blank', rel: 'noopener noreferrer'}, source.title),
-            h('small', {}, host), source.snippet && h('p', {title: source.snippet}, source.snippet)),
+            h('small', {}, siteMark(host), host), source.snippet && h('p', {title: source.snippet}, source.snippet)),
         h('div', {class: 'source-tools'},
             iconButton('copy', t('Copy link'), () => copyText(source.url)),
             canSearch && iconButton('search', t('Search only {host}', {host}), () => on.site(host))));
@@ -75,10 +82,10 @@ export function sourcePanel({sources, text, queries, canAsk, outdated, canSearch
     const field = rows.size > 5 && h('input', {type: 'search', placeholder: t('Filter results'), 'aria-label': t('Filter results'), oninput: () => { draw(); mark(); }});
 
     const count = h('span', {role: 'status'});
-    const all = h('button', {type: 'button', class: 'text-button', onclick: () => {
+    const all = textButton('', () => {
         on.choose(visible.every(number => chosen.includes(number))
             ? chosen.filter(number => !visible.includes(number)) : [...new Set([...chosen, ...visible])]);
-    }});
+    });
     const ask = button(t('Ask'), on.ask, {kind: 'primary', iconName: 'chat'});
     const summarize = button(t('Summarize'), on.summarize);
     const compare = button(t('Compare'), on.compare, {title: t('Select exactly two sources to compare them.')});

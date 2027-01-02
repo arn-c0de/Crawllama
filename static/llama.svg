@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 256 256">
+  <defs>
+    <path id="ear" d="M87 96C68 62 62 28 75 19c16-6 31 26 33 62z"/>
+    <path id="head" d="M128 64c-22 0-39 13-43 36-7 19-3 34-12 50l8 3-5 24 9 3v84h86v-84l9-3-5-24 8-3c-9-16-5-31-12-50-4-23-21-36-43-36z"/>
+    <clipPath id="bubble"><path d="M0 0h256v212H0z"/></clipPath>
+    <clipPath id="half"><path d="M128 0h128v256H128z"/></clipPath>
+  </defs>
+  <path d="M78 54h100a44 44 0 0 1 44 44v70a44 44 0 0 1-44 44H98l-58 38 12-47a44 44 0 0 1-18-35V98a44 44 0 0 1 44-44z" fill="#00bdc8"/>
+  <g clip-path="url(#bubble)">
+  <g fill="#fff" stroke="#fff" stroke-width="13" stroke-linejoin="round">
+    <use xlink:href="#ear"/><use xlink:href="#ear" transform="matrix(-1 0 0 1 256 0)"/><use xlink:href="#head"/>
+  </g>
+  <g fill="#f8a83d">
+    <use xlink:href="#ear"/><use xlink:href="#ear" transform="matrix(-1 0 0 1 256 0)"/><use xlink:href="#head"/>
+  </g>
+  <path d="M90 82c-10-22-15-43-10-49 8 2 17 22 20 45z" fill="#ca6513"/>
+  <path d="M166 82c10-22 15-43 10-49-8 2-17 22-20 45z" fill="#8f4309"/>
+  <use xlink:href="#head" clip-path="url(#half)" fill="#ca6513"/>
+  <path d="M128 112c-17 0-23 18-21 38 2 18 11 26 21 26s19-8 21-26c2-20-4-38-21-38z" fill="#fff"/>
+  <path d="M128 112c17 0 23 18 21 38-2 18-11 26-21 26z" fill="#dfe6ec"/>
+  <path d="M117 145h22l-11 11zM126 152h4v11h-4z" fill="#06203a"/>
+  <path d="M118 164q10 7 20 0" fill="none" stroke="#06203a" stroke-width="3.500" stroke-linecap="round"/>
+  <rect x="91" y="97" width="74" height="32" rx="9" fill="#06203a"/>
+  <rect x="96" y="102" width="64" height="22" rx="5" fill="#00bdc8"/>
+  <path d="M104 102h15l-9 22H96v-4z" fill="#b6f3ee"/>
+  </g>
+</svg>

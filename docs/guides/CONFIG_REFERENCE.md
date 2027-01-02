@@ -53,7 +53,7 @@ The pairs in the header are `llm.max_tokens` and `security.max_context_length`. 
 | `stream` | `bool` | `true` | Enable streaming output where supported |
 | `timeout` | `int` | `120` | Ollama request timeout in seconds |
 | `keep_alive` | `string`/`int` | `"10m"` | How long Ollama keeps the model in RAM/VRAM after the last request (`"30s"`, `"10m"`, seconds as int; `0` = unload right away, negative = keep loaded). Unload immediately with `crawllama --stop` |
-| `unload_on_exit` | `bool` | `false` | Unload the model when CrawlLama exits (ignored for a negative keep_alive). Off by default because another process, such as the API server, may use the same model |
+| `unload_on_exit` | `bool` | `false` | Unload the model, and the one in `rag.ollama_embedding_model`, when CrawlLama exits, if it used them (ignored for a negative keep_alive). Off by default because another process, such as the API server, may use the same model |
 | `max_requests_per_minute` | `int` | `60` | Client-side rate limit for Ollama requests (`0` = unlimited) |
 
 - **Unknown Ollama models get a context window of 4096 tokens.** Together with a high `max_tokens`, this leaves little room for the question and its context, so set `context_window` for such models. `qwen3:4b` and `phi3:14b` are known with 32768; set a smaller window if memory runs out.

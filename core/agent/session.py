@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from filelock import FileLock, Timeout
 
+from core import live_sources
 from core.agent.session_restore import RestoredSession, empty_last_content, restore_session, trim_page_cache
 from core.llm_protocol import LLMClient
 from utils.private_files import (
@@ -118,6 +119,7 @@ class SessionManager:
         ``loaded_pages_cache`` is keyed by result number: kept across searches,
         "Loaded page [2]" in the follow-up context was page 2 of the OLD list.
         """
+        live_sources.report(results)
         self.last_search_results = results
         self.last_search_query = redact_urls_in_text(query, for_sharing=True)
         self.loaded_pages_cache = {}

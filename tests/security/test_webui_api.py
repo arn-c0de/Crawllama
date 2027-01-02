@@ -11,7 +11,7 @@ import pytest
 from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 
-from api import agent_reload, app_config, dependencies, runtime
+from api import agent_reload, app_config, chats, dependencies, login_cookie, runtime
 from api.routers import webui
 from api.sessions import PrincipalSessions
 from api.webui_settings import validated
@@ -125,6 +125,25 @@ def test_chats_keep_separate_contexts(caller):
     assert [message["content"] for message in saved["messages"]] == ["one", "seen: ['one']", "three", "seen: ['one', 'three']"]
     assert saved["title"] == "one"
     assert saved["running"] is False
+
+
+def test_found_pages_are_reported_once_and_cleaned_while_searching(caller, monkeypatch):
+    def query(text):
+        for _ in range(2):
+            runtime.agent.session.set_search_results([
+                {"url": "https://example.com/a?token=secret123", "title": "A\x1b[31m", "snippet": "private"},
+                {"url": "javascript:alert(1)", "title": "B"}, {"title": "no address"},
+            ], text)
+        return "answer"
+
+    monkeypatch.setattr(runtime.agent, "query", query)
+    user = caller()
+    events = [event for event in user.ask(user.chat(), "one") if event["type"] == "sources"]
+    assert len(events) == 1
+    [page] = events[0]["found"]
+    assert set(page) == {"url", "title"}
+    assert page["url"].startswith("https://example.com/a")
+    assert "secret123" not in page["url"] and "\x1b" not in page["title"]
 
 
 def test_replacing_a_question_drops_the_later_turns_from_the_context(caller):
@@ -398,3 +417,121 @@ def test_model_unload_resolves_live_agent_after_restart(admin, config_file, monk
     assert admin("POST", "/webui/model/unload").status_code == 200
     retired.assert_not_called()
     live.assert_called_once_with()
+
+
+def test_earlier_versions_of_a_question_stay_available(caller):
+    user = caller()
+    chat_id = user.chat()
+    user.ask(chat_id, "one")
+    first = user.ask(chat_id, "two")[0]["message"]
+    user.ask(chat_id, "three")
+    second = user.ask(chat_id, "two again", replace_from=first["id"])[0]["message"]
+    assert second["version"] == {"index": 1, "count": 2}
+
+    def contents():
+        return [message["content"] for message in user("GET", f"/chats/{chat_id}").json()["messages"] if message["role"] == "user"]
+
+    def switch(message_id, index):
+        return user("POST", f"/chats/{chat_id}/messages/{message_id}/version", {"index": index})
+
+    assert contents() == ["one", "two again"]
+    response = switch(second["id"], 0)
+    assert response.status_code == 200, response.text
+    chat = response.json()
+    assert [message["content"] for message in chat["messages"]][::2] == ["one", "two", "three"] == contents()
+    assert chat["messages"][2]["version"] == {"index": 0, "count": 2}
+    assert "_versions" not in response.text
+    # The agent continues from the version on screen.
+    assert user.ask(chat_id, "four")[-1]["message"]["content"] == "seen: ['one', 'two', 'three', 'four']"
+    assert switch(first["id"], 1).status_code == 200
+    assert contents() == ["one", "two again"]
+    assert switch(second["id"], 0).json()["messages"][-2]["content"] == "four"
+    for message_id, index in ((first["id"], 2), (chat["messages"][0]["id"], 0), ("0" * 32, 0)):
+        assert switch(message_id, index).status_code == 404
+    other = caller()
+    assert other("POST", f"/chats/{chat_id}/messages/{first['id']}/version", {"index": 1}).status_code == 404
+
+
+def test_only_the_latest_versions_are_kept(caller):
+    user = caller()
+    chat_id = user.chat()
+    message = user.ask(chat_id, "v0")[0]["message"]
+    for number in range(1, 8):
+        message = user.ask(chat_id, f"v{number}", replace_from=message["id"])[0]["message"]
+    assert message["version"] == {"index": 4, "count": 5}
+    oldest = user("POST", f"/chats/{chat_id}/messages/{message['id']}/version", {"index": 0}).json()
+    assert oldest["messages"][0]["content"] == "v3"
+
+
+def test_full_storage_gives_up_earlier_versions_before_a_new_message(tmp_path, monkeypatch):
+    store = chats.ChatStore(tmp_path, "someone")
+    chat_id = store.create()["id"]
+    question = chats.new_message("user", "x" * 3000)
+    store.append(chat_id, question)
+    monkeypatch.setattr(chats, "MAX_TRANSCRIPT_BYTES", 5000)
+    store.append_turn(chat_id, chats.new_message("user", "y" * 3000), replace_from=question["id"])
+    messages = store.get(chat_id)["messages"]
+    assert [message["content"][0] for message in messages] == ["y"]
+    assert "version" not in messages[0]
+
+
+def test_source_numbers_survive_a_rebuilt_context(tmp_path):
+    session = SessionManager(session_file=tmp_path / "session.json")
+    sources = [{"number": 1, "url": "https://a.example/", "title": "A", "snippet": ""},
+               {"number": 3, "url": "https://c.example/", "title": "C", "snippet": "text"}]
+    chats.rebuild_history(session, [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": "a [3]", "sources": sources},
+        {"role": "user", "content": "next"}, {"role": "assistant", "content": "b"},
+    ], 1000)
+    assert [result["title"] for result in session.last_search_results] == ["A", "", "C"]
+
+
+def test_finished_steps_are_saved_with_the_answer(caller):
+    user = caller()
+    chat_id = user.chat()
+    answer = user.ask(chat_id, "one")[-1]["message"]
+    assert answer["timeline"] == [{"step": "tool", "name": "web_search"}]
+    assert "timeline" not in user.ask(chat_id, "explode")[-1]["message"]
+
+
+def test_chats_are_sorted_into_folders(caller):
+    user = caller()
+    chat_id = user.chat()
+    assert user("PATCH", f"/chats/{chat_id}", {"folder": "  Case   7 "}).json()["folder"] == "Case 7"
+    assert user("GET", "/chats").json()["chats"][0]["folder"] == "Case 7"
+    assert user("PATCH", f"/chats/{chat_id}", {"title": "New"}).json()["folder"] == "Case 7"
+    assert user("PATCH", f"/chats/{chat_id}", {"folder": ""}).json()["folder"] == ""
+    for folder in ("x" * 41, "a\u202eb"):
+        assert user("PATCH", f"/chats/{chat_id}", {"folder": folder}).status_code == 422
+
+
+def test_login_cookie_replaces_the_key_but_not_the_csrf_check(client, caller):
+    user = caller()
+    assert user("POST", "/webui/login", csrf=False).status_code == 403
+    response = user("POST", "/webui/login")
+    assert response.status_code == 200, response.text
+    cookie = response.headers["set-cookie"]
+    assert user.key not in cookie
+    for attribute in ("HttpOnly", "SameSite=strict", "Max-Age=2592000"):
+        assert attribute in cookie
+    # From here on the client sends the cookie alone.
+    state = client.get("/webui/state")
+    assert state.status_code == 200 and state.json()["remembered"] is True
+    assert client.post("/chats", headers=ORIGIN).status_code == 403
+    token = client.post("/csrf-token", headers=ORIGIN).json()["csrf_token"]
+    assert client.post("/chats", headers={"X-CSRF-Token": token, "Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/chats", headers={"X-CSRF-Token": token, **ORIGIN}).status_code == 201
+    assert client.delete("/webui/login", headers={"X-CSRF-Token": token, **ORIGIN}).status_code == 200
+    assert client.get("/webui/state").status_code == 401
+
+
+def test_a_forged_or_revoked_login_cookie_is_refused(client, caller, admin):
+    client.cookies.set(login_cookie.COOKIE_NAME, "forged")
+    assert client.get("/webui/state").status_code == 401
+    client.cookies.clear()
+    user = caller()
+    assert user("POST", "/webui/login").status_code == 200
+    assert client.get("/webui/state").status_code == 200
+    key_ids = [entry["key_id"] for entry in user("GET", "/admin/api-keys/list").json()["keys"]]
+    assert admin("DELETE", f"/admin/api-keys/revoke/{key_ids[0]}").status_code == 200
+    assert client.get("/webui/state").status_code == 401

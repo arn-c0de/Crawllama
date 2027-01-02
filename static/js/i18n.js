@@ -1,4 +1,6 @@
 // English is the source language: a text without an entry here stays English.
+import {storage} from './storage.js';
+
 export const DE = {
     // general
     'Accept terms': 'Bedingungen annehmen', 'Actions': 'Aktionen', 'Add': 'Hinzufügen', 'Cancel': 'Abbrechen', 'Close': 'Schließen',
@@ -50,7 +52,7 @@ export const DE = {
     'Pinned': 'Angeheftet', 'Today': 'Heute', 'Yesterday': 'Gestern', 'Last 7 days': 'Letzte 7 Tage', 'Last 30 days': 'Letzte 30 Tage', 'Older': 'Älter',
     'Pin': 'Anheften', 'Unpin': 'Lösen', 'Options for {title}': 'Optionen für {title}', 'Answer in progress': 'Antwort läuft',
     'Hide sidebar': 'Seitenleiste ausblenden', 'Show sidebar': 'Seitenleiste einblenden', 'Chat options': 'Chat-Optionen',
-    'Rename chat': 'Chat umbenennen', 'Delete chat': 'Chat löschen', 'Delete chat?': 'Chat löschen?', 'Clear chat': 'Chat leeren',
+    'Rename chat': 'Chat umbenennen', 'Delete chat': 'Chat löschen', 'Clear chat': 'Chat leeren',
     'Clear this chat': 'Diesen Chat leeren', 'Clear this chat?': 'Diesen Chat leeren?', 'Messages and context': 'Nachrichten und Kontext',
     'All messages and the context of this chat are deleted.': 'Alle Nachrichten und der Kontext dieses Chats werden gelöscht.',
     'Chat cleared': 'Chat geleert', 'Chat and memory cleared': 'Chat und Gedächtnis geleert',
@@ -73,7 +75,7 @@ export const DE = {
     'Show more ({n})': 'Mehr anzeigen ({n})', 'Show all': 'Alles anzeigen', 'Show less': 'Weniger anzeigen', '{n} source': '{n} Quelle', 'This chat was deleted elsewhere': 'Dieser Chat wurde an anderer Stelle gelöscht',
     // conversation
     'What do you want to find out?': 'Was möchtest du herausfinden?', 'Message': 'Nachricht', 'Ask a question': 'Stelle eine Frage',
-    'Edit message': 'Nachricht bearbeiten', 'Later messages are replaced.': 'Spätere Nachrichten werden ersetzt.', 'Answer again': 'Neu beantworten',
+    'Edit message': 'Nachricht bearbeiten', 'The version so far stays available.': 'Die bisherige Fassung bleibt abrufbar.', 'Answer again': 'Neu beantworten',
     'Answers can be wrong. Check the sources.': 'Antworten können falsch sein. Prüfe die Quellen.',
     'Answer ready: {title}': 'Antwort fertig: {title}', 'This question was not answered.': 'Diese Frage wurde nicht beantwortet.',
     'The message is too long': 'Die Nachricht ist zu lang', 'Text (.txt)': 'Text (.txt)', 'Markdown (.md)': 'Markdown (.md)',
@@ -134,7 +136,7 @@ export const DE = {
     'Typical uses: security research, journalism, due diligence, academic work and authorized legal investigations.': 'Typische Zwecke: Sicherheitsforschung, Journalismus, Due Diligence, wissenschaftliche Arbeit und genehmigte rechtliche Ermittlungen.',
     'An administrator has to accept these terms first.': 'Ein Administrator muss diese Bedingungen zuerst annehmen.',
     // model
-    'Switch model': 'Modell wechseln', 'Choose a model': 'Modell wählen', 'Models': 'Modelle', 'No model': 'Kein Modell', 'Installed in Ollama': 'In Ollama installiert',
+    'Switch model': 'Modell wechseln', 'Search models': 'Modelle durchsuchen', 'No API key': 'Kein API-Key', 'Choose a model': 'Modell wählen', 'Models': 'Modelle', 'No model': 'Kein Modell', 'Installed in Ollama': 'In Ollama installiert',
     'All providers and models': 'Alle Anbieter und Modelle', 'Model settings': 'Modell-Einstellungen', 'Free model memory': 'Modellspeicher freigeben', 'Unloads the Ollama model from RAM and VRAM': 'Entlädt das Ollama-Modell aus RAM und VRAM',
     'Model unloaded. The next question loads it again.': 'Modell entladen. Die nächste Frage lädt es wieder.', 'Runs on your own hardware': 'Läuft auf deiner eigenen Hardware', 'Cloud, requests leave this computer': 'Cloud, Anfragen verlassen diesen Rechner',
     'Needs {name} in the .env file on the server.': 'Benötigt {name} in der .env-Datei auf dem Server.', 'No Ollama models installed. Run: ollama pull {model}': 'Keine Ollama-Modelle installiert. Führe aus: ollama pull {model}',
@@ -176,10 +178,10 @@ export const DE = {
     'Documents': 'Dokumente', 'My documents': 'Meine Dokumente', 'Add, list and delete': 'Hinzufügen, auflisten und löschen',
     'What do you want to know from your documents?': 'Was möchtest du aus deinen Dokumenten wissen?', 'Answers only from the local documents': 'Antwortet nur aus den lokalen Dokumenten',
     'No documents yet.': 'Noch keine Dokumente.', '{n} characters': '{n} Zeichen', 'Passages: {n}': 'Abschnitte: {n}', '{text} (in my documents)': '{text} (in meinen Dokumenten)', 'Delete document?': 'Dokument löschen?', 'Document not found': 'Dokument nicht gefunden',
-    'Adding {name}': 'Füge {name} hinzu', 'Documents added: {n}': 'Dokumente hinzugefügt: {n}', 'Choose text files or drop them here': 'Textdateien auswählen oder hier ablegen',
-    'They stay on this server. The same name replaces the earlier version.': 'Sie bleiben auf diesem Server. Derselbe Name ersetzt die frühere Fassung.',
+    'Adding {name}': 'Füge {name} hinzu', 'Documents added: {n}': 'Dokumente hinzugefügt: {n}', 'Choose files or drop them here': 'Dateien auswählen oder hier ablegen',
+    'Text, PDF and Word (.docx). They stay on this server. The same name replaces the earlier version.': 'Text, PDF und Word (.docx). Sie bleiben auf diesem Server. Derselbe Name ersetzt die frühere Fassung.',
     'Ask about them with + and "My documents", or mention "my documents" in a question. Everyone who uses this installation can do so.': 'Frage danach über + und „Meine Dokumente“, oder schreibe „in meinen Dokumenten“ in deine Frage. Das können alle, die diese Installation verwenden.',
-    'Only text files can be added, for example TXT, Markdown, CSV or HTML. Save PDF and Office files as text first.': 'Es gehen nur Textdateien, zum Beispiel TXT, Markdown, CSV oder HTML. Speichere PDF- und Office-Dateien vorher als Text.',
+    'Only text, PDF and Word files (.docx) can be added. Save other files as text first.': 'Es gehen nur Text-, PDF- und Word-Dateien (.docx). Speichere andere Dateien vorher als Text.',
     'The file is empty': 'Die Datei ist leer', 'The file is too long. Split it into files of up to 3 MB.': 'Die Datei ist zu lang. Teile sie in Dateien bis 3 MB auf.',
     'Local document search is switched off or not available': 'Die lokale Dokumentsuche ist ausgeschaltet oder nicht verfügbar', 'The document index is full. Delete documents first.': 'Der Dokumentindex ist voll. Lösche zuerst Dokumente.',
     'The document could not be indexed.': 'Das Dokument konnte nicht aufgenommen werden. Beim ersten Dokument wird eine Internetverbindung gebraucht, um das Sprachmodell zu laden.',
@@ -190,6 +192,25 @@ export const DE = {
     'Local document search failed. Check the RAG configuration and local index.': 'Die lokale Dokumentsuche ist fehlgeschlagen. Prüfe die RAG-Einstellungen und den lokalen Index.',
     'Local document search failed. The embedding model does not answer. Check that Ollama is running and the model is installed.': 'Die lokale Dokumentsuche ist fehlgeschlagen. Das Embedding-Modell antwortet nicht. Prüfe, ob Ollama läuft und das Modell installiert ist.',
     'Local document search is unavailable. Enable RAG and check the local index.': 'Die lokale Dokumentsuche ist nicht verfügbar. Schalte RAG in den Einstellungen ein und prüfe den lokalen Index.',
+    // the llama
+    'Animations': 'Animationen', 'Full': 'Voll', 'Subtle': 'Dezent', 'Subtle shows only what reports progress. The setting of your system comes first.': 'Dezent zeigt nur, was den Fortschritt anzeigt. Die Einstellung deines Systems geht vor.',
+    'Tips from the llama': 'Tipps vom Lama', 'At most one a visit': 'Höchstens einer pro Besuch', 'No more tips': 'Keine Tipps mehr', 'Show me': 'Zeig es mir', 'Add documents': 'Dokumente hinzufügen', 'Search thoroughly': 'Gründlich suchen',
+    'Drop a text file on me and I can answer questions about it.': 'Zieh eine Textdatei auf mich, dann beantworte ich Fragen dazu.', 'Shall I search more thoroughly? I then follow several leads.': 'Soll ich gründlicher suchen? Dann verfolge ich mehrere Spuren.',
+    'Ctrl+K finds every action and chat.': 'Strg+K findet jede Aktion und jeden Chat.', 'I am not sure about this. Shall I search more thoroughly?': 'Ich bin mir hier nicht sicher. Soll ich gründlicher suchen?',
+    'Continue where you left off': 'Dort weitermachen, wo du warst', 'Pages found': 'Gefundene Seiten', '{n} more': '{n} weitere',
+    'The file is larger than 25 MB.': 'Die Datei ist größer als 25 MB.', 'Only PDF and Word files (.docx) can be converted': 'Nur PDF- und Word-Dateien (.docx) lassen sich umwandeln',
+    'Reading the file took too long': 'Das Lesen der Datei hat zu lange gedauert', 'The file is protected with a password': 'Die Datei ist mit einem Passwort geschützt',
+    'The file is too long. Split it into smaller files.': 'Die Datei ist zu lang. Teile sie in kleinere Dateien auf.', 'The file is damaged or cannot be read': 'Die Datei ist beschädigt oder nicht lesbar',
+    'The file contains no text. Scanned pages need text recognition (OCR) first.': 'Die Datei enthält keinen Text. Gescannte Seiten brauchen zuerst eine Texterkennung (OCR).',
+    // follow-ups, versions, folders, undo
+    'Continue with': 'Weiter mit', 'Search more thoroughly': 'Gründlicher suchen', 'Shorter': 'Kürzer', 'Check {value}': '{value} prüfen', 'Look up {value}': '{value} nachschlagen',
+    'Summarize your last answer in three sentences.': 'Fasse deine letzte Antwort in drei Sätzen zusammen.', 'Open page': 'Seite öffnen',
+    'Versions of this question': 'Fassungen dieser Frage', 'Earlier version': 'Frühere Fassung', 'Later version': 'Spätere Fassung', 'Steps: {n} · {seconds} s': 'Schritte: {n} · {seconds} s',
+    'Move to folder': 'In Ordner verschieben', 'New folder…': 'Neuer Ordner…', 'New folder': 'Neuer Ordner', 'Name': 'Name', 'Remove from folder': 'Aus dem Ordner nehmen', 'More': 'Mehr',
+    'Undo': 'Rückgängig', 'Chat deleted: {title}': 'Chat gelöscht: {title}', 'Stop the answer before you delete the chat': 'Stoppe die Antwort, bevor du den Chat löschst',
+    'Yes': 'Ja', 'No': 'Nein', 'Text size': 'Schriftgröße', 'Small': 'Klein', 'Normal': 'Normal', 'Large': 'Groß', 'Wide': 'Breit',
+    'Width of the conversation': 'Breite des Gesprächs', 'Wide leaves more room for tables': 'Breit lässt Tabellen mehr Platz',
+    'Stay signed in for 30 days': '30 Tage angemeldet bleiben', 'Only on your own device. An encrypted cookie keeps the key.': 'Nur auf deinem eigenen Gerät. Ein verschlüsseltes Cookie bewahrt den Schlüssel auf.',
     // plugins
     'Plugins': 'Plugins', 'Plugin command': 'Plugin-Befehl', 'A plugin can only be loaded if config.json lists it with its checksum.': 'Ein Plugin lässt sich nur laden, wenn es mit seiner Prüfsumme in config.json steht.', 'No plugins found': 'Keine Plugins gefunden', 'Loaded': 'Geladen', 'Not loaded': 'Nicht geladen', 'Load': 'Laden',
     'Reload': 'Neu laden', 'Unload': 'Entladen', 'Arguments': 'Argumente', 'Arguments, separated by spaces': 'Argumente, durch Leerzeichen getrennt', 'Run': 'Ausführen', 'Running…': 'Läuft…', 'Done, no output': 'Fertig, keine Ausgabe',
@@ -201,14 +222,11 @@ export const DE = {
     'The panel on the right lists the results of a search. Select some of them to ask a question about these pages, to summarize them or to compare two. Typing "sources 1, 3: your question", "source 2" or "compare source 1 and 2" does the same.': 'Die Leiste rechts zeigt die Ergebnisse einer Suche. Wähle einige davon aus, um eine Frage zu diesen Seiten zu stellen, sie zusammenzufassen oder zwei zu vergleichen. „Quellen 1, 3: deine Frage“, „Quelle 2“ oder „vergleiche Quelle 1 und 2“ einzutippen bewirkt dasselbe.',
 };
 
-const KEY = 'crawllama_language';
 let current = detect();
 
 function detect() {
-    try {
-        const saved = localStorage.getItem(KEY);
-        if (saved === 'de' || saved === 'en') return saved;
-    } catch { /* storage blocked */ }
+    const saved = storage.get('language');
+    if (saved === 'de' || saved === 'en') return saved;
     return globalThis.navigator?.language?.toLowerCase().startsWith('de') ? 'de' : 'en';
 }
 
@@ -216,7 +234,7 @@ export const language = () => current;
 
 export function setLanguage(value) {
     current = value;
-    try { localStorage.setItem(KEY, value); } catch { /* storage blocked */ }
+    storage.set('language', value);
     document.documentElement.lang = value;
 }
 

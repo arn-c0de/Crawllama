@@ -29,6 +29,7 @@ from core.agent_runtime import release_agents
 from core.bootstrap import build_adaptive_system, get_health_monitoring
 from core.health import print_health_summary, shutdown_monitoring
 from core.langgraph_agent import MultiHopReasoningAgent, create_multihop_agent
+from core.llm_client import unload_used_models
 from core.memory_store import MemoryStore, get_memory_store
 from core.plugins import get_plugin_manager
 from core.plugins.lifecycle import load_enabled_plugins, shutdown_plugins
@@ -333,6 +334,8 @@ def _shutdown_components() -> None:
     steps.append(("model clients", lambda: release_agents(
         runtime.agent, runtime.multihop_agent, runtime.adaptive_query_processor
     )))
+    # uvicorn ends the process on SIGTERM without running atexit handlers
+    steps.append(("loaded models", unload_used_models))
 
     for name, cleanup in steps:
         try:

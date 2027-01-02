@@ -2,6 +2,7 @@
 import {api} from './api.js';
 import {t} from './i18n.js';
 
+
 export const PART_CHARS = 30_000;
 const MAX_PARTS = 100;
 // Preserve the character limit for UTF-8 input without first loading an
@@ -9,6 +10,8 @@ const MAX_PARTS = 100;
 const MAX_FILE_BYTES = 3 * PART_CHARS * MAX_PARTS + 3;
 // Leave space in the API's 128 KiB body for the name and upload metadata.
 const MAX_JSON_TEXT_BYTES = 120 * 1024;
+// As much as the server converts.
+const MAX_OFFICE_BYTES = 25 * 1024 * 1024;
 const encoder = new TextEncoder();
 
 /** Decode a text file, or explain why it cannot be used. */
@@ -16,7 +19,7 @@ export function decodeText(bytes) {
     const head = String.fromCharCode(...bytes.subarray(0, 4));
     if (head === '%PDF' || ['PK\x03\x04', 'PK\x05\x06', 'PK\x07\x08'].includes(head)
         || bytes.subarray(0, 8000).includes(0)) {
-        throw new Error(t('Only text files can be added, for example TXT, Markdown, CSV or HTML. Save PDF and Office files as text first.'));
+        throw new Error(t('Only text, PDF and Word files (.docx) can be added. Save other files as text first.'));
     }
     let text;
     try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
@@ -64,10 +67,18 @@ async function patiently(request) {
     }
 }
 
+/** PDF and Word files are converted by the server, everything else is read here. */
+async function readText(bytes, office) {
+    const packed = ['%PDF', 'PK\x03\x04'].includes(String.fromCharCode(...bytes.subarray(0, 4)));
+    return office && packed ? (await patiently(() => api.post('/documents/text', bytes))).text : decodeText(bytes);
+}
+
 export async function addDocument(file, onProgress = () => {}) {
-    if (file.size > MAX_FILE_BYTES) throw new Error(t('The file is too long. Split it into files of up to 3 MB.'));
+    const office = /\.(?:pdf|docx)$/i.test(file.name);
+    if (office && file.size > MAX_OFFICE_BYTES) throw new Error(t('The file is larger than 25 MB.'));
+    if (!office && file.size > MAX_FILE_BYTES) throw new Error(t('The file is too long. Split it into files of up to 3 MB.'));
     const name = file.name.slice(0, 200);
-    const parts = splitParts(decodeText(new Uint8Array(await file.arrayBuffer())));
+    const parts = splitParts(await readText(new Uint8Array(await file.arrayBuffer()), office));
     if (parts.length > MAX_PARTS) throw new Error(t('The file is too long. Split it into files of up to 3 MB.'));
     let upload = null;
     try {

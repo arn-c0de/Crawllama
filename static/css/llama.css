@@ -1,0 +1,148 @@
+/* ---------- the llama ---------- */
+/* llama.js sets data-state (what the agent does) and data-symbol (the tool on the badge). */
+.llama { --ear: 0deg; --screen: #00bdc8; flex: none; overflow: hidden; }
+.llama * { transform-box: view-box; }
+.llama .head { transform-origin: 128px 250px; transition: transform .3s; }
+.llama .ear-left { transform-origin: 98px 92px; transform: rotate(calc(-1 * var(--ear))); transition: transform .3s; }
+.llama .ear-right { transform-origin: 158px 92px; transform: rotate(var(--ear)); transition: transform .3s; }
+.llama .face { transform: translate(var(--look-x, 0), var(--look-y, 0)); transition: transform .2s ease-out; }
+.llama .screen { fill: var(--screen); transform-origin: 128px 113px; transition: fill .2s; }
+.llama .glare { fill: #b6f3ee; transition: opacity .2s; }
+.llama .mouth { fill: none; stroke: #06203a; stroke-width: 3.5; stroke-linecap: round; }
+.llama .sad, .llama:is([data-state="error"], [data-state="lost"]) .mouth:not(.sad) { opacity: 0; }
+.llama:is([data-state="error"], [data-state="lost"]) .sad { opacity: 1; }
+.llama .on-screen { fill: #06203a; opacity: 0; }
+.llama .happy, .llama .cross, .llama .asleep { fill: none; stroke: #06203a; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.llama .scan { fill: #00bdc8; }
+.llama .lines rect { transform-origin: 102px 0; }
+.llama .badge { opacity: 0; transform: scale(.3); transform-origin: 212px 206px; transition: opacity .2s, transform .25s; }
+.llama .badge circle { fill: #f8a83d; stroke: #fff; stroke-width: 5; }
+.llama .symbol { fill: none; stroke: #06203a; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transform-box: fill-box; transform-origin: center; }
+.llama:not([data-symbol=""]) .badge { opacity: 1; transform: none; }
+
+.llama .mouth-open { fill: #06203a; opacity: 0; transform-origin: 128px 166px; }
+/* The answer mode colours the visor; what it is busy with comes before that. */
+.llama[data-mode="high"] { --screen: #ffe27a; }
+.llama[data-mode="offline"] { --screen: #35566f; }
+.llama[data-mode="high"] .scan { fill: #f8a83d; }
+.llama[data-state="idle"] .head { animation: llama-breathe 4s ease-in-out infinite; }
+.llama[data-state="idle"] .ear-right { animation: llama-twitch 7s 2s infinite; }
+.llama[data-state="idle"] .glare { animation: llama-glare 7s ease-in-out infinite; }
+.llama:is([data-state="start"], [data-state="tool"], [data-state="deep"]) { --ear: -7deg; }
+.llama[data-state="think"] .head { transform: rotate(-5deg); }
+.llama:is([data-state="tool"], [data-state="deep"]) { --screen: #06203a; }
+.llama:is([data-state="tool"], [data-state="deep"]) .scan { opacity: 1; animation: llama-scan 1.1s ease-in-out infinite alternate; }
+.llama[data-state="deep"] .scan { fill: #f8a83d; animation-duration: .6s; }
+.llama[data-state="think"] .dots { opacity: 1; }
+.llama[data-state="think"] .dots circle { animation: llama-dot 1.2s infinite; }
+.llama[data-state="think"] .dots circle:nth-child(2) { animation-delay: .2s; }
+.llama[data-state="think"] .dots circle:nth-child(3) { animation-delay: .4s; }
+.llama[data-state="write"] .lines { opacity: 1; }
+.llama[data-state="write"] .lines rect { animation: llama-line 1.6s ease-out infinite; }
+.llama[data-state="write"] .lines rect:nth-child(2) { animation-delay: .35s; }
+.llama[data-state="write"] .mouth { animation: llama-chew .5s ease-in-out infinite alternate; }
+.llama[data-state="wait"] { --ear: 24deg; --screen: #08707f; }
+.llama .snore { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.llama[data-state="sleep"] { --ear: 24deg; --screen: #08707f; --look-x: 0px !important; --look-y: 7px !important; }
+.llama[data-state="sleep"] .head { animation: llama-breathe 6s ease-in-out infinite; }
+.llama[data-state="sleep"] .asleep { stroke: #b6f3ee; opacity: 1; }
+.llama[data-state="sleep"] .glare { opacity: 0; }
+.llama[data-state="sleep"] .snore { opacity: 1; animation: llama-snore 3s ease-in-out infinite; }
+.llama[data-state="sleep"] .snore:nth-of-type(even) { animation-delay: .5s; }
+.llama[data-state="lost"] { --ear: 24deg; --screen: #4b6178; }
+.llama[data-state="stop"] .screen { transform: scaleY(.14); transition: transform .3s; }
+.llama:is([data-state="think"], [data-state="tool"], [data-state="deep"], [data-state="write"], [data-state="wait"], [data-state="lost"], [data-state="stop"], [data-state="done"], [data-state="error"]) .glare { opacity: 0; }
+.llama[data-state="done"] { --ear: -7deg; }
+.llama[data-state="done"] .happy, .llama[data-state="error"] .cross { opacity: 1; }
+.llama[data-state="done"] .head { animation: llama-nod .45s ease-in-out 2; }
+.llama[data-state="error"] { --ear: 24deg; --screen: #ff9a91; }
+.llama[data-state="error"] .head { animation: llama-shake .5s ease-in-out 2; }
+
+.llama:is([data-state="happy"], [data-state="eat"]) .happy { opacity: 1; }
+.llama:is([data-state="happy"], [data-state="eat"]) .glare { opacity: 0; }
+.llama[data-state="happy"] .ear-left { animation: llama-wag .25s ease-in-out infinite alternate-reverse; }
+.llama[data-state="happy"] .ear-right { animation: llama-wag .25s ease-in-out infinite alternate; }
+.llama[data-state="hungry"] { --ear: -9deg; }
+.llama[data-state="hungry"] .mouth-open { opacity: 1; }
+.llama:is([data-state="hungry"], [data-state="eat"]) .mouth { opacity: 0; }
+.llama[data-state="eat"] .mouth-open { opacity: 1; animation: llama-munch .18s ease-in-out infinite alternate; }
+
+/* The symbol moves while its tool works; a tool that is only chosen keeps still. */
+.llama[data-state="tool"] .symbol { animation: llama-symbol-bob .6s ease-in-out infinite alternate; }
+.llama[data-state="tool"]:is([data-symbol="globe"], [data-symbol="file"], [data-symbol="memory"]) .symbol { animation: llama-symbol-turn 1.6s ease-in-out infinite; }
+.llama[data-state="tool"]:is([data-symbol="phone"], [data-symbol="plugin"]) .symbol { animation: llama-symbol-ring .18s linear infinite alternate; }
+.llama[data-state="tool"]:is([data-symbol="search"], [data-symbol="user"]) .symbol { animation: llama-symbol-look 1.4s linear infinite; }
+.llama[data-state="tool"]:is([data-symbol="server"], [data-symbol="building"]) .symbol { animation: llama-blink 1s ease-in-out infinite alternate; }
+
+@keyframes llama-breathe { 50% { transform: translateY(2.5px); } }
+@keyframes llama-twitch { 0%, 92%, 100% { transform: none; } 94%, 98% { transform: rotate(12deg); } 96% { transform: rotate(-3deg); } }
+@keyframes llama-glare { 0%, 70% { transform: none; } 85%, 100% { transform: translateX(41px); } }
+@keyframes llama-scan { to { transform: translateX(40px); } }
+@keyframes llama-dot { 0%, 60%, 100% { opacity: .25; } 30% { opacity: 1; } }
+@keyframes llama-line { from { transform: scaleX(0); } 60%, 100% { transform: none; } }
+@keyframes llama-chew { from { transform: translateX(-3px); } to { transform: translate(3px, 1.5px); } }
+@keyframes llama-blink { to { opacity: .3; } }
+@keyframes llama-nod { 50% { transform: translateY(10px); } }
+@keyframes llama-shake { 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
+@keyframes llama-wag { from { transform: rotate(-8deg); } to { transform: rotate(12deg); } }
+@keyframes llama-munch { to { transform: scaleY(.25); } }
+@keyframes llama-snore { 0%, 100% { opacity: 0; transform: translateY(6px); } 50% { opacity: 1; transform: none; } }
+@keyframes llama-symbol-bob { from { transform: translateY(-1.5px); } to { transform: translateY(1.5px); } }
+@keyframes llama-symbol-turn { 50% { transform: scaleX(.1); } }
+@keyframes llama-symbol-ring { from { transform: rotate(-12deg); } to { transform: rotate(12deg); } }
+@keyframes llama-symbol-look { 25% { transform: translate(2px, -2px); } 50% { transform: translate(0, 2px); } 75% { transform: translate(-2px, -2px); } }
+
+.notice.with-llama { position: relative; min-height: 72px; padding-right: 76px; }
+.notice.with-llama > .llama { position: absolute; right: 10px; bottom: 0; }
+/* Finished steps line up on a wire, each with the symbol of its tool. */
+.run-steps { margin: .5rem 0 0 31px; padding: 0; list-style: none; border-left: 2px solid var(--cyan); color: var(--muted); font-size: .875rem; }
+.run-steps li { display: flex; align-items: center; gap: .5rem; margin-left: -13px; padding: .2rem 0; }
+.run-steps .icon:first-child { width: 24px; height: 24px; padding: 4px; border-radius: 50%; background: var(--cyan); color: #06203a; stroke-width: 2.2; }
+.run-steps li:last-child .icon:first-child { background: var(--primary); }
+.run-steps .icon:last-child { width: 15px; height: 15px; color: var(--ok); stroke-width: 2.6; }
+/* Pages found so far */
+.found { display: flex; flex-wrap: wrap; gap: .35rem; margin: .75rem 0 0 19px; padding: 0; list-style: none; font-size: .8125rem; }
+.found a, .flying { display: inline-block; max-width: 15rem; padding: .15rem .55rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--soft); color: var(--text); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found a:hover { background: var(--hover); }
+.found .muted { align-self: center; }
+.flying { position: fixed; z-index: 60; pointer-events: none; font-size: .8125rem; }
+/* ---------- the llama among other things ---------- */
+.llama-button { display: block; width: 100%; border-radius: var(--radius); }
+.llama-button .llama { display: block; width: 100%; height: auto; }
+.llama-button:disabled { opacity: 1; cursor: default; }
+.message.assistant { position: relative; }
+.goodbye { position: absolute; z-index: 2; top: -58px; right: 0; pointer-events: none; animation: llama-leave 2.2s ease-in both; }
+@keyframes llama-leave { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+/* The speech bubble of the logo */
+.bubble { position: relative; padding: .7rem .85rem; border-radius: 14px; background: var(--cyan); color: #06203a; font-size: .875rem; }
+.bubble::after { content: ""; position: absolute; width: 20px; height: 16px; background: inherit; }
+.bubble .text-button, .bubble .icon-button { color: #06203a; }
+.bubble .text-button { padding-inline: 0; font-weight: 700; text-decoration: underline; }
+.bubble .row { flex-wrap: wrap; gap: .2rem .9rem; margin-top: .3rem; }
+.llama-stage { position: relative; }
+.llama-stage > .bubble { position: absolute; z-index: 3; right: 0; bottom: calc(100% + 14px); width: 15rem; max-width: 100%; animation: bubble-in .3s ease-out; }
+.llama-stage > .bubble::after { top: calc(100% - 1px); left: 32%; clip-path: polygon(0 0, 100% 0, 30% 100%); }
+.llama-stage > .bubble .icon-button { float: right; width: 28px; height: 28px; margin: -.35rem -.45rem 0 .3rem; }
+.unsure { display: flex; align-items: flex-end; gap: 14px; margin-top: 1rem; }
+.unsure > .bubble { margin-bottom: .6rem; }
+.unsure > .bubble::after { right: calc(100% - 1px); bottom: 12px; width: 14px; height: 18px; clip-path: polygon(100% 0, 100% 100%, 0 70%); }
+@keyframes bubble-in { from { opacity: 0; transform: translateY(8px) scale(.95); } }
+.source-card, .citation { transition: background-color .15s, box-shadow .15s; }
+.source-card.linked, .source-card.selectable.linked:hover { background: color-mix(in srgb, var(--primary) 30%, var(--side)); box-shadow: inset 3px 0 var(--primary); }
+.citation.linked { background: var(--primary); box-shadow: 0 0 0 2px var(--primary); }
+/* The llama stands behind the message box: its neck ends at the lower edge. */
+.welcome { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; grid-template-rows: 1fr auto; column-gap: 2rem; min-height: 100%; max-width: var(--column); margin: 0 auto; padding: 1.5rem .25rem 0; }
+.welcome > * { grid-column: 1; }
+.welcome h1 { align-self: end; font-size: clamp(2rem, 5vw, 2.9rem); font-weight: 750; line-height: 1.05; letter-spacing: -.035em; text-wrap: balance; }
+.welcome > .llama-stage { grid-area: 1 / 2 / span 2; align-self: end; display: block; width: 100%; height: auto; }
+.welcome > .notice, .welcome > .button { margin: 1rem 0; justify-self: start; align-self: start; }
+.starters { margin: 1.25rem 0 1rem; padding: 0; list-style: none; }
+.starters li { border-top: 1px solid var(--line); }
+.starters button { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 100%; min-height: 54px; padding: .4rem 0; font-weight: 600; }
+.starters button:hover { background: var(--soft); }
+.starters button > :last-child { flex: none; font-size: .875rem; }
+.starters code, .starters .mode { padding: .15rem .5rem; border-radius: 3px; background: var(--cyan); color: #06203a; font-weight: 600; }
+.starters .mode { background: var(--primary); }
+.starters small { display: block; color: var(--muted); font-weight: 400; }
+.is-empty .main { grid-template-rows: auto minmax(0, 1.8fr) minmax(0, 1fr); }
+

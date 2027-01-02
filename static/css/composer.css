@@ -1,0 +1,23 @@
+/* ---------- message box ---------- */
+.composer-dock { position: relative; width: 100%; max-width: calc(var(--column) + 1rem); margin: 0 auto; padding: 0 .75rem .6rem; }
+/* The conversation fades out behind the message box instead of being cut off. */
+body:not(.is-empty) .composer-dock::before { content: ""; position: absolute; inset: -1.75rem 0 auto; height: 1.75rem; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
+.composer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); padding: .5rem; border: 2px solid var(--edge); border-radius: 8px; background: var(--raised); }
+.composer { transition: border-color .12s, box-shadow .12s; }
+.composer:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 25%, transparent); }
+.composer > textarea { width: 100%; padding: .5rem .6rem; border: 0; outline: 0; resize: none; background: none; line-height: 1.5; }
+.composer-row { display: flex; align-items: center; gap: .25rem; }
+.mode-button { display: flex; flex: none; align-items: center; gap: .3rem; min-height: 36px; padding: 0 .6rem; border-radius: var(--radius); color: var(--muted); font-size: .9375rem; }
+.mode-button:hover, .mode-button[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.icon-button.send { background: var(--primary); color: var(--on-primary); }
+.icon-button.send:hover:not(:disabled) { background: var(--primary-hover); color: var(--on-primary); }
+.send[type="button"] .icon { fill: currentcolor; }
+.icon-button.send:disabled { opacity: .5; }
+/* Nothing typed yet: the button steps back. */
+.composer:has(> textarea:placeholder-shown):not(:has(.tool-chip)) .send[type="submit"] { background: var(--soft); color: var(--muted); }
+.tool-chip { display: flex; align-items: center; gap: .5rem; justify-self: start; max-width: 100%; margin: .1rem .2rem .2rem; padding-left: .7rem; border-radius: var(--radius); background: var(--soft); font-size: .9375rem; font-weight: 550; }
+.tool-chip > .icon { color: var(--accent); }
+.tool-chip > span { white-space: nowrap; }
+.tool-chip input:not([type="checkbox"]) { width: 11rem; min-width: 4rem; min-height: 30px; padding: .1rem .5rem; font-weight: 400; }
+.disclaimer { padding-top: .45rem; color: var(--muted); font-size: .75rem; text-align: center; }
+

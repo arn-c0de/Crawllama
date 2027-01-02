@@ -366,7 +366,7 @@ async def test_request_durations_and_cancellation_audit(monkeypatch):
     from api import middleware
 
     request = SimpleNamespace(
-        url=SimpleNamespace(path="/query"), method="POST", headers={},
+        url=SimpleNamespace(path="/query"), method="POST", headers={}, cookies={},
         scope={"route": SimpleNamespace(path="/query")},
     )
     audit = Mock()

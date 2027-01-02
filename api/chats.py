@@ -31,6 +31,8 @@ from utils.units import BYTES_PER_MB
 
 MAX_CHATS = 1000
 MAX_TITLE_LENGTH = 120
+MAX_FOLDER_LENGTH = 40
+MAX_VERSIONS = 5  # of one question, the one on screen included
 MAX_TRANSCRIPT_BYTES = 4 * BYTES_PER_MB
 MAX_PRINCIPAL_TRANSCRIPT_BYTES = 64 * BYTES_PER_MB
 _AUTO_TITLE_LENGTH = 60
@@ -41,6 +43,7 @@ _SNIPPET_AFTER = 80
 _CHAT_ID = re.compile(r"[0-9a-f]{32}")
 _SUMMARY_KEYS = ("id", "title", "pinned", "created", "updated")
 _CONTEXT_REBUILD = "_context_rebuild"
+_VERSIONS = "_versions"
 
 
 class ChatNotFound(LookupError):
@@ -91,7 +94,35 @@ def title_from(text: str) -> str:
 
 
 def _summary(chat: dict[str, Any]) -> dict[str, Any]:
-    return {**{key: chat[key] for key in _SUMMARY_KEYS}, "message_count": len(chat["messages"])}
+    return {
+        **{key: chat[key] for key in _SUMMARY_KEYS},
+        "folder": chat.get("folder") or "", "message_count": len(chat["messages"]),
+    }
+
+
+def _keep_version(tail: list[dict[str, Any]], message: dict[str, Any]) -> list[list[dict[str, Any]] | None]:
+    """The versions of a question once *message* takes the place of *tail*.
+
+    One entry per version in the order they were written: the messages from the
+    question to the end of the chat, or None for the version in the transcript.
+    *message* gets its public position, ``{"index": 1, "count": 2}``.
+    """
+    first = dict(tail[0])
+    versions = first.pop(_VERSIONS, None) or [None]
+    first.pop("version", None)
+    versions = [[first, *tail[1:]] if version is None else version for version in versions]
+    versions = [*versions[-(MAX_VERSIONS - 1):], None]
+    message["version"] = {"index": len(versions) - 1, "count": len(versions)}
+    return versions
+
+
+def _drop_versions(chat: dict[str, Any]) -> bool:
+    """Give up the earlier versions of all questions. Tells whether there were any."""
+    found = False
+    for message in chat["messages"]:
+        found = message.pop(_VERSIONS, None) is not None or found
+        message.pop("version", None)
+    return found
 
 
 def _valid_chat(data: object, chat_id: str) -> bool:
@@ -214,7 +245,13 @@ class ChatStore:
             change(chat)
             if touch:
                 chat["updated"] = now()
-            self._write(chat)
+            try:
+                self._write(chat)
+            except ChatStorageFull:
+                # Earlier versions are a convenience: a new message comes first.
+                if not _drop_versions(chat):
+                    raise
+                self._write(chat)
             return chat
 
     def ids(self) -> list[str]:
@@ -254,8 +291,14 @@ class ChatStore:
         return [hit for _, hit in sorted(found, key=lambda item: item[0], reverse=True)[:_MAX_SEARCH_HITS]]
 
     def get(self, chat_id: str) -> dict[str, Any]:
-        chat = self._read(chat_id)
+        return self._public(self._read(chat_id))
+
+    @staticmethod
+    def _public(chat: dict[str, Any]) -> dict[str, Any]:
+        """Without the internal notes and the text of other versions."""
         chat.pop(_CONTEXT_REBUILD, None)
+        for message in chat["messages"]:
+            message.pop(_VERSIONS, None)
         return chat
 
     def create(self) -> dict[str, Any]:
@@ -270,12 +313,16 @@ class ChatStore:
             self._write(chat)
             return chat
 
-    def edit(self, chat_id: str, *, title: str | None = None, pinned: bool | None = None) -> dict[str, Any]:
+    def edit(
+        self, chat_id: str, *, title: str | None = None, pinned: bool | None = None, folder: str | None = None,
+    ) -> dict[str, Any]:
         def change(chat):
             if title is not None:
                 chat["title"] = title
             if pinned is not None:
                 chat["pinned"] = pinned
+            if folder is not None:
+                chat["folder"] = folder
         # Renaming an old chat must not move it to the top of the list.
         return _summary(self._update(chat_id, change, touch=False))
 
@@ -308,22 +355,52 @@ class ChatStore:
     def append_turn(
         self, chat_id: str, message: dict[str, Any], *, replace_from: str | None = None,
     ) -> dict[str, Any]:
-        """Persist a replacement and its new question as a single transaction."""
+        """Persist a replacement and its new question as a single transaction.
+
+        What is replaced stays available through :meth:`switch_version`.
+        """
         def change(chat):
             messages = chat["messages"]
+            stored = message
             if replace_from is not None:
                 for index, previous in enumerate(messages):
                     if previous["id"] == replace_from and previous["role"] == "user":
+                        versions = _keep_version(messages[index:], message)
+                        stored = {**message, _VERSIONS: versions}
                         del messages[index:]
                         chat[_CONTEXT_REBUILD] = True
                         break
                 else:
                     raise ChatNotFound(replace_from)
-            messages.append(message)
+            messages.append(stored)
             if not chat["title"] and message["role"] == "user":
                 chat["title"] = title_from(message["content"])
 
         return _summary(self._update(chat_id, change))
+
+    def switch_version(self, chat_id: str, message_id: str, index: int) -> dict[str, Any]:
+        """Show version *index* of a question, with everything that followed it then."""
+        def change(chat):
+            messages = chat["messages"]
+            position = next((i for i, message in enumerate(messages) if message["id"] == message_id), None)
+            versions = messages[position].get(_VERSIONS) if position is not None else None
+            if not versions or not 0 <= index < len(versions):
+                raise ChatNotFound(message_id)
+            wanted = versions[index]
+            if wanted is None:
+                return  # already shown
+            first = dict(messages[position])
+            del first[_VERSIONS]
+            first.pop("version", None)
+            versions = [[first, *messages[position + 1:]] if version is None else version for version in versions]
+            versions[index] = None
+            messages[position:] = [
+                {**wanted[0], _VERSIONS: versions, "version": {"index": index, "count": len(versions)}}, *wanted[1:],
+            ]
+            chat[_CONTEXT_REBUILD] = True
+
+        with self.other_chat_activity():
+            return self._public(self._update(chat_id, change))
 
     def clear_messages(self, chat_id: str) -> dict[str, Any]:
         return _summary(self._update(chat_id, lambda chat: chat["messages"].clear()))
@@ -366,14 +443,24 @@ class ChatStore:
 def rebuild_history(session: SessionManager, messages: list[dict[str, Any]], context_limit: int) -> None:
     """Reset the agent context to the turns left in a transcript.
 
-    Search results belong to the newest turn, which is the one being replaced.
+    "Source 2" keeps meaning what the page shows: the sources of the latest
+    search that is left.
     """
     session.clear_state()
     question = None
+    sources: list[dict[str, Any]] = []
     for message in messages:
         if message["role"] == "user":
             question = message["content"]
         elif question is not None:
+            sources = message.get("sources") or sources
             if not message.get("error"):
                 session.record_history(question, message["content"], context_limit)
             question = None
+    if sources:
+        # Results without a web address are not saved: leave their numbers empty.
+        known = {source["number"]: source for source in sources}
+        session.last_search_results = [
+            {key: known[number][key] for key in ("title", "url", "snippet")} if number in known else {"title": "", "url": ""}
+            for number in range(1, max(known) + 1)
+        ]

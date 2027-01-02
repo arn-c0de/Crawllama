@@ -1,5 +1,6 @@
 """Verify the API's response policies over HTTP and HTTPS."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -52,7 +53,7 @@ from app import app
 client = TestClient(app)
 page = client.get("/")
 assert page.json()["docs"] == "/docs"
-assert client.get("/static/app.css").status_code == 404
+assert client.get("/static/css/base.css").status_code == 404
 assert client.get("/docs").status_code == 200
 assert client.get("/api").status_code == 200
 """
@@ -76,8 +77,9 @@ def test_only_static_files_may_be_kept_by_the_browser():
     assert first.headers["Cache-Control"] == again.headers["Cache-Control"] == "no-cache"
     assert all(response.headers["Cache-Control"] == "no-store" for response in others)
     # Loaded together with the page instead of one after the other.
-    for script in Path(__file__).resolve().parents[2].glob("static/js/*.js"):
-        assert f"/static/js/{script.name}" in page
+    scripts = Path(__file__).resolve().parents[2] / "static/js"
+    for script in scripts.rglob("*.js"):
+        assert f'"/static/js/{script.relative_to(scripts).as_posix()}"' in page
 
 
 @pytest.mark.asyncio
@@ -87,7 +89,7 @@ async def test_api_reference_uses_only_local_resources(path):
         response = await client.get(path)
     assert response.status_code == 200
     assert 'href="/openapi.json"' in response.text
-    assert "GET /health" in response.text
+    assert "GET /health" in re.sub(r"<[^>]+>", "", response.text)
     assert "<script" not in response.text
     assert "https://" not in response.headers["Content-Security-Policy"]
 

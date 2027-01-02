@@ -25,7 +25,9 @@ from api.chat_runs import (
 )
 from api.chats import (
     MAX_CHATS,
+    MAX_FOLDER_LENGTH,
     MAX_TITLE_LENGTH,
+    MAX_VERSIONS,
     ChatLimitReached,
     ChatNotFound,
     ChatStorageFull,
@@ -97,9 +99,23 @@ def _title(value: str) -> str:
     return title
 
 
+def _folder(value: str) -> str:
+    folder = " ".join(value.split())
+    if not folder.isprintable():
+        raise ValueError("Invalid folder name")
+    return folder
+
+
 class ChatEdit(BaseModel):
     title: Annotated[str, AfterValidator(_title)] | None = Field(None, max_length=MAX_TITLE_LENGTH)
     pinned: bool | None = None
+    folder: Annotated[str, AfterValidator(_folder)] | None = Field(
+        None, max_length=MAX_FOLDER_LENGTH, description="Folder in the sidebar, empty for none"
+    )
+
+
+class VersionChoice(BaseModel):
+    index: int = Field(..., ge=0, lt=MAX_VERSIONS)
 
 
 class ChatMessage(BaseModel):
@@ -185,8 +201,11 @@ async def get_chat(chat_id: str, store: ChatStore = Depends(_store), principal_i
 
 @router.patch("/{chat_id}", dependencies=USER_WRITE)
 async def edit_chat(chat_id: str, request: ChatEdit, store: ChatStore = Depends(_store)):
-    """Rename or pin a chat."""
-    return await _run("Failed to change the chat", store.edit, chat_id, title=request.title, pinned=request.pinned)
+    """Rename or pin a chat, or move it to a folder."""
+    return await _run(
+        "Failed to change the chat", store.edit, chat_id,
+        title=request.title, pinned=request.pinned, folder=request.folder,
+    )
 
 
 @router.delete("/{chat_id}", dependencies=USER_WRITE)
@@ -232,6 +251,20 @@ async def send_message(
             return start_run(store, principal_id, chat_id, request.text, request.mode, request.replace_from)
 
     return _ChatEventsResponse(principal_id, chat_id, start)
+
+
+@router.post("/{chat_id}/messages/{message_id}/version", dependencies=USER_WRITE)
+async def choose_version(
+    chat_id: str, message_id: str, request: VersionChoice,
+    store: ChatStore = Depends(_store), principal_id: str = Depends(get_principal_id),
+):
+    """Show another version of an edited or repeated question, with all that followed it."""
+    with _chat_errors("Failed to change the version"):
+        chat = await run_chat_mutation(
+            principal_id, chat_id,
+            lambda: asyncio.to_thread(store.switch_version, chat_id, message_id, request.index),
+        )
+    return {**chat, "running": False}
 
 
 @router.get("/{chat_id}/events", dependencies=AUTHENTICATED)

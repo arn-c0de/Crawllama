@@ -5,20 +5,64 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light dark">
     <title>CrawlLama</title>
-    <link rel="icon" href="/static/logo.png">
-    <link rel="stylesheet" href="/static/app.css">
+    <meta name="theme-color" content="#06203a">
+    <link rel="icon" href="/static/logo.png" sizes="256x256">
+    <link rel="icon" href="/static/llama.svg" type="image/svg+xml">
+    <!-- The order counts: later files override earlier ones. -->
+    <link rel="stylesheet" href="/static/css/base.css">
+    <link rel="stylesheet" href="/static/css/layout.css">
+    <link rel="stylesheet" href="/static/css/sources.css">
+    <link rel="stylesheet" href="/static/css/conversation.css">
+    <link rel="stylesheet" href="/static/css/llama.css">
+    <link rel="stylesheet" href="/static/css/composer.css">
+    <link rel="stylesheet" href="/static/css/overlays.css">
+    <link rel="stylesheet" href="/static/css/responsive.css">
     <script src="/static/js/theme.js"></script>
     <link rel="modulepreload" href="/static/js/actions.js">
     <link rel="modulepreload" href="/static/js/answers.js">
     <link rel="modulepreload" href="/static/js/api.js">
-    <link rel="modulepreload" href="/static/js/dom.js">
-    <link rel="modulepreload" href="/static/js/i18n.js">
-    <link rel="modulepreload" href="/static/js/markdown.js">
-    <link rel="modulepreload" href="/static/js/palette.js">
-    <link rel="modulepreload" href="/static/js/panels.js">
+    <link rel="modulepreload" href="/static/js/citations.js">
     <link rel="modulepreload" href="/static/js/documents.js">
+    <link rel="modulepreload" href="/static/js/dom.js">
+    <link rel="modulepreload" href="/static/js/followups.js">
+    <link rel="modulepreload" href="/static/js/highlight.js">
+    <link rel="modulepreload" href="/static/js/i18n.js">
+    <link rel="modulepreload" href="/static/js/icons.js">
+    <link rel="modulepreload" href="/static/js/llama.js">
+    <link rel="modulepreload" href="/static/js/markdown.js">
+    <link rel="modulepreload" href="/static/js/motion.js">
+    <link rel="modulepreload" href="/static/js/osint-report.js">
+    <link rel="modulepreload" href="/static/js/overlays.js">
+    <link rel="modulepreload" href="/static/js/palette.js">
     <link rel="modulepreload" href="/static/js/research.js">
     <link rel="modulepreload" href="/static/js/sources.js">
+    <link rel="modulepreload" href="/static/js/storage.js">
+    <link rel="modulepreload" href="/static/js/welcome.js">
+    <link rel="modulepreload" href="/static/js/widgets.js">
+    <link rel="modulepreload" href="/static/js/chat/answering.js">
+    <link rel="modulepreload" href="/static/js/chat/chats.js">
+    <link rel="modulepreload" href="/static/js/chat/commands.js">
+    <link rel="modulepreload" href="/static/js/chat/composer.js">
+    <link rel="modulepreload" href="/static/js/chat/kept-chats.js">
+    <link rel="modulepreload" href="/static/js/chat/messages.js">
+    <link rel="modulepreload" href="/static/js/chat/model-menu.js">
+    <link rel="modulepreload" href="/static/js/chat/navigation.js">
+    <link rel="modulepreload" href="/static/js/chat/run.js">
+    <link rel="modulepreload" href="/static/js/chat/sidebar.js">
+    <link rel="modulepreload" href="/static/js/chat/source-panel.js">
+    <link rel="modulepreload" href="/static/js/chat/state.js">
+    <link rel="modulepreload" href="/static/js/chat/thread.js">
+    <link rel="modulepreload" href="/static/js/chat/topbar.js">
+    <link rel="modulepreload" href="/static/js/dialogs/common.js">
+    <link rel="modulepreload" href="/static/js/dialogs/documents.js">
+    <link rel="modulepreload" href="/static/js/dialogs/help.js">
+    <link rel="modulepreload" href="/static/js/dialogs/memory.js">
+    <link rel="modulepreload" href="/static/js/dialogs/models.js">
+    <link rel="modulepreload" href="/static/js/dialogs/osint-terms.js">
+    <link rel="modulepreload" href="/static/js/dialogs/plugins.js">
+    <link rel="modulepreload" href="/static/js/dialogs/settings.js">
+    <link rel="modulepreload" href="/static/js/dialogs/sign-in.js">
+    <link rel="modulepreload" href="/static/js/dialogs/status.js">
     <script type="module" src="/static/js/app.js"></script>
 </head>
 <body>

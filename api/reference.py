@@ -19,7 +19,7 @@ def api_reference(request: Request) -> HTMLResponse:
             description = escape(operation.get("description", ""))
             statuses = ", ".join(sorted(operation.get("responses", {})))
             operations.append(
-                f"<details><summary><code>{method.upper()} {escape(path)}</code> {summary}</summary>"
+                f"<details><summary><code><span class='method {method}'>{method.upper()}</span> {escape(path)}</code> {summary}</summary>"
                 f"<p>{description}</p><p>Response codes: {escape(statuses)}</p></details>"
             )
 
@@ -32,18 +32,35 @@ def api_reference(request: Request) -> HTMLResponse:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} reference</title>
 <style>
-    :root {{ color-scheme: light dark; }}
-    body {{ font: 1rem/1.5 system-ui, sans-serif; max-width: 62rem; margin: 3rem auto; padding: 0 1rem; }}
-    details {{ border-bottom: 1px solid GrayText; padding: .65rem 0; }}
-    summary {{ cursor: pointer; overflow-wrap: anywhere; }}
-    details p {{ white-space: pre-wrap; margin: .5rem 1rem; }}
-    code {{ margin-right: .4rem; }}
+    /* The web UI's colours; inline, because --no-ui does not serve its stylesheet. */
+    :root {{ color-scheme: light dark; --bg: #fff; --text: #06203a; --muted: #4b6178; --line: #c5dbe2; --hover: #e2f5f6; --link: #00717a; }}
+    @media (prefers-color-scheme: dark) {{
+        :root {{ --bg: #06203a; --text: #e8edf3; --muted: #a5bacd; --line: #214a6e; --hover: #0f3355; --link: #3bd3db; }}
+    }}
+    body {{ margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }}
+    header, main {{ padding: 1.5rem max(1rem, calc(50vw - 31rem)); }}
+    header {{ background: #041729; color: #fff; }}
+    h1 {{ margin: 0; font-size: 2rem; line-height: 1.1; letter-spacing: -.02em; }}
+    header p {{ margin: .6rem 0 0; }}
+    header a {{ color: #3bd3db; }}
+    a:focus-visible, summary:focus-visible {{ outline: 2px solid #00bdc8; outline-offset: 2px; }}
+    details {{ border-bottom: 1px solid var(--line); }}
+    summary {{ padding: .65rem .25rem; cursor: pointer; overflow-wrap: anywhere; }}
+    summary:hover {{ background: var(--hover); }}
+    details p {{ margin: 0 0 .75rem 5.5rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }}
+    code {{ margin-right: .5rem; font-weight: 600; }}
+    .method {{ display: inline-block; min-width: 4.2rem; padding: .1rem .4rem; border-radius: 3px; background: #f8a83d; color: #06203a; font-size: .8125rem; text-align: center; }}
+    .get {{ background: #00bdc8; }}
+    .delete {{ background: #b3261e; color: #fff; }}
+    @media (max-width: 600px) {{ details p {{ margin-left: .25rem; }} }}
 </style>
 </head>
 <body>
-<main>
+<header>
 <h1>{title} reference</h1>
 <p><a href="{spec_url}">OpenAPI schema (JSON)</a></p>
+</header>
+<main>
 {''.join(operations)}
 </main>
 </body>

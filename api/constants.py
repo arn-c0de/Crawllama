@@ -10,6 +10,8 @@ from core.memory.constants import BY_NAME, DEFAULT_PER_USER_LIMIT
 
 # ----- Request size limits -----
 MAX_REQUEST_BODY_BYTES = 128 * 1024
+# PDF and Word files, only at the one route that converts them
+MAX_DOCUMENT_FILE_BYTES = 25 * 1024 * 1024
 MAX_QUERY_LENGTH = 5000  # Maximum query length
 MAX_MEMORY_ENTRIES = DEFAULT_PER_USER_LIMIT  # Maximum memory entries per category and user
 

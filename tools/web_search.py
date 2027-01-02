@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import requests
 from ddgs.ddgs import DDGS as _DDGS
 
+from core import live_sources
 from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
 from tools.search_ranking import (
     DEFAULT_RANKING_PROFILE,
@@ -386,6 +387,7 @@ def collect_results() -> Iterator[list[dict]]:
 
 def note_results(results: list[dict[str, str]]) -> list[dict[str, str]]:
     """Report *results* to :func:`collect_results` and return them unchanged."""
+    live_sources.report(results)
     hits = _found.get()
     if hits is not None:
         hits.extend(results or ())

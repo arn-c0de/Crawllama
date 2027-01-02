@@ -1,7 +1,9 @@
 // Markdown to DOM nodes. Building nodes instead of an HTML string means that
 // markup inside an answer can only ever appear as text.
 import {copyText, h, icon, webHref} from './dom.js';
+import {highlight} from './highlight.js';
 import {t} from './i18n.js';
+import {textButton} from './widgets.js';
 
 const INLINE = new RegExp([
     // The opening run is taken whole: trying every shorter one takes cubic time on a long row of backticks.
@@ -73,8 +75,8 @@ function citation(text, sources) {
 function codeBlock(code, language) {
     return h('div', {class: 'code-block'},
         h('div', {class: 'code-head'}, h('span', {}, language || t('Code')),
-            h('button', {type: 'button', class: 'text-button', onclick: () => copyText(code)}, icon('copy'), t('Copy'))),
-        h('pre', {}, h('code', {}, code)));
+            textButton([icon('copy'), t('Copy')], () => copyText(code))),
+        h('pre', {}, h('code', {}, highlight(code, language))));
 }
 
 const FENCE = /^( {0,3})(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/;
