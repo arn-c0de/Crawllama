@@ -1,6 +1,6 @@
 # Cloud LLM Integration Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 CrawlLama can use OpenAI, Anthropic or Groq instead of a local Ollama model. With a cloud provider, your prompts, including retrieved web and document content, are sent to that provider. In [Tor mode](TOR_MODE.md), these calls go through Tor as well.
 

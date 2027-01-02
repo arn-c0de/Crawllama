@@ -1,6 +1,6 @@
 # External scheduling for longitudinal arena runs (plan §16)
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 The arena has no scheduler of its own. Run it from cron, systemd or GitHub Actions;
 each run is stored under `data/arena/runs/`. Scheduled runs do not write

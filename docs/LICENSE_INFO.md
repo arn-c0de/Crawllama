@@ -1,6 +1,6 @@
 # License Information for Crawllama
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-02 | **Last Reviewed:** 2027-01-02
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-02 | **Last Reviewed:** 2027-01-02
 
 Crawllama is licensed under a **Non-Commercial License**, which allows free use and development but prohibits sale and commercial use. This page is a summary; the [LICENSE](../LICENSE) file is the complete legal text.
 

@@ -1,6 +1,6 @@
 # Company History
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-02 | **Last Reviewed:** 2027-01-02
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-02 | **Last Reviewed:** 2027-01-02
 
 **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Company Intelligence](COMPANY_INTELLIGENCE.md)
 

@@ -1,6 +1,6 @@
 # Security Policy
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:** [README](../README.md) | [Contributing](CONTRIBUTING.md) | [Docs](../docs/README.md) | [Changelog](../CHANGELOG.md)
 
@@ -10,8 +10,8 @@
 
 | Version | Security updates |
 |---------|------------------|
-| **1.4.12** | Yes |
-| 1.4.11 and older | No |
+| **1.5.0** | Yes |
+| 1.4.12 and older | No |
 
 ## Reporting Vulnerabilities
 

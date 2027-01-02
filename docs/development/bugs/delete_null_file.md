@@ -1,6 +1,6 @@
 # Deleting a File Named `NUL` on Windows
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 Windows reserves the names `NUL`, `CON`, `PRN`, `AUX`, `COM1`–`COM9` and `LPT1`–`LPT9` for devices, so a file with such a name cannot be deleted normally. These files usually come from a software bug, an archive extraction or a script error — **not from a virus**.
 

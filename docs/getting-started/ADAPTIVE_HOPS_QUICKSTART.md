@@ -1,6 +1,6 @@
 # Adaptive Hops – Quick Start Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:**
 [Home](../../README.md) | [Docs](../README.md) | [Adaptive Hops Guide](../guides/ADAPTIVE_HOPS.md) | [API Usage](../guides/API_USAGE.md)

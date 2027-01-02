@@ -1,6 +1,6 @@
 # Project Structure
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Contributing](../../.github/CONTRIBUTING.md)
 

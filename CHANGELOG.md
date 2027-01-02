@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+- GraphQL API
+- Redis cache for production
+- Voice interface
+
+## [1.5.0] — 2027-01-02
+
 ### Added
 - **Company history** (#46): `company-history:"Example Corp" from:2015 to:2026` compares archived versions of a company website from the Wayback Machine and lists dated changes with sources and confidence, observed changes apart from inferred ones. `archive-coverage:` shows the archived years. API: `POST /osint/company/history` and `GET /osint/company/history/coverage`. See [Company History](docs/osint/COMPANY_HISTORY.md).
 - **MCP server** (`mcp_server.py`, extra `mcp`): web search, page reading, Wikipedia, local documents and OSINT lookups as tools for Claude Code and other MCP clients. Settings, Tor mode, OSINT terms and hourly limits apply as in the CLI. See the [MCP guide](docs/guides/MCP_SERVER.md).
@@ -266,12 +273,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A domain with spaces around it is recognized without asking the model.
 - An invalid number of zeros such as `0000000` no longer gets the search spelling `+00000`.
 - Tests with coverage (`pytest --cov`) no longer run into the timeout while loading the phone number data.
-
-### Planned
-- GUI with Streamlit/Gradio
-- GraphQL API
-- Redis cache for production
-- Voice interface
 
 ---
 

@@ -1,6 +1,6 @@
 # Export Report Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 `/export-report` saves the latest answer or OSINT report of the interactive CLI to an encrypted file under `data/exports/`.
 

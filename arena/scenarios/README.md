@@ -1,6 +1,6 @@
 # Arena scenario format (schema v1)
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 Fixtures are **JSON** (PyYAML is not a direct dependency, plan §18). Each file in
 `cases/` is one scenario, each file in `suites/` one ordered list of scenario ids.

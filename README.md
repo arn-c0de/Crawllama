@@ -2,9 +2,9 @@
   <h1><img src="assets/logo.ico" alt="CrawlLama Logo" width="56" height="56"> CrawlLama</h1>
 </div>
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-![Version](https://img.shields.io/badge/version-1.4.12-brightgreen)
+![Version](https://img.shields.io/badge/version-1.5.0-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.11.5%2B-blue)
 ![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
 ![Tests](https://github.com/arn-c0de/Crawllama/actions/workflows/tests.yml/badge.svg)

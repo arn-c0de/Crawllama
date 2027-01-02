@@ -1,6 +1,6 @@
 # OSINT Features - Quick Guide
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Quickstart](../getting-started/QUICKSTART.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Phone](PHONE_INTELLIGENCE.md) | [Social](SOCIAL_INTELLIGENCE.md) | [Company](COMPANY_INTELLIGENCE.md) | [Python API](../../core/osint/README.md)
 

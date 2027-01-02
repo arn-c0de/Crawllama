@@ -1,6 +1,6 @@
 # OSINT Module for CrawlLama
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 Developer reference for `core/osint/`. Operators, credentials, limits and troubleshooting for users are in the [OSINT guide](../../docs/osint/OSINT_USAGE.md).
 

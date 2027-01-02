@@ -1,6 +1,6 @@
 # Cloud LLM Provider Selection in CLI Settings
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 Switch between Ollama and the cloud providers from the interactive CLI. SDK installation, API keys, model overview and Python usage are described in [CLOUD_LLM_INTEGRATION.md](CLOUD_LLM_INTEGRATION.md).
 

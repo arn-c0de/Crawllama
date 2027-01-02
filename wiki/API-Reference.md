@@ -1,6 +1,6 @@
 # API Reference
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 Start the server with `./run_api.sh` (Windows: `run_api.bat`). It listens on `http://localhost:8000`; interactive documentation is at `/docs`. Request and response details with examples are in the [API Usage Guide](https://github.com/arn-c0de/Crawllama/blob/main/docs/guides/API_USAGE.md).
 

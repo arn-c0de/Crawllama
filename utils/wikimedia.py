@@ -4,11 +4,12 @@ import time
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from _version import __version__
 from utils.http_response import request_provider
 from utils.sanitize import redact_urls_in_text
 
 _LANGUAGE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
-_USER_AGENT = "CrawlLama/1.4.12 (https://github.com/arn-c0de/Crawllama)"
+_USER_AGENT = f"CrawlLama/{__version__} (https://github.com/arn-c0de/Crawllama)"
 
 # Overload errors, sent with HTTP 200. They pass quickly, so they are worth a second try.
 _BUSY_ERRORS = frozenset({"ratelimited", "maxlag", "readonly", "cirrussearch-too-busy-error"})

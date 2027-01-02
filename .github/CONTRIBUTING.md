@@ -1,6 +1,6 @@
 # Contributing to CrawlLama
 
-> **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
+> **Status:** Current | **Version:** v1.5.0 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
 **Navigation:** [README](../README.md) | [Docs](../docs/README.md) | [Security](SECURITY.md) | [Changelog](../CHANGELOG.md) | [Code of Conduct](CODE_OF_CONDUCT.md)
 
