@@ -147,8 +147,9 @@ test('files are split without losing text or breaking characters', async () => {
     }
     const bytes = values => new Uint8Array(values);
     assert.equal(decodeText(new TextEncoder().encode('Grüße')), 'Grüße');
+    assert.equal(decodeText(new TextEncoder().encode('PK 2026')), 'PK 2026');
     assert.equal(decodeText(bytes([0x47, 0x72, 0xfc, 0xdf, 0x65])), 'Grüße');
-    for (const binary of [[0x25, 0x50, 0x44, 0x46, 0x2d], [0x50, 0x4b, 3, 4], [65, 0, 66], [32, 10]]) {
+    for (const binary of [[0x25, 0x50, 0x44, 0x46, 0x2d], [0x50, 0x4b, 3, 4], [0x50, 0x4b, 5, 6], [65, 0, 66], [32, 10]]) {
         assert.throws(() => decodeText(bytes(binary)));
     }
 });
@@ -178,4 +179,70 @@ test('chosen sources become the syntax of the command line', async () => {
     assert.deepEqual([cited, others].map(list => list.map(source => source.number)), [[2], [1]]);
     assert.deepEqual(filterSources(sources, 'FOX alpha').map(source => source.number), [1]);
     assert.equal(filterSources(sources, '').length, 3);
+});
+
+test('an answer is shown without the lists the agent appends to it', async t => {
+    fakeDocument(t);
+    const {answerText, hosts, limitsText, lookupLimits} = await load('answers.js');
+    const sources = [
+        {number: 1, url: 'https://a.example/', title: 'Alpha'}, {number: 2, url: 'https://www.b.example/', title: 'Beta'},
+        {number: 3, url: 'https://c.example/', title: 'Gamma'}, {number: 4, url: 'https://a.example/more', title: 'Alpha again'},
+    ];
+    const body = 'Answer [2].\n\n═══ Source Reference ═══\n[2] https://www.b.example/\n\n⚠️ Check the facts.';
+    const content = `${body}\n\n═══ Usage Stats ═══\n• Queries this hour: 3/50\n• Email: 9`;
+    assert.equal(answerText({content, sources}), 'Answer [2].\n\n⚠️ Check the facts.');
+    // Without sources of its own the list is all there is to see.
+    assert.equal(answerText({content}), body);
+    assert.equal(answerText({content: 'No relevant documents found.'}), 'No relevant documents found.');
+    assert.equal(hosts({content, sources}), 'b.example, a.example +1');
+
+    assert.equal(limitsText(body), undefined);
+    const facts = lookupLimits(limitsText(content));
+    assert.deepEqual(all([facts], 'DT').map(node => node.textContent), ['Lookups in the last hour', 'Email lookups left']);
+    assert.deepEqual(all([facts], 'DD').map(node => node.textContent), ['3/50', '9']);
+});
+
+test('steps and errors of an answer are named, unknown ones in general terms', async () => {
+    const {errorText, stepLabel} = await load('answers.js');
+    assert.equal(stepLabel({step: 'tool', name: 'web_search'}), 'Searching the web');
+    assert.equal(stepLabel({step: 'tool', name: 'my.custom_tool'}), 'Using my custom tool');
+    assert.equal(stepLabel({step: 'waiting'}), 'Loading the model and reading the question');
+    assert.equal(stepLabel({step: 'waiting'}, true), 'The model is reading');
+    assert.equal(stepLabel({step: 'llm', seconds: 2}), 'Model step done (2 s)');
+    assert.equal(errorText('cancelled'), 'Stopped.');
+    assert.equal(errorText('no_such_code'), errorText('failed'));
+});
+
+test('the details of an answer list only what is known', async t => {
+    fakeDocument(t);
+    const {report} = await load('answers.js');
+    const facts = report({
+        complexity: 'mid', agent: 'search', model: '', confidence: 0.824, elapsed: 3.26, cached: true, attempts: 1, steps: 0,
+        reasoning: [], search_queries: ['a', 'b'], escalations: [{from_agent: 'low', to_agent: 'high', reason: 'unsure'}],
+    });
+    assert.deepEqual(all([facts], 'DT').map(node => node.textContent),
+        ['Complexity', 'Agent', 'Confidence', 'Duration', 'Attempts', 'Searched for', 'Escalation']);
+    assert.deepEqual(all([facts], 'DD').map(node => node.textContent),
+        ['Medium', 'search', '82 %', '3.3 s (from cache)', '1', 'a · b', 'low → high: unsure']);
+});
+
+test('the command palette offers actions, research tools and chats that match', async () => {
+    const {paletteEntries} = await load('palette.js');
+    const chats = Array.from({length: 8}, (_, index) => ({id: String(index), title: index ? `Domain notes ${index}` : ''}));
+    const {app, calls} = fakeApp({is_admin: true, can_write: true});
+    app.chats = chats;
+    const labels = found => Object.fromEntries(Object.entries(found).map(([group, entries]) => [group, entries.map(entry => entry.label)]));
+
+    const everything = paletteEntries(app, '');
+    assert.equal(everything.chats.length, 5);
+    assert.equal(everything.chats[0].label, 'New chat');
+    const found = paletteEntries(app, 'DOMAIN');
+    assert.deepEqual(labels(found), {actions: [], tools: ['Domain'], chats: chats.slice(1).map(chat => chat.title)});
+    found.tools[0].run();
+    paletteEntries(app, 'settings').actions[0].run();
+    assert.deepEqual(calls.map(([name, argument]) => [name, argument?.id]), [['useTool', 'domain'], ['settings', undefined]]);
+
+    const reader = fakeApp({is_admin: false, can_write: false}).app;
+    reader.chats = [];
+    assert.deepEqual(paletteEntries(reader, 'domain').tools, []);
 });

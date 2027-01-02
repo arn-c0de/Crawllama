@@ -1,14 +1,16 @@
 // The chat app: sidebar, conversation and message box.
 import {actions, parseCommand, search} from './actions.js';
+import {answerText, errorText, hosts, limitsText, lookupLimits, passageList, report, stepLabel} from './answers.js';
 import {api, hasApiKey, setApiKey, stream} from './api.js';
 import {
-    button, closeMenu, confirmDialog, copyText, download, h, icon, iconButton, openDialog, promptDialog, showMenu, toast, webHref,
+    button, closeMenu, confirmDialog, copyText, download, h, icon, iconButton, promptDialog, showMenu, toast,
 } from './dom.js';
 import {formatNumber, language, t} from './i18n.js';
 import {markdown} from './markdown.js';
+import {palette} from './palette.js';
 import * as panels from './panels.js';
 import {needsTerms, RESEARCH} from './research.js';
-import {hostname, sourcePanel, sourceQuery, splitSources} from './sources.js';
+import {sourcePanel, sourceQuery} from './sources.js';
 
 const MODES = [
     ['auto', 'Automatic', 'Picks the effort by question'],
@@ -106,7 +108,7 @@ const app = {
         const {title, messages} = app.chat;
         const parts = messages.map(message => message.role === 'user'
             ? `## ${t('You')}\n\n${message.content}`
-            : `## CrawlLama\n\n${message.content || t(ERRORS[message.error] ?? ERRORS.failed)}`);
+            : `## CrawlLama\n\n${message.content || errorText(message.error)}`);
         const name = title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'chat';
         download(`${name}.md`, `# ${title}\n\n${parts.join('\n\n')}\n`, 'text/markdown');
     },
@@ -146,8 +148,7 @@ const app = {
             app.chats = [];
             app.newChat();
             await api.post('/cache/clear');
-            const result = await api.delete('/memory/forget', {category: 'all'});
-            if (result.status !== 'success') throw new Error(t(result.message));
+            await panels.forgetMemory('all');
             toast(t('Everything deleted'));
         });
     },
@@ -273,18 +274,10 @@ async function deleteChat(chat) {
     });
 }
 
-function drawSidebar() {
+function chatList() {
     const needle = app.filter.trim().toLowerCase();
     const visible = app.chats.filter(chat => (chat.title || t('New chat')).toLowerCase().includes(needle) || (needle && app.found.has(chat.id)));
-    const scroll = document.querySelector('.chat-list')?.scrollTop ?? 0;
-    const searching = document.activeElement?.classList.contains('chat-search');
-    const caret = searching ? document.activeElement.selectionStart : 0;
-    const field = h('input', {
-        type: 'search', class: 'chat-search', placeholder: t('Search chats'), 'aria-label': t('Search chats'), value: app.filter,
-        oninput: event => { app.filter = event.target.value; searchMessages(); drawSidebar(); },
-    });
-    const link = (name, label, run) => h('button', {type: 'button', onclick: () => { toggleSidebarOnPhone(); run(); }}, icon(name), t(label));
-    const list = h('nav', {class: 'chat-list', 'aria-label': t('Chats')},
+    return h('nav', {class: 'chat-list', 'aria-label': t('Chats')},
         groups(visible.slice(0, app.shown)).map(([label, chats]) => h('section', {}, h('h2', {}, t(label)), h('ul', {}, chats.map(chat => {
             const current = app.chat?.id === chat.id;
             const more = iconButton('more', t('Options for {title}', {title: chat.title || t('New chat')}),
@@ -296,9 +289,31 @@ function drawSidebar() {
                     (app.runs.has(chat.id) || chat.running) && h('span', {class: 'spinner', role: 'img', 'aria-label': t('Answer in progress')})),
                 app.state.can_write && more);
         })))),
-        visible.length > app.shown && h('button', {type: 'button', class: 'text-button', onclick: () => { app.shown += PAGE; drawSidebar(); }},
+        visible.length > app.shown && h('button', {type: 'button', class: 'text-button', onclick: () => { app.shown += PAGE; drawChats(); }},
             t('Show more ({n})', {n: formatNumber(visible.length - app.shown)})),
         !visible.length && h('p', {class: 'muted empty'}, needle ? t('Nothing found') : t('Your chats appear here.')));
+}
+
+/** Only the list: a search must not replace the field that is being typed into. */
+function drawChats() {
+    const old = document.querySelector('.chat-list');
+    if (!old) return drawSidebar();
+    const list = chatList();
+    const scroll = old.scrollTop;
+    old.replaceWith(list);
+    list.scrollTop = scroll;
+}
+
+function drawSidebar() {
+    const scroll = document.querySelector('.chat-list')?.scrollTop ?? 0;
+    const searching = document.activeElement?.classList.contains('chat-search');
+    const caret = searching ? document.activeElement.selectionStart : 0;
+    const field = h('input', {
+        type: 'search', class: 'chat-search', placeholder: t('Search chats'), 'aria-label': t('Search chats'), value: app.filter,
+        oninput: event => { app.filter = event.target.value; searchMessages(); drawChats(); },
+    });
+    const link = (name, label, run) => h('button', {type: 'button', onclick: () => { toggleSidebarOnPhone(); run(); }}, icon(name), t(label));
+    const list = chatList();
     $('sidebar').replaceChildren(
         h('div', {class: 'sidebar-head'},
             h('a', {href: '#', class: 'brand', onclick: event => { event.preventDefault(); app.newChat(); }},
@@ -329,7 +344,7 @@ function searchMessages() {
             const {results} = await api.get(`/chats/search?q=${encodeURIComponent(text)}`);
             if (app.filter.trim() !== text) return;
             app.found = new Map(results.map(hit => [hit.id, hit.snippet]));
-            drawSidebar();
+            drawChats();
         } catch (error) { toast(error.message, 'error'); }
     }, 300);
 }
@@ -359,7 +374,7 @@ function drawTopbar() {
         iconButton('edit', `${t('New chat')} (Ctrl+Shift+O)`, () => app.newChat(), {class: 'show-sidebar'}),
         model,
         h('div', {class: 'spacer'}),
-        iconButton('search', `${t('Search actions and chats')} (Ctrl+K)`, palette),
+        iconButton('search', `${t('Search actions and chats')} (Ctrl+K)`, () => palette(app)),
         iconButton('sources', t('Show or hide sources'), () => toggleSources(), {class: 'show-sources', 'aria-controls': 'sources'}),
         chat?.id ? more : '');
 }
@@ -372,11 +387,10 @@ async function modelMenu(anchor) {
     } catch (error) { return toast(error.message, 'error'); }
     const local = info.provider === 'ollama';
     const names = local ? info.installed : info.providers.find(provider => provider.name === info.provider)?.suggestions ?? [];
-    const tagged = name => name.split('/').pop().includes(':') ? name : `${name}:latest`;
     showMenu(anchor, [
         {heading: local ? t('Installed in Ollama') : t('Models')},
         ...names.map(name => ({
-            label: name, checked: local ? tagged(name) === tagged(info.model) : name === info.model,
+            label: name, checked: panels.isCurrentModel(name, info),
             run: () => name !== info.model && panels.switchModel(app, name),
         })),
         info.error && local && h('p', {class: 'menu-note'}, t(info.error)),
@@ -388,33 +402,6 @@ async function modelMenu(anchor) {
 }
 
 // ---------- conversation ----------
-
-const STEP_LABELS = {
-    web_search: 'Searching the web', wiki_lookup: 'Looking it up on Wikipedia', rag_search: 'Searching local documents',
-    read_page: 'Reading a page', read_url: 'Reading a page', 'osint.email': 'Checking the email address',
-    'osint.phone': 'Checking the phone number', 'osint.ip': 'Checking the IP address', 'osint.domain': 'Checking the domain',
-    'osint.username': 'Looking for profiles', 'osint.advanced_search': 'Searching with operators', 'osint.company': 'Researching the company',
-};
-
-function stepLabel(event, loaded = false) {
-    if (event.step === 'started') return t('Analyzing the question');
-    if (event.step === 'waiting') return loaded ? t('The model is reading') : t('Loading the model and reading the question');
-    if (event.step === 'thinking') return t('The model is thinking');
-    if (event.step === 'llm') return t('Model step done ({seconds} s)', {seconds: formatNumber(event.seconds)});
-    if (event.step === 'escalated') return t('Not certain enough, searching more thoroughly');
-    const label = STEP_LABELS[event.name];
-    return label ? t(label) : t('Using {tool}', {tool: event.name.replace(/[._]/g, ' ')});
-}
-
-const ERRORS = {
-    cancelled: 'Stopped.',
-    llm_unavailable: 'Ollama is not reachable. Start it with "ollama serve", or choose a cloud provider.',
-    model_missing: 'The selected model is not installed in Ollama. Choose another one.',
-    storage_limit: 'Chat storage limit reached. Clear or delete old chats.',
-    busy: 'The chat is in use. Try again.',
-    not_found: 'Chat not found',
-    failed: 'No answer could be created. Details are in the server log.',
-};
 
 function userMessage(message, editable) {
     const text = h('div', {class: 'bubble-text'}, message.content);
@@ -462,7 +449,7 @@ function assistantMessage(message, question, {last, basis}) {
         && iconButton('retry', t('Answer again'), () => send(question.content, question.id));
     if (message.error) {
         return h('article', {class: 'message assistant'},
-            h('div', {class: `notice ${message.error === 'cancelled' ? '' : 'error'}`}, t(ERRORS[message.error] ?? ERRORS.failed),
+            h('div', {class: `notice ${message.error === 'cancelled' ? '' : 'error'}`}, errorText(message.error),
                 h('div', {class: 'row'},
                     retry && last && button(t('Try again'), () => send(question.content, question.id), {iconName: 'retry'}),
                     ['llm_unavailable', 'model_missing'].includes(message.error) && app.state.is_admin && button(t('Choose a model'), () => app.modelDialog()))));
@@ -488,7 +475,7 @@ function assistantMessage(message, question, {last, basis}) {
         toggleSources(!shown);
     }}, icon('sources'), message.sources.length === 1 ? t('{n} source', {n: 1}) : t('{n} sources', {n: message.sources.length}), h('small', {class: 'hosts'}, hosts(message))));
     if (message.passages?.length) addToggle(t('Passages found: {n}', {n: message.passages.length}), () => passageList(message.passages));
-    const limits = LIMITS.exec(message.content)?.[1];
+    const limits = limitsText(message.content);
     if (limits) addToggle(t('Lookup limits'), () => lookupLimits(limits));
     if (message.report && app.state.show_report) addToggle(t('Details'), () => report(message.report));
     return h('article', {class: 'message assistant', 'aria-label': 'CrawlLama'},
@@ -502,9 +489,6 @@ function assistantMessage(message, question, {last, basis}) {
         extras);
 }
 
-const passageList = passages => h('div', {class: 'sources passages'}, h('ol', {}, passages.map(passage => h('li', {},
-    h('span', {class: 'source-number'}, passage.number), h('div', {}, h('strong', {}, passage.name), h('p', {}, passage.text))))));
-
 /** Scroll an opened *panel* into view, but never so far that its *toggle* leaves the screen. */
 function reveal(panel, toggle) {
     const thread = panel.closest('#thread');
@@ -513,13 +497,6 @@ function reveal(panel, toggle) {
     const hidden = panel.getBoundingClientRect().bottom + 24 - bottom;
     const room = toggle.getBoundingClientRect().top - top - 16;
     if (hidden > 0 && room > 0) thread.scrollBy({top: Math.min(hidden, room)});
-}
-
-/** The first websites of an answer, so that its basis shows without opening the list. */
-function hosts(message) {
-    const {cited, others} = splitSources(message.sources, answerText(message));
-    const names = [...new Set([...cited, ...others].map(source => hostname(source.url)))];
-    return names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '');
 }
 
 // ---------- sources ----------
@@ -592,45 +569,6 @@ function drawSources() {
     panel.update({chosen: outdated ? [] : chosenSources(), busy: app.runs.has(app.chat.id)});
 }
 
-const COMPLEXITY = {low: 'Low', mid: 'Medium', high: 'High', osint: 'OSINT lookup', result_reference: 'Source of this chat', standard: 'Direct'};
-
-function lookupLimits(text) {
-    const facts = [...text.matchAll(/^[\s•]*([^:\n]+): *(\S.*)$/gm)];
-    return h('dl', {class: 'facts report'}, facts.map(([, label, value]) => [h('dt', {}, t(LIMIT_LABELS[label] ?? label)), h('dd', {}, value)]));
-}
-
-function report(data) {
-    const facts = [
-        [t('Complexity'), t(COMPLEXITY[data.complexity] ?? data.complexity)], [t('Agent'), data.agent],
-        [t('Model'), data.model],
-        [t('Confidence'), typeof data.confidence === 'number' && `${formatNumber(Math.round(data.confidence * 100))} %`],
-        [t('Duration'), `${formatNumber(Math.round(data.elapsed * 10) / 10)} s${data.cached ? ` (${t('from cache')})` : ''}`],
-        [t('Attempts'), data.attempts], [t('Search steps'), data.steps],
-        [t('Reasoning'), data.reasoning.join(' · ')], [t('Searched for'), data.search_queries.join(' · ')],
-        [t('Fallback'), {multihop_empty: t('A new answer was created with a single search.'), multihop_reused: t('The earlier answer was kept.')}[data.fallback]],
-        ...data.escalations.map(item => [t('Escalation'), `${item.from_agent} → ${item.to_agent}${item.reason ? `: ${item.reason}` : ''}`]),
-    ].filter(([, value]) => value);
-    return h('dl', {class: 'facts report'}, facts.map(([label, value]) => [h('dt', {}, label), h('dd', {}, String(value))]));
-}
-
-/** The agent appends its source list as text; the page has its own one. */
-// Fixed replies of the document search, which the agent writes in English.
-const NOTICES = new Set([
-    'No relevant documents found.', 'Local document search failed. Check the RAG configuration and local index.',
-    'Local document search is unavailable. Enable RAG and check the local index.',
-    'Local document search failed. The embedding model does not answer. Check that Ollama is running and the model is installed.',
-]);
-
-// Every OSINT answer ends with the remaining lookups: kept, but out of the way.
-const LIMIT_LABELS = {'Queries this hour': 'Lookups in the last hour', Email: 'Email lookups left', Phone: 'Phone lookups left', General: 'Other lookups left'};
-const LIMITS = /\n+═+ Usage Stats ═+\n([\s\S]*)$/;
-
-function answerText({content: full, sources}) {
-    if (NOTICES.has(full)) return t(full);
-    const content = full.replace(LIMITS, '');
-    return sources?.length ? content.replace(/\n+═+ (?:Source Reference|Processed Sources) ═+\n[\s\S]*?(?=\n\n⚠️|$)/, '') : content;
-}
-
 function runView(run) {
     const waiting = !run.steps.length;
     const latest = run.steps.at(-1);
@@ -691,10 +629,13 @@ function arrange(parent, nodes) {
     }
 }
 
+/** How far the end of the conversation is below the visible part, in pixels. */
+const fromEnd = thread => thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+
 function drawThread({keepPosition = false} = {}) {
     const thread = $('thread');
     const {chat} = app;
-    const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const atEnd = fromEnd(thread) < 80;
     const position = thread.scrollTop;
     document.body.classList.toggle('is-empty', !app.hasMessages());
     drawSources();
@@ -733,7 +674,7 @@ function drawThread({keepPosition = false} = {}) {
 /** Draw a finished answer and start reading at its question, not at its end. */
 function showAnswer() {
     const thread = $('thread');
-    const following = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const following = fromEnd(thread) < 80;
     drawThread({keepPosition: true});
     const question = [...thread.querySelectorAll('.message.user')].at(-1);
     if (following && question) thread.scrollTop += question.getBoundingClientRect().top - thread.getBoundingClientRect().top - 16;
@@ -744,7 +685,7 @@ function drawRun() {
     const node = $('run');
     if (!run || !node) return;
     const thread = $('thread');
-    const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const atEnd = fromEnd(thread) < 80;
     node.replaceWith(runView(run));
     if (atEnd) thread.scrollTop = thread.scrollHeight;
 }
@@ -762,7 +703,7 @@ function scheduleDraft() {
         const node = $('draft');
         if (!run || !node) return;
         const thread = $('thread');
-        const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+        const atEnd = fromEnd(thread) < 80;
         // Only the end grows: blocks that did not change stay as they are.
         const blocks = markdown(run.draft);
         const before = [...node.childNodes];
@@ -784,12 +725,13 @@ setInterval(() => {
 // ---------- opening and answering ----------
 
 let opening = 0;
+const preparing = new Set();
 
 function savePosition() {
     const {chat} = app;
     if (!chat?.id) return;
     const thread = $('thread');
-    const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const atEnd = fromEnd(thread) < 80;
     if (atEnd) app.positions.delete(chat.id);
     else app.positions.set(chat.id, {top: thread.scrollTop, updated: chat.updated});
 }
@@ -872,7 +814,7 @@ async function follow(id, method, url, body, started = Date.now()) {
                 }
                 if (!open) toast(t('Answer ready: {title}', {title: event.chat.title}));
             } else if (event.type === 'error') {
-                failure = new Error(t(ERRORS[event.error] ?? ERRORS.failed));
+                failure = new Error(errorText(event.error));
             }
         });
     } catch (error) { failure = error; }
@@ -897,9 +839,16 @@ async function follow(id, method, url, body, started = Date.now()) {
     // The run may have ended before this connection did: show what was saved.
     if (failure && failure.status !== 404) toast(failure.message, 'error');
     if (app.chat?.id === id) {
+        const ticket = opening;
         try {
-            app.chat = await api.get(`/chats/${id}`);
-            if (app.chat.running && failure?.status === undefined) setTimeout(() => follow(id, 'GET', `/chats/${id}/events`), 2000);
+            const chat = await api.get(`/chats/${id}`);
+            if (ticket !== opening || app.chat?.id !== id || app.runs.has(id)) return false;
+            app.chat = chat;
+            if (chat.running && failure?.status === undefined) {
+                setTimeout(() => {
+                    if (ticket === opening && !app.runs.has(id)) follow(id, 'GET', `/chats/${id}/events`);
+                }, 2000);
+            }
         } catch { /* the error was already shown */ }
         drawThread();
         drawComposer();
@@ -925,30 +874,65 @@ async function reconnect(id, run) {
 
 /** Send a message. With *replaceFrom*, that message and all later ones are replaced. */
 async function send(text, replaceFrom, mode = app.mode) {
-    if (app.chat && app.runs.has(app.chat.id)) return false;
-    if (needsTerms(text) && !app.state.osint_accepted && !await panels.osintTerms(app)) return false;
-    if (!app.chat) {
-        try {
-            app.chat = await api.post('/chats');
-        } catch (error) {
-            toast(error.message, 'error');
-            return false;
+    const origin = app.chat?.id ?? '';
+    const ticket = opening;
+    const hash = location.hash;
+    const stillHere = () => opening === ticket && location.hash === hash;
+    if (app.runs.has(origin) || preparing.has(origin)) return false;
+    let chat;
+    preparing.add(origin);
+    try {
+        if (needsTerms(text) && !app.state.osint_accepted && !await panels.osintTerms(app)) return false;
+        if (!stillHere() || (app.chat?.id ?? '') !== origin) return false;
+
+        chat = app.chat;
+        if (!chat) {
+            try {
+                chat = await api.post('/chats');
+            } catch (error) {
+                toast(error.message, 'error');
+                return false;
+            }
+            if (stillHere()) {
+                app.drafts.set(chat.id, input()?.value ?? '');
+                app.drafts.delete(origin);
+                app.chat = chat;
+                history.replaceState(null, '', `#/c/${chat.id}`);
+            }
+            const {id, title, pinned, created, updated} = chat;
+            updateSummary({id, title, pinned, created, updated});
         }
-        history.replaceState(null, '', `#/c/${app.chat.id}`);
+    } finally {
+        preparing.delete(origin);
     }
-    const {id, messages} = app.chat;
-    if (replaceFrom) messages.splice(messages.findIndex(message => message.id === replaceFrom));
-    messages.push({id: 'pending', role: 'user', content: text, pending: true});
+    const {id, messages} = chat;
+    const previous = messages.slice();
+    if (replaceFrom) {
+        const index = messages.findIndex(message => message.id === replaceFrom);
+        if (index < 0) return false;
+        messages.splice(index);
+    }
+    const pending = {id: 'pending', role: 'user', content: text, pending: true};
+    messages.push(pending);
     const done = follow(id, 'POST', `/chats/${id}/messages`, {text, mode, replace_from: replaceFrom ?? null});
     const run = app.runs.get(id);
-    drawThread();
-    drawComposer();
+    if (app.chat?.id === id) {
+        drawThread();
+        drawComposer();
+    }
     if (!await done && !run.saved) {
-        // The server did not take the question: give the text back.
-        if (app.chat?.id !== id) app.drafts.set(id, text);
-        else if (input() && !input().value) {
-            input().value = text;
-            resize();
+        // A successful transcript reload replaces the optimistic message already.
+        if (app.chat?.id === id) {
+            if (app.chat.messages.includes(pending)) {
+                app.chat.messages = previous;
+                drawThread();
+            }
+            if (input() && !input().value) {
+                input().value = text;
+                resize();
+            }
+        } else if (!app.drafts.get(id)) {
+            app.drafts.set(id, text);
         }
     }
     return true;
@@ -1094,7 +1078,8 @@ function composerKeys(event) {
 }
 
 async function submitInput() {
-    if (app.runs.has(app.chat?.id)) return;
+    const key = app.chat?.id ?? '';
+    if (app.runs.has(key) || preparing.has(key)) return;
     const {tool} = app;
     let text = input().value.trim();
     const typed = text;
@@ -1115,68 +1100,23 @@ async function submitInput() {
     if (chosen.length) text = sourceQuery(chosen, text);
     if (!text) return;
     if (text.length > MAX_LENGTH) return toast(t('The message is too long'), 'error');
-    const key = app.chat?.id ?? '';
     const field = $('tool-field')?.value;
     input().value = '';
     app.drafts.delete(key);
     app.tool = tool?.stays ? tool : null;
     if (!await send(text)) {
         // Nothing was sent: give the text back.
+        if ((app.chat?.id ?? '') !== key) {
+            if (!app.drafts.get(key)) app.drafts.set(key, tool ? text : typed);
+            return;
+        }
+        if (!input() || input().value) return;
         app.tool = tool;
+        app.drafts.set(key, tool ? text : typed);
         input().value = typed;
         drawComposer();
         if (field && $('tool-field')) $('tool-field').value = field;
     }
-}
-
-// ---------- command palette ----------
-
-function palette() {
-    if (document.querySelector('dialog[open]')) return;
-    const dialog = openDialog(t('Search actions and chats'), {size: 'palette'});
-    const list = h('div', {class: 'palette-list', role: 'listbox'});
-    let entries = [];
-    let index = 0;
-    const draw = () => {
-        const text = field.value.trim();
-        const found = search(actions(app), text, t).map(action => ({icon: action.icon, label: t(action.label), hint: action.hint && t(action.hint), keys: action.keys, run: () => action.run()}));
-        const tools = RESEARCH.filter(tool => app.state.can_write && t(tool.label).toLowerCase().includes(text.toLowerCase()))
-            .map(tool => ({icon: tool.icon, label: t(tool.label), hint: t(tool.hint), run: () => app.useTool(tool)}));
-        const chats = app.chats.filter(chat => chat.title.toLowerCase().includes(text.toLowerCase())).slice(0, text ? 20 : 5)
-            .map(chat => ({icon: 'chat', label: chat.title || t('New chat'), run: () => { location.hash = `#/c/${chat.id}`; }}));
-        entries = [...found, ...tools, ...chats];
-        index = Math.min(index, Math.max(0, entries.length - 1));
-        const group = (label, items, offset) => items.length > 0 && [h('div', {class: 'menu-heading'}, label), items.map((entry, position) => h('button', {
-            type: 'button', role: 'option', 'aria-selected': String(offset + position === index), onclick: () => pick(entry),
-        }, icon(entry.icon), h('span', {}, entry.label, entry.hint && h('small', {}, entry.hint)), entry.keys && h('kbd', {}, entry.keys)))];
-        list.replaceChildren(...[group(t('Actions'), found, 0), group(t('Research'), tools, found.length), group(t('Chats'), chats, found.length + tools.length)]
-            .flat(2).filter(Boolean));
-        if (!entries.length) list.append(h('p', {class: 'muted empty'}, t('Nothing found')));
-        list.querySelector('[aria-selected="true"]')?.scrollIntoView({block: 'nearest'});
-    };
-    const pick = async entry => {
-        dialog.close();
-        await dialog.closed;
-        entry?.run();
-    };
-    const field = h('input', {type: 'search', class: 'palette-input', placeholder: t('Search actions and chats'), 'aria-label': t('Search actions and chats'),
-        oninput: () => { index = 0; draw(); },
-        onkeydown: event => {
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                index = (index + (event.key === 'ArrowDown' ? 1 : -1) + entries.length) % Math.max(1, entries.length);
-                draw();
-            } else if (event.key === 'Enter') {
-                event.preventDefault();
-                if (entries[index]) pick(entries[index]);
-            } else if (event.key === 'Escape') {
-                event.preventDefault(); // a search field would only empty itself
-                dialog.close();
-            }
-        }});
-    dialog.body.append(field, list);
-    draw();
-    field.focus();
 }
 
 // ---------- start ----------
@@ -1184,7 +1124,7 @@ function palette() {
 addEventListener('keydown', event => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (key === 'k') { event.preventDefault(); palette(); }
+    if (key === 'k') { event.preventDefault(); palette(app); }
     else if (document.querySelector('dialog[open]')) return;
     else if (key === ',') { event.preventDefault(); app.settings(); }
     else if (key === 'o' && event.shiftKey) { event.preventDefault(); app.newChat(); }
@@ -1249,7 +1189,8 @@ document.addEventListener('visibilitychange', () => {
 
 const chatFromUrl = () => /^#\/c\/([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null;
 addEventListener('hashchange', () => {
-    if (chatFromUrl() !== (app.chat?.id ?? null)) openChat(chatFromUrl());
+    const id = chatFromUrl();
+    if ($('thread').classList.contains('opening') || id !== (app.chat?.id ?? null)) openChat(id);
 });
 $('scrim').addEventListener('click', () => { toggleSidebarOnPhone(); document.body.classList.remove('sources-drawer'); });
 
@@ -1258,7 +1199,7 @@ const watchScroll = () => { scrollFrame ||= requestAnimationFrame(updateJump); }
 function updateJump() {
     scrollFrame = 0;
     const thread = $('thread');
-    document.body.classList.toggle('scrolled-up', app.hasMessages() && thread.scrollHeight - thread.scrollTop - thread.clientHeight > 200);
+    document.body.classList.toggle('scrolled-up', app.hasMessages() && fromEnd(thread) > 200);
 }
 $('thread').addEventListener('scroll', watchScroll, {passive: true});
 new MutationObserver(watchScroll).observe($('thread'), {childList: true, subtree: true});

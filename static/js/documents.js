@@ -14,7 +14,8 @@ const encoder = new TextEncoder();
 /** Decode a text file, or explain why it cannot be used. */
 export function decodeText(bytes) {
     const head = String.fromCharCode(...bytes.subarray(0, 4));
-    if (head === '%PDF' || head.startsWith('PK') || bytes.subarray(0, 8000).includes(0)) {
+    if (head === '%PDF' || ['PK\x03\x04', 'PK\x05\x06', 'PK\x07\x08'].includes(head)
+        || bytes.subarray(0, 8000).includes(0)) {
         throw new Error(t('Only text files can be added, for example TXT, Markdown, CSV or HTML. Save PDF and Office files as text first.'));
     }
     let text;

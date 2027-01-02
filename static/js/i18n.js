@@ -33,6 +33,7 @@ export const DE = {
     'Only Ollama models can be unloaded': 'Nur Ollama-Modelle lassen sich entladen',
     'config.json was changed on disk. Restart the agent to load it, then try again.': 'config.json wurde auf dem Server geändert. Starte den Agenten neu, um sie zu laden, und versuche es dann erneut.',
     'The agent could not start with these settings. The previous ones were restored.': 'Der Agent konnte mit diesen Einstellungen nicht starten. Die vorherigen wurden wiederhergestellt.',
+    'The previous agent is still running. Check config.json on the host before restarting.': 'Der bisherige Agent läuft weiter. Prüfe vor dem Neustart die config.json auf dem Server.',
     'The restart failed. The previous agent keeps running.': 'Der Neustart ist fehlgeschlagen. Der bisherige Agent läuft weiter.',
     'Wrong arguments for this command': 'Falsche Argumente für diesen Befehl', 'The plugin command failed': 'Der Plugin-Befehl ist fehlgeschlagen',
     'Failed to load plugin. Ensure it is enabled in config.json with a matching sha256.': 'Das Plugin wurde nicht geladen. Es muss in config.json mit passender sha256 freigegeben sein.',

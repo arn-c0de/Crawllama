@@ -4,7 +4,8 @@ import {copyText, h, icon, webHref} from './dom.js';
 import {t} from './i18n.js';
 
 const INLINE = new RegExp([
-    /(?<code>(?<ticks>`+)(?<codeText>[^]*?[^`])\k<ticks>(?!`))/,
+    // The opening run is taken whole: trying every shorter one takes cubic time on a long row of backticks.
+    /(?<code>(?<!(?<!\\)`)(?<ticks>`+)(?!`)(?<codeText>[^]*?[^`])\k<ticks>(?!`))/,
     /(?<link>!?\[(?<label>(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\((?<href>[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\))/,
     /(?<cite>\[\d{1,3}(?:\s*,\s*\d{1,3})*\])/,
     /(?<url>https?:\/\/[^\s<>"'`]+)/,
@@ -53,9 +54,11 @@ function lineBreaks(text) {
 }
 
 /** Numbers cited in *text* like [1] or [2, 3], not those inside code or links. */
-export function citedNumbers(text) {
+export function citedNumbers(text, depth = 0) {
+    // As deep as inline() draws: below that a citation stays text.
+    if (depth > 6) return [];
     return [...text.matchAll(INLINE)].flatMap(({groups: g}) => g.cite ? g.cite.match(/\d+/g).map(Number)
-        : citedNumbers(g.strongText ?? g.strongAlt ?? g.emText ?? g.emAlt ?? ''));
+        : citedNumbers(g.strongText ?? g.strongAlt ?? g.emText ?? g.emAlt ?? '', depth + 1));
 }
 
 function citation(text, sources) {
@@ -105,11 +108,12 @@ function blocks(lines, options, depth) {
         if (!line.trim()) {
             index += 1;
         } else if ((match = FENCE.exec(line))) {
-            const [, , fence, language] = match;
+            const [, indent, fence, language] = match;
             const code = [];
             index += 1;
             while (index < lines.length && !(lines[index].trim().startsWith(fence) && !lines[index].trim().slice(fence.length).replaceAll(fence[0], ''))) {
-                code.push(lines[index]);
+                // The indentation of the fence, as under "1. ", is not part of the code.
+                code.push(lines[index].replace(new RegExp(`^ {0,${indent.length}}`), ''));
                 index += 1;
             }
             index += 1;

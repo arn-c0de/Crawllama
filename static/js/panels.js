@@ -258,6 +258,12 @@ function about(app) {
 
 // ---------- model ----------
 
+/** Is *name* the model in use? Ollama lists "qwen3" as "qwen3:latest". */
+export function isCurrentModel(name, info) {
+    const tagged = model => model.split('/').pop().includes(':') ? model : `${model}:latest`;
+    return info.provider === 'ollama' ? tagged(name) === tagged(info.model) : name === info.model;
+}
+
 export async function switchModel(app, model, provider) {
     try {
         await busy(t('Switching to {model}', {model}), () => api.post('/webui/model', {model, provider}));
@@ -277,7 +283,6 @@ export async function modelDialog(app, wanted = '') {
     await fill(dialog.body, async () => {
         const info = await api.get('/webui/models');
         const choose = async (model, provider) => { dialog.close(); await switchModel(app, model, provider); };
-        const tagged = name => name.split('/').pop().includes(':') ? name : `${name}:latest`;
         return info.providers.map(provider => {
             const local = provider.name === 'ollama';
             const active = provider.name === info.provider;
@@ -291,7 +296,7 @@ export async function modelDialog(app, wanted = '') {
                 local && !info.error && !names.length && h('p', {class: 'notice'}, t('No Ollama models installed. Run: ollama pull {model}', {model: provider.default_model})),
                 !provider.ready && h('p', {class: 'muted'}, t('Needs {name} in the .env file on the server.', {name: provider.api_key_env})),
                 provider.ready && h('div', {class: 'model-list'}, names.map(name => {
-                    const current = active && (local ? tagged(name) === tagged(info.model) : name === info.model);
+                    const current = active && isCurrentModel(name, info);
                     return h('button', {type: 'button', class: 'model', 'aria-pressed': String(current), disabled: current, onclick: () => choose(name, provider.name)},
                         h('span', {}, name), current && icon('check'));
                 })),
@@ -318,11 +323,16 @@ export async function exportMemory() {
     } catch (error) { toast(error.message, 'error'); }
 }
 
+/** Delete the entries of a *category*, or only *value*. The server reports a refusal in its reply. */
+export async function forgetMemory(category, value) {
+    const result = await api.delete('/memory/forget', {category, value});
+    if (result.status !== 'success') throw new Error(t(result.message));
+}
+
 export async function clearMemory() {
     if (!await confirmDialog(t('Clear memory?'), t('All saved emails, numbers, domains and notes are deleted. This cannot be undone.'), t('Clear memory'))) return false;
     try {
-        const result = await api.delete('/memory/forget', {category: 'all'});
-        if (result.status !== 'success') throw new Error(t(result.message));
+        await forgetMemory('all');
         toast(t('Memory cleared'));
         return true;
     } catch (error) {
@@ -364,8 +374,7 @@ export async function memory(app) {
     async function forget(singular, entry, label) {
         if (!entry && !await confirmDialog(t('Delete all entries?'), label, t('Delete all'))) return;
         try {
-            const result = await api.delete('/memory/forget', {category: singular, value: entry});
-            if (result.status !== 'success') throw new Error(t(result.message));
+            await forgetMemory(singular, entry);
         } catch (error) { toast(error.message, 'error'); }
         await load();
     }
