@@ -104,7 +104,8 @@ class PluginManager:
                     raise PluginError(f"dependency '{dependency}' could not be loaded ({reason})")
 
             if auto_initialize:
-                instance.initialize(dict(plugin_config))
+                # verified_plugin_source() has refused anything but an enabled dict.
+                instance.initialize(dict(plugin_config or {}))
 
         except Exception as e:
             self._load_errors[plugin_name] = f"{type(e).__name__}: {e}"

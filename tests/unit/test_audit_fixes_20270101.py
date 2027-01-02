@@ -368,15 +368,22 @@ def test_adaptive_endpoint_keeps_osint_and_references_on_the_search_agent(monkey
 
     from api import runtime
     from api.models import AdaptiveQueryRequest
-    from api.routers.query import _direct_answer
+    from api.routers.query import _adaptive_answer
 
     agent = SimpleNamespace(
         enable_web=True, query=lambda *_a, **_k: "answer",
         tools_flow=SimpleNamespace(check_company_osint_intent=lambda _q: False),
     )
+    processor = Mock()
     monkeypatch.setattr(runtime, "agent", agent)
-    result = _direct_answer(AdaptiveQueryRequest(query=query, use_tools=use_tools))
-    assert (result and result["strategy"]["complexity"]) == direct
+    monkeypatch.setattr(runtime, "adaptive_query_processor", processor)
+    result = _adaptive_answer(AdaptiveQueryRequest(query=query, use_tools=use_tools))
+    if direct is None:
+        assert result is processor.process_query.return_value
+        assert processor.process_query.call_args.kwargs.get("use_tools", True) is use_tools
+    else:
+        assert result["strategy"]["complexity"] == direct
+        processor.process_query.assert_not_called()
 
 
 def test_cloud_network_accepts_a_numeric_as():

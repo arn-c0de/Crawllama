@@ -28,13 +28,6 @@ class SourceType(str, Enum):
 
 
 @dataclass
-class SourceHealth:
-    available: bool
-    last_error: str | None = None
-    response_time_ms: int | None = None
-
-
-@dataclass
 class BreachResult:
     name: str
     title: str
@@ -161,17 +154,6 @@ class BreachSource(ABC):
             time.sleep(self.rate_limit_delay)
         return response if self._response_ok(response) else None
 
-    def health_check(self) -> SourceHealth:
-        """Check source health. Never raises; returns unavailable on error."""
-        try:
-            return self._health_check()
-        except Exception as exc:
-            logger.debug(f"Health check failed for '{self.name}': {exc}")
-            return SourceHealth(available=False, last_error=str(exc))
-
     @abstractmethod
     def _query(self, email: str) -> list[BreachResult]:
         raise NotImplementedError
-
-    def _health_check(self) -> SourceHealth:
-        return SourceHealth(available=True)

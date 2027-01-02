@@ -1,5 +1,5 @@
 """Tests for SocialIntelligence networking behavior (robots.txt caching)."""
-import time
+import asyncio
 
 import requests
 
@@ -64,7 +64,7 @@ class TestRobotsCache:
         intel._robots.fetch = _FakeFetcher()
 
         await intel._check_robots_permission("https://example.com/alice")
-        time.sleep(0.02)
+        await asyncio.sleep(0.02)
         await intel._check_robots_permission("https://example.com/bob")
         assert intel._robots.fetch.calls == 2
 

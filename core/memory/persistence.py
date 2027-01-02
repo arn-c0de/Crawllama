@@ -1,11 +1,12 @@
 """Atomic persistence and version checks for memory stores."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from typing import Any, Concatenate, ParamSpec, TypeVar
 from uuid import uuid4
 
 from utils.logger import Logger
@@ -17,6 +18,7 @@ from utils.private_files import (
     write_private_json,
 )
 
+from ._host import StoreHost
 from .constants import CATEGORIES, now_iso
 from .validation import validate_memory_data
 
@@ -40,23 +42,30 @@ def memory_writes_allowed() -> bool:
     return _memory_writes.get()
 
 
-def serialized_update(method):
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_Store = TypeVar("_Store", bound=StoreHost)
+
+
+def serialized_update(
+    method: Callable[Concatenate[_Store, _P], _R],
+) -> Callable[Concatenate[_Store, _P], _R]:
     """Keep reading the current snapshot, checking quotas and committing together."""
     @wraps(method)
-    def locked(self, *args, **kwargs):
+    def locked(self: _Store, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         with self._write_lock:
             return method(self, *args, **kwargs)
 
     return locked
 
 
-class PersistenceMixin:
+class PersistenceMixin(StoreHost):
     """Mixin providing disk persistence for memory data."""
 
     _file_revision: FileRevision | None = None
 
     @staticmethod
-    def _default_data():
+    def _default_data() -> dict[str, Any]:
         """Return the default empty data structure."""
         return {**{category: [] for category in CATEGORIES}, "created_at": None, "last_updated": None}
 
@@ -79,7 +88,6 @@ class PersistenceMixin:
                 if not memory_writes_allowed():
                     raise OSError("Could not load memory store") from None
                 # The writer may have completed a repair since the first read.
-                pass
 
         if not memory_writes_allowed():
             return
@@ -130,7 +138,7 @@ class PersistenceMixin:
         os.replace(self.memory_file, backup)
         logger.warning("Corrupt memory file preserved before reinitialization")
 
-    def _write_data(self, path, data: dict | None = None) -> FileRevision:
+    def _write_data(self, path: str | Path, data: dict | None = None) -> FileRevision:
         """Write a staged update or export the committed store."""
         payload = self.data if data is None else data
         if Path(path).absolute() == Path(self.memory_file).absolute():

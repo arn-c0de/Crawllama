@@ -74,8 +74,8 @@ class DeHashedBreachSource(BreachSource):
             return []
 
         result_count = results_match.group(1)
-        metadata = {"requires_login": True}
-        if soup.find_all(string=re.compile(r"password", re.I)):
+        metadata: dict[str, object] = {"requires_login": True}
+        if soup.find_all(string=re.compile(r"password", re.IGNORECASE)):
             metadata["has_password_data"] = True
 
         return [

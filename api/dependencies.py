@@ -259,27 +259,26 @@ def verify_csrf_token(
     return x_csrf_token
 
 
-def verify_role(required_role: Role):
-    """Create a dependency that verifies user has required role.
-    
-    Args:
-        required_role: Minimum role required for access
-        
-    Returns:
-        A FastAPI dependency function
-    """
-    def role_checker(request: Request, api_key: str = Depends(verify_api_key)) -> str:
+class _RoleChecker:
+    """Dependency that lets a request through only with ``required_role`` or above."""
+
+    def __init__(self, required_role: Role) -> None:
+        #: read by the route-authorization test to see what each route demands
+        self.required_role = required_role
+
+    def __call__(self, request: Request, api_key: str = Depends(verify_api_key)) -> str:
         """Check if user has required role.
-        
+
         Args:
             api_key: Authenticated API key
-            
+
         Returns:
             The API key if authorized
-            
+
         Raises:
             HTTPException: If user lacks required permissions
         """
+        required_role = self.required_role
         # Skip in DEV_MODE — but only for loopback clients
         if _dev_bypass_allowed(request):
             return api_key
@@ -302,10 +301,20 @@ def verify_role(required_role: Role):
                 detail=f"Insufficient permissions. This endpoint requires {required_role.value} role. "
                        f"Your role: {user_role.value}"
             )
-        
+
         return api_key
-    
-    return role_checker
+
+
+def verify_role(required_role: Role) -> _RoleChecker:
+    """Create a dependency that verifies user has required role.
+
+    Args:
+        required_role: Minimum role required for access
+
+    Returns:
+        A FastAPI dependency
+    """
+    return _RoleChecker(required_role)
 
 
 class DistributedRateLimitExceeded(HTTPException):
@@ -320,7 +329,13 @@ class DistributedRateLimitExceeded(HTTPException):
 
 
 async def check_rate_limit(request: Request, response: Response, api_key: str = Depends(verify_api_key)):
-    """Apply the authenticated account's quotas, including across key rotations."""
+    """Apply the authenticated account's quotas, including across key rotations.
+
+    Two limits apply on purpose: ``RATE_LIMIT`` per principal over all
+    endpoints in this process, then, with Redis, the stricter per-endpoint
+    limit shared by all workers. The first needs no Redis and still holds
+    when Redis is down; the second caps expensive endpoints.
+    """
     if _dev_bypass_allowed(request):
         identity = f"ip:{client_ip(request)}"
     else:

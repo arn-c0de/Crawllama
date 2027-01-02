@@ -29,6 +29,7 @@ from core.agent.intents import session_route
 from core.agent.privacy_guard import is_private_person_lookup
 from core.agent.session import SessionManager
 from core.agent.session_checkpoint import session_checkpoint
+from core.llm_protocol import LLMClient
 from core.robustness import MAX_QUERY_LENGTH, normalize_query_text
 
 logger = logging.getLogger(__name__)
@@ -371,11 +372,10 @@ class AdaptiveQueryProcessor:
 
 
 def initialize_adaptive_system(
-    llm,
+    llm: LLMClient,
     agent,
     multihop_agent,
     system_monitor=None,
-    performance_tracker=None
 ) -> tuple:
     """
     Initialize the adaptive hopping system.
@@ -385,7 +385,6 @@ def initialize_adaptive_system(
         agent: SearchAgent instance
         multihop_agent: MultiHopReasoningAgent instance
         system_monitor: Optional system monitor
-        performance_tracker: Optional performance tracker
 
     Returns:
         Tuple of (adaptive_manager, query_processor)
@@ -398,7 +397,6 @@ def initialize_adaptive_system(
         llm=llm,
         config=config,
         system_monitor=system_monitor,
-        performance_tracker=performance_tracker
     )
 
     # Initialize query processor

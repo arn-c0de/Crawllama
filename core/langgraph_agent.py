@@ -4,6 +4,7 @@ from enum import Enum
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from core.agent.answers import is_usable_answer, multihop_failure
 from core.agent.followups import has_reference
@@ -202,7 +203,7 @@ class MultiHopReasoningAgent:
         )
         return truncated
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self) -> CompiledStateGraph:
         """
         Build the LangGraph workflow for multi-hop reasoning.
 

@@ -111,9 +111,8 @@ def check_performance_tracker():
             print(f"   Average: {stats.avg_duration_ms:.0f}ms")
             print(f"   P95: {stats.p95_duration_ms:.0f}ms")
             return True
-        else:
-            print("❌ Performance tracking failed")
-            return False
+        print("❌ Performance tracking failed")
+        return False
         
     except Exception as e:
         print(f"❌ Performance tracker failed: {e}")
@@ -190,9 +189,8 @@ def check_decorator():
             print(f"   Tracked calls: {stats.count}")
             print(f"   Average time: {stats.avg_duration_ms:.0f}ms")
             return True
-        else:
-            print("❌ Decorator tracking failed")
-            return False
+        print("❌ Decorator tracking failed")
+        return False
         
     except Exception as e:
         print(f"❌ Decorator test failed: {e}")
@@ -216,9 +214,8 @@ def check_integration():
             print("✅ Integration context working")
             print(f"   Latest metrics available: CPU={metrics.cpu_percent:.1f}%")
             return True
-        else:
-            print("❌ Integration context failed")
-            return False
+        print("❌ Integration context failed")
+        return False
         
     except Exception as e:
         print(f"❌ Integration test failed: {e}")
@@ -295,9 +292,8 @@ def main():
     if passed == total:
         print("\n🎉 All tests passed! Health monitoring is working correctly.")
         return 0
-    else:
-        print(f"\n⚠️  {total - passed} test(s) failed. Please check the output above.")
-        return 1
+    print(f"\n⚠️  {total - passed} test(s) failed. Please check the output above.")
+    return 1
 
 
 if __name__ == "__main__":

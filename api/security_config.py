@@ -29,7 +29,7 @@ def is_dev_mode() -> bool:
 
 
 # Security: Load API key from environment or generate temporary one
-API_KEY = os.getenv("CRAWLLAMA_API_KEY", None)
+API_KEY: str = os.getenv("CRAWLLAMA_API_KEY", "")
 API_KEY_EPHEMERAL = not API_KEY
 if API_KEY_EPHEMERAL:
     API_KEY = secrets.token_urlsafe(32)
@@ -39,7 +39,8 @@ if API_KEY_EPHEMERAL:
     logger.warning("Retrieve the temporary key via /dev/api-key endpoint (only available in DEV_MODE)")
 
 # Security: HMAC secret for rate limiting (cryptographically secure hashing)
-RATE_LIMIT_SECRET = os.getenv("RATE_LIMIT_SECRET", None)
+# Always bytes: an environment value is encoded, a missing one is generated.
+RATE_LIMIT_SECRET: bytes = os.getenv("RATE_LIMIT_SECRET", "").encode("utf-8")
 # Track whether the secret is ephemeral (regenerated each start). An ephemeral
 # secret silently invalidates all previously issued managed API-key hashes after
 # a restart, so it must never be used in production (enforced at startup below).
@@ -48,9 +49,6 @@ if not RATE_LIMIT_SECRET:
     RATE_LIMIT_SECRET = secrets.token_bytes(32)  # 256-bit secret
     logger.warning("No RATE_LIMIT_SECRET set. Generated temporary secret for this session.")
     logger.warning("Set RATE_LIMIT_SECRET in .env for consistent rate limiting across restarts.")
-elif isinstance(RATE_LIMIT_SECRET, str):
-    # Convert string to bytes if loaded from env
-    RATE_LIMIT_SECRET = RATE_LIMIT_SECRET.encode('utf-8')
 
 RATE_LIMIT = int(os.getenv("RATE_LIMIT", "60"))  # requests per minute
 # Per-IP cap on FAILED authentication attempts per minute. Unlike the per-principal

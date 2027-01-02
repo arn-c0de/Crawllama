@@ -122,7 +122,7 @@ def _domain_trust_score(url: str) -> float:
         return 0.0
 
     score = 0.0
-    if host.endswith(".gov") or host.endswith(".gov.uk"):
+    if host.endswith((".gov", ".gov.uk")):
         score += 1.2
     if host.endswith(".edu"):
         score += 1.0

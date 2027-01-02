@@ -54,7 +54,7 @@ def test_index_error_is_distinct_from_no_hits_and_does_not_leak(manager, error, 
     assert manager.search("query") == []
     registry = ToolRegistry()
     registry.rag_manager = manager
-    flow = ToolsFlow(SimpleNamespace(tools=registry.get_tools(), _is_prompt_injection_attempt=lambda q: False))
+    flow = ToolsFlow(SimpleNamespace(tools=registry.get_tools()))
     flow.generate_final_answer = Mock()
     result = flow.query_with_tools("Find my files")
     assert result == expected

@@ -131,13 +131,13 @@ async def test_both_entry_points_hand_over_the_previous_turn(sessions):
     turn = {"query": "Wer ist Kanzler?", "response": "Merz"}
     graph = runtime.multihop_agent
     graph.query.return_value = {"answer": "ok"}
-    runtime.agent._depends_on_conversation = lambda query: True
+    runtime.agent.depends_on_conversation = lambda query: True
     await query_endpoint(QueryRequest(query="Was verdient er?", use_multihop=True), "alice")
     assert graph.query.call_args.kwargs["previous_turn"] == turn
 
     session.clear_state()
     session.record_history("Wer ist Kanzler?", "Merz", 100)
-    agent = SimpleNamespace(session=session, query=Mock(), _depends_on_conversation=lambda query: True)
+    agent = SimpleNamespace(session=session, query=Mock(), depends_on_conversation=lambda query: True)
     AdaptiveQueryProcessor(agent, graph, AdaptiveHopManager(llm=None)).process_query(
         "Was verdient er?", force_complexity="high"
     )
@@ -154,7 +154,16 @@ def test_simple_looking_reference_may_use_tools(tmp_path, question, history, too
     if history:
         session.record_history("Wer ist Kanzler?", "Merz", 100)
     agent = SimpleNamespace(
-        session=session, query=Mock(return_value="answer"), _depends_on_conversation=lambda query: history)
+        session=session, query=Mock(return_value="answer"), depends_on_conversation=lambda query: history)
     manager = AdaptiveHopManager(llm=Mock(generate=Mock(return_value="LOW")))
     AdaptiveQueryProcessor(agent, None, manager).process_query(question, enable_escalation=False)
     agent.query.assert_called_once_with(question, use_tools=tools)
+
+
+def test_agent_session_restores_the_previous_session_after_an_error():
+    default, other = object(), object()
+    agent = SimpleNamespace(session=default)
+    with pytest.raises(RuntimeError), runtime.agent_session(agent, other):
+        assert agent.session is other
+        raise RuntimeError
+    assert agent.session is default

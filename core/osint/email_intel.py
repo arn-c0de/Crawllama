@@ -13,15 +13,16 @@ Provides:
 import logging
 import math
 import re
+from typing import Any
 
 from core.osint._common import (
     DNS_ATTEMPT_TIMEOUT,
     DNS_TIMEOUT,
     classify_severity,
-    section_header,
     tor_blocks_local_lookup,
     weighted_confidence,
 )
+from core.osint.formatting import format_email_intelligence
 from core.osint.sources import BreachManagerMixin, any_source_answered
 from utils.parallel_search import parallel_map
 from utils.validators import resolve_public_addresses, sanitize_for_logging
@@ -47,8 +48,6 @@ _BREACH_SEVERITY_LADDER = (
     ((5, 3), 'medium'),
     ((10, math.inf), 'high'),
 )
-
-_BREACH_REPORT_WIDTH = 60
 
 
 class EmailIntelligence(BreachManagerMixin):
@@ -92,7 +91,7 @@ class EmailIntelligence(BreachManagerMixin):
         """
         logger.info(f"Analyzing email: {sanitize_for_logging(email, 'email')}")
 
-        results = {
+        results: dict[str, Any] = {
             'email': email,
             'valid': False,
             'domain': '',
@@ -133,6 +132,14 @@ class EmailIntelligence(BreachManagerMixin):
 
         logger.info(f"Email analysis complete: {sanitize_for_logging(email, 'email')} (confidence: {results['confidence']:.2f})")
         return results
+
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point."""
+        return self.analyze_email(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return "\n".join(format_email_intelligence(result))
 
     def validate_syntax(self, email: str) -> bool:
         """
@@ -364,7 +371,7 @@ class EmailIntelligence(BreachManagerMixin):
         """
         logger.info(f"Checking data breaches for: {sanitize_for_logging(email, 'email')}")
 
-        results = {
+        results: dict[str, Any] = {
             'email': email,
             'pwned': False,
             'breach_count': 0,
@@ -470,53 +477,6 @@ class EmailIntelligence(BreachManagerMixin):
 
         return recommendations
 
-    def generate_breach_report(self, email: str) -> str:
-        """
-        Generate a human-readable breach report.
-
-        Args:
-            email: Email address
-
-        Returns:
-            Formatted report string
-        """
-        results = self.check_data_breaches(email)
-
-        width = _BREACH_REPORT_WIDTH
-        rule = '=' * width
-
-        lines = ["", *section_header(f"Data Breach Report for: {email}", width), ""]
-
-        if results['pwned']:
-            lines.append("⚠️  STATUS: COMPROMISED")
-            lines.append(f"    Breach Count: {results['breach_count']}")
-            lines.append(f"    Paste Count: {results['paste_count']}")
-            lines.append(f"    Severity: {results['severity'].upper()}")
-            if results['last_breach']:
-                lines.append(f"    Last Breach: {results['last_breach']}")
-        elif results.get('inconclusive'):
-            lines.append("❔ STATUS: UNKNOWN")
-            lines.append("    No breach source could be queried")
-        elif results.get('sources_failed'):
-            lines.append("❔ STATUS: NO HITS, BUT INCOMPLETE")
-            lines.append(f"    Not answered: {', '.join(results['sources_failed'])}")
-        else:
-            lines.append("✅ STATUS: CLEAN")
-            lines.append("    No breaches found in public databases")
-
-        lines += ["", *section_header("RECOMMENDATIONS:", width)]
-        lines.extend(f"  {rec}" for rec in results['recommendations'])
-
-        lines += [
-            "",
-            rule,
-            "Note: This check uses public breach databases.",
-            "Always use strong, unique passwords and enable 2FA.",
-            rule,
-        ]
-
-        return "\n".join(lines) + "\n"
-
     def _calculate_confidence(self, results: dict) -> float:
         """
         Calculate confidence score for email analysis.
@@ -532,77 +492,3 @@ class EmailIntelligence(BreachManagerMixin):
             (results['domain_exists'], 0.4),     # domain has MX records
             (not results['disposable'], 0.3),
         ])
-
-    def search_email_online(self, email: str, max_results: int = 5) -> list[dict]:
-        """
-        Search for email address across common platforms.
-
-        Args:
-            email: Email address
-            max_results: Maximum results to return
-
-        Returns:
-            List of found profiles/mentions
-
-        Note:
-            This is a placeholder. Full implementation requires:
-            - API integrations (GitHub, LinkedIn, etc.)
-            - Proper rate limiting
-            - Authentication where needed
-        """
-        logger.info(f"Searching online for: {sanitize_for_logging(email, 'email')}")
-
-        results = []
-
-        # Placeholder for future implementation
-        # Would search:
-        # - GitHub: https://github.com/search?q={email}
-        # - LinkedIn: (requires API)
-        # - Twitter/X: (requires API)
-        # - Various paste sites (respecting robots.txt)
-
-        logger.warning("Online search not yet implemented (requires API integrations)")
-
-        return results
-
-    def find_company_pattern(self, emails: list[str]) -> str | None:
-        """
-        Analyze multiple emails to find company email pattern.
-
-        Args:
-            emails: List of emails from same company
-
-        Returns:
-            Pattern string or None
-
-        Example:
-            >>> intel = EmailIntelligence()
-            >>> pattern = intel.find_company_pattern([
-            ...     'john.doe@company.com',
-            ...     'jane.smith@company.com'
-            ... ])
-            >>> pattern
-            '{first}.{last}@company.com'
-        """
-        if len(emails) < 2:
-            return None
-
-        # Extract common domain
-        domains = [self.extract_parts(e)[1] for e in emails if self.validate_syntax(e)]
-        if not domains:
-            return None
-
-        # Most common domain
-        domain = max(set(domains), key=domains.count)
-
-        # Analyze username patterns
-        usernames = [self.extract_parts(e)[0] for e in emails
-                    if self.validate_syntax(e) and self.extract_parts(e)[1] == domain]
-
-        # Check for common patterns
-        if all('.' in u for u in usernames):
-            return f"{{first}}.{{last}}@{domain}"
-        elif all('_' in u for u in usernames):
-            return f"{{first}}_{{last}}@{domain}"
-        else:
-            return f"{{firstlast}}@{domain}"

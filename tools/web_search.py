@@ -235,7 +235,6 @@ def _promote_domain_matches(
         return results
 
     promoted: list[dict[str, str]] = []
-    remaining: list[dict[str, str]] = []
     promoted_urls = set()
 
     for domain in domains:
@@ -251,12 +250,10 @@ def _promote_domain_matches(
                 if promoted_count >= max_promoted_per_domain:
                     break
 
-    for result in results:
-        url = (result.get("url") or "").strip()
-        if not url or url in promoted_urls:
-            continue
-        remaining.append(result)
-
+    remaining = [
+        result for result in results
+        if (url := (result.get("url") or "").strip()) and url not in promoted_urls
+    ]
     return promoted + remaining
 
 

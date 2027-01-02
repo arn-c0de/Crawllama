@@ -127,7 +127,8 @@ def tool_span(name: str, tool_input: Any = "") -> Iterator[dict[str, Any]]:
     if _sink.get() is None:
         yield {}
         return
-    emit("tool.started", **{"gen_ai.tool.name": name, "arena.input_digest": digest(tool_input)})
+    started: dict[str, Any] = {"gen_ai.tool.name": name, "arena.input_digest": digest(tool_input)}
+    emit("tool.started", **started)
     with span("tool.completed", **{"gen_ai.tool.name": name}) as attrs:
         yield attrs
 

@@ -10,7 +10,7 @@ import requests
 
 from utils.http_response import request_provider
 
-from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceHealth, SourceType
+from .base import SOURCE_USER_AGENT, BreachResult, BreachSource, SourceType
 
 logger = logging.getLogger("crawllama")
 
@@ -104,14 +104,3 @@ class HIBPBreachSource(BreachSource):
             source="HaveIBeenPwned"
         )
 
-    def _health_check(self) -> SourceHealth:
-        start = time.time()
-        try:
-            response = request_provider("HEAD", f"{_HIBP_API}/breaches", timeout=5)
-            elapsed = int((time.time() - start) * 1000)
-            available = response.status_code < 500
-            last_error = None if available else f"HTTP {response.status_code}"
-            return SourceHealth(available=available, last_error=last_error, response_time_ms=elapsed)
-        except Exception as exc:
-            elapsed = int((time.time() - start) * 1000)
-            return SourceHealth(available=False, last_error=str(exc), response_time_ms=elapsed)

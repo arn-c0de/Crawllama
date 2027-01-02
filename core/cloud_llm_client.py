@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from core import telemetry
+from core.llm_protocol import LLMClient
 from core.model_registry import (
     DEFAULT_OLLAMA_BASE_URL,
     claude_accepts_sampling_params,
@@ -82,17 +83,19 @@ def _emit_anthropic_usage(response: Any, request_model: str, started_ns: int) ->
 
 
 class BaseLLMClient(ABC):
-    """Abstract base class for LLM clients."""
+    """Abstract base class of the cloud clients.
+
+    Code that accepts any client, including Ollama, annotates it as
+    :class:`core.llm_protocol.LLMClient`.
+    """
 
     @abstractmethod
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
-        pass
 
     @abstractmethod
     def chat(self, messages: list, **kwargs) -> str:
         """Chat completion with message history."""
-        pass
 
 
 class _CloudSDKClient(BaseLLMClient):
@@ -179,7 +182,7 @@ class _CloudSDKClient(BaseLLMClient):
 class _OpenAICompatibleClient(_CloudSDKClient):
     """Chat-completions API shared by OpenAI and Groq."""
 
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
         messages = []
         if system_prompt:
@@ -238,7 +241,7 @@ class AnthropicClient(_CloudSDKClient):
     sdk_class = "Anthropic"
     default_model = default_model_for("anthropic")
 
-    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs) -> str:
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         """Generate completion from prompt."""
         messages = [{"role": "user", "content": prompt}]
         return self.chat(messages, system_prompt=system_prompt, **kwargs)
@@ -293,7 +296,7 @@ class AnthropicClient(_CloudSDKClient):
         return text, getattr(response, "stop_reason", None)
 
 
-def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:
+def get_llm_client(provider: str, **kwargs) -> LLMClient:
     """
     Factory function to get LLM client by provider name.
 
@@ -312,15 +315,14 @@ def get_llm_client(provider: str, **kwargs) -> BaseLLMClient:
 
     if provider == "openai":
         return OpenAIClient(**kwargs)
-    elif provider == "anthropic":
+    if provider == "anthropic":
         return AnthropicClient(**kwargs)
-    elif provider == "groq":
+    if provider == "groq":
         return GroqClient(**kwargs)
-    elif provider == "ollama":
+    if provider == "ollama":
         from core.llm_client import OllamaClient
         return OllamaClient(**kwargs)
-    else:
-        raise ValueError(f"Unknown provider: {provider}. Supported: openai, anthropic, groq, ollama")
+    raise ValueError(f"Unknown provider: {provider}. Supported: openai, anthropic, groq, ollama")
 
 
 def create_llm_client_from_config(
@@ -329,7 +331,7 @@ def create_llm_client_from_config(
     model: str | None = None,
     max_tokens: int | None = None,
     context_window: int | None = None,
-) -> BaseLLMClient:
+) -> LLMClient:
     """Create an Ollama or cloud LLM client from a config "llm" section.
 
     This is the single place that knows how to turn configuration into a
@@ -382,7 +384,7 @@ def create_llm_client_from_config(
     return get_llm_client(provider, **kwargs)
 
 
-def apply_hallucination_config(client: BaseLLMClient, config: dict[str, Any]) -> None:
+def apply_hallucination_config(client: LLMClient, config: dict[str, Any]) -> None:
     """Turn on answer checking if the "hallucination_detection" section enables it.
 
     Only the Ollama client has the check; cloud clients ignore the section.
@@ -400,7 +402,7 @@ def apply_hallucination_config(client: BaseLLMClient, config: dict[str, Any]) ->
 class BudgetedLLM(NamedTuple):
     """An LLM client together with the token budgets it was built with."""
 
-    client: BaseLLMClient
+    client: LLMClient
     provider: str  # as configured (not lower-cased)
     model_name: str
     context_window: int

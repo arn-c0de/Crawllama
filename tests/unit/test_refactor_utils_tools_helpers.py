@@ -97,6 +97,16 @@ def test_fetch_failure_dispatch_updates_circuit_breaker():
     assert "bug.example" not in fetcher.failed_domains
 
 
+def test_circuit_breaker_key_ignores_host_spelling_but_keeps_the_port():
+    fetcher = SafeFetcher(use_robots=False, use_rate_limiting=False, use_blacklist=False, use_proxy=False)
+
+    assert fetcher._get_domain("https://Example.COM./page") == "example.com"
+    assert fetcher._get_domain("https://user:secret@example.com/") == "example.com"
+    assert fetcher._get_domain("http://example.com:8080/") == "example.com:8080"
+    assert fetcher._get_domain("http://[::1]:99/") == "[::1]:99"
+    assert fetcher._get_domain("http://example.com:port/") == "example.com"
+
+
 def _api_response(body):
     response = Mock(status_code=200)
     response.json.return_value = body

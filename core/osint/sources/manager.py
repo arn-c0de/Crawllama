@@ -7,14 +7,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, SupportsInt
 
 from utils.private_files import open_private_regular
 from utils.rate_limiter import RateLimiter
 from utils.secure_hash import hmac_sha256_hex
 
 from ..compliance import OSINT_LOG_DIR
-from .base import BreachResult, BreachSource, SourceHealth
+from .base import BreachResult, BreachSource
 
 logger = logging.getLogger("crawllama")
 
@@ -141,7 +141,10 @@ class BreachManager:
 
             # Optional paste count support
             try:
-                paste_count += int(reply.paste_count or 0)
+                reported = reply.paste_count or 0
+                if not isinstance(reported, str | SupportsInt):
+                    raise TypeError("Expected a number")
+                paste_count += int(reported)
             except (TypeError, ValueError):
                 logger.debug(f"Invalid paste count reported by source '{source.name}'")
 
@@ -160,17 +163,6 @@ class BreachManager:
         if paste_count:
             response["paste_count"] = paste_count
         return response
-
-    def health_check_all(self) -> dict[str, dict[str, object]]:
-        results: dict[str, dict[str, object]] = {}
-        for name, source in self._sources.items():
-            health: SourceHealth = source.health_check()
-            results[name] = {
-                "available": health.available,
-                "last_error": health.last_error,
-                "response_time_ms": health.response_time_ms
-            }
-        return results
 
     def _log_source_query(self, source_name: str, email: str, result_count: int, success: bool) -> None:
         try:

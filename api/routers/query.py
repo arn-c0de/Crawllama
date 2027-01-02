@@ -16,7 +16,7 @@ from api.models import (
 from core.agent.answers import checked_multihop_result, conversation_args, record_multihop_answer
 from core.agent.constants import DEFAULT_HISTORY_CHARS
 from core.agent.intents import session_route
-from core.agent.routing import direct_search_result, is_osint_query
+from core.agent.routing import route_query
 
 logger = logging.getLogger("crawllama")
 
@@ -102,29 +102,26 @@ async def query_endpoint(request: QueryRequest, principal_id: str = Depends(get_
         )
 
 
-def _direct_answer(request: AdaptiveQueryRequest) -> dict | None:
-    """Answer requests that depend on the SearchAgent's session or OSINT operators.
+def _adaptive_answer(request: AdaptiveQueryRequest) -> dict:
+    """Route like the CLI, with the endpoint's own rules as explicit arguments.
 
-    Same rule as the CLI: the multi-hop agent has neither, so these requests
-    must not be routed by complexity. None means: use the adaptive system.
+    Session requests and OSINT queries stay on the SearchAgent. Unlike the CLI,
+    the endpoint needs the Adaptive System, runs no memory commands and lets
+    the processor answer requests without tools.
     """
-    agent = runtime.agent
-    if agent is None or not request.use_tools or not getattr(agent, "enable_web", False):
-        return None
-    route = session_route(request.query)
-    if route:
-        use_tools, complexity = route.use_tools, "result_reference" if route == "result_reference" else "standard"
-        reason = f"Session request ({route}) - bypassed adaptive routing"
-    elif is_osint_query(agent, request.query):
-        use_tools, complexity, reason = True, "osint", "OSINT query - bypassed adaptive routing"
-    else:
-        return None
-    started = time.monotonic()
-    result = direct_search_result(
-        agent.query(request.query, use_tools=use_tools), complexity, reason, use_tools=use_tools,
+    processor = require_available(
+        runtime.adaptive_query_processor,
+        "Adaptive Hopping System not available. Please check system configuration.",
     )
-    result["metadata"]["elapsed_time"] = time.monotonic() - started
-    return result
+    return route_query(
+        runtime.agent, processor, request.query,
+        use_web=request.use_tools,
+        force_complexity=request.force_complexity,
+        enable_escalation=request.enable_escalation,
+        memory_commands=False,
+        adaptive_without_web=True,
+        measure_elapsed=True,
+    )
 
 
 @router.post("/query-adaptive", response_model=AdaptiveQueryResponse, dependencies=QUERY_ACCESS)
@@ -157,23 +154,8 @@ async def adaptive_query_endpoint(
             request.enable_escalation
         )
 
-        def run() -> dict:
-            processor = require_available(
-                runtime.adaptive_query_processor,
-                "Adaptive Hopping System not available. Please check system configuration.",
-            )
-            direct = _direct_answer(request)
-            if direct is not None:
-                return direct
-            return processor.process_query(
-                query=request.query,
-                force_complexity=request.force_complexity,
-                enable_escalation=request.enable_escalation,
-                use_tools=request.use_tools,
-            )
-
         # Offloaded: blocking sync HTTP + LLM work must not stall the event loop.
-        result = await runtime.run_agent_operation(run, principal_id=principal_id)
+        result = await runtime.run_agent_operation(_adaptive_answer, request, principal_id=principal_id)
 
         logger.info(
             f"Adaptive query completed | "

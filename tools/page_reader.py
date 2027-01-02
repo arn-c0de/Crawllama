@@ -1,6 +1,7 @@
 """Web page content extraction and parsing."""
 import logging
 import re
+from contextlib import suppress
 from urllib.parse import unquote, urldefrag, urljoin, urlparse
 
 import requests
@@ -67,14 +68,15 @@ def extract_links(html: str | BeautifulSoup, base_url: str) -> list[str]:
 
     # <base href> moves relative links. The page's own domain stays the filter.
     base_tag = soup.find("base", href=True)
-    if base_tag:
-        try:
-            base_url = urljoin(base_url, base_tag["href"])
-        except ValueError:
-            pass
+    base_href = base_tag["href"] if base_tag else None
+    if isinstance(base_href, str):
+        with suppress(ValueError):
+            base_url = urljoin(base_url, base_href)
 
     for link in soup.find_all("a", href=True):
         href = link.get("href")
+        if not isinstance(href, str):
+            continue
         # Convert relative URLs to absolute
         try:
             absolute_url = urljoin(base_url, href)
@@ -165,7 +167,7 @@ def search_contact_info(
     logger.info("Searching contact info")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
 
     # Lists in page order: callers show only the first few phone numbers
-    all_contacts = {
+    all_contacts: dict[str, list[str]] = {
         "emails": [],
         "phones": [],
         "pages_checked": []

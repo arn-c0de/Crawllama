@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from arena import SCHEMA_VERSION
 
 FixtureMode = Literal["pure", "replay", "live"]
+#: where a token count comes from: reported by the provider, or estimated from text
+TokenSource = Literal["provider", "estimated"]
 DriverName = Literal[
     "mock", "tool", "memory", "adaptive", "agent", "multihop", "osint",
     "plugin", "hallucination", "compliance", "fallback", "live_agent",
@@ -169,7 +171,7 @@ class MetricBundle(_Strict):
     latency_ms: float = 0.0
     tokens_in: int | None = None
     tokens_out: int | None = None
-    token_source: Literal["provider", "estimated"] | None = None
+    token_source: TokenSource | None = None
     context_utilisation: float | None = None
     hallucination_risk: float | None = None  # higher == more risk (plan §17)
     final_confidence: float | None = None

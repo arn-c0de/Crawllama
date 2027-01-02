@@ -228,9 +228,10 @@ def _validate_url_ssrf_core(
         hostname = ascii_hostname(hostname)
 
         # Check allowed domains first (fail fast)
-        if allowed_domains:
-            if not _hostname_in_allowlist(hostname, [ascii_hostname(d) for d in allowed_domains]):
-                return False, f"Domain '{hostname}' not in allowlist", None
+        if allowed_domains and not _hostname_in_allowlist(
+            hostname, [ascii_hostname(d) for d in allowed_domains]
+        ):
+            return False, f"Domain '{hostname}' not in allowlist", None
 
         # Tor mode: hostnames resolve remotely at the Tor exit (socks5h), so
         # resolving them here would leak every target hostname to the local
@@ -251,16 +252,14 @@ def _validate_url_ssrf_core(
             return (False, error, None) if error else (True, None, address)
 
         # Resolve DNS and validate IPs (first check)
-        is_safe, error, pinned_ip = _validate_hostname_ips(hostname, url, dns_timeout=dns_timeout)
+        is_safe, error, pinned_ip = _validate_hostname_ips(hostname, dns_timeout=dns_timeout)
         if not is_safe:
             return False, error, None
 
         # DNS rebinding detection: wait 100ms and check again
         if check_dns_rebinding:
             time.sleep(0.1)  # 100ms delay
-            is_safe_second, error_second, _ip2 = _validate_hostname_ips(
-                hostname, url, dns_timeout=dns_timeout
-            )
+            is_safe_second, error_second, _ip2 = _validate_hostname_ips(hostname, dns_timeout=dns_timeout)
             if not is_safe_second:
                 return False, f"DNS rebinding detected: {error_second}", None
 
@@ -385,14 +384,13 @@ def _validate_without_local_dns(hostname: str) -> tuple[bool, str | None]:
 
 
 def _validate_hostname_ips(
-    hostname: str, url: str, dns_timeout: float = DNS_TIMEOUT
+    hostname: str, dns_timeout: float = DNS_TIMEOUT
 ) -> tuple[bool, str | None, str | None]:
     """
     Internal helper: Resolve hostname and validate all IPs are safe.
 
     Args:
         hostname: Hostname to resolve
-        url: Original URL (for logging)
 
     Returns:
         Tuple of (is_safe, error_message, safe_ip). ``safe_ip`` is the first
@@ -438,12 +436,10 @@ def _validate_hostname_ips(
 
 # Re-exported for backwards compatibility (moved to utils.sanitize)
 from utils.sanitize import (  # noqa: E402,F401
-    DANGEROUS_PATTERNS,
     sanitize_exception_message,
     sanitize_filename,
     sanitize_for_log_injection,
     sanitize_for_logging,
-    sanitize_llm_output,
     sanitize_query,
     sanitize_url_for_logging,
     validate_query,

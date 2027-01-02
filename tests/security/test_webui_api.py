@@ -3,6 +3,8 @@ import json
 import threading
 import time
 import uuid
+from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
@@ -145,7 +147,7 @@ def test_a_chat_is_invisible_to_other_principals(caller):
         ("GET", f"/chats/{chat}/context", None), ("GET", f"/chats/{chat}/events", None),
         ("GET", f"/chats/{chat}/messages/{answer}/report", None),
     ]:
-        if path.endswith("/context") or path.endswith("/clear"):
+        if path.endswith(("/context", "/clear")):
             runtime.agent.context_manager = None
         assert bob(method, path, body).status_code == 404, (method, path)
     assert bob("GET", "/chats").json() == {"chats": []}
@@ -271,6 +273,25 @@ def test_roles_and_csrf(caller, admin):
     assert admin("GET", "/webui/state").json()["is_admin"] is True
 
 
+def test_plugin_command_checks_its_arguments_before_the_call(admin, monkeypatch):
+    called = []
+    commands = {"greet": lambda name: called.append(name) or f"hello {name}", "biggest": max}
+    monkeypatch.setattr(webui, "get_plugin_manager", lambda: SimpleNamespace(get_all_commands=lambda: commands))
+
+    def run(name, arguments=""):
+        return admin("POST", "/webui/plugin-command", {"name": name, "arguments": arguments})
+
+    assert run("greet", '"Ada Lovelace"').json() == {"output": "hello Ada Lovelace"}
+    for arguments, detail in [("a b", "Wrong arguments for this command"),
+                              ('"unfinished', "Unbalanced quotes in the arguments")]:
+        response = run("greet", arguments)
+        assert (response.status_code, response.json()["detail"]) == (400, detail)
+    assert called == ["Ada Lovelace"]
+    # A builtin has no signature to check against: it is simply called.
+    assert run("biggest", "2 10").json() == {"output": "2"}
+    assert run("missing").status_code == 404
+
+
 @pytest.fixture
 def config_file(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
@@ -298,6 +319,7 @@ def test_settings_are_saved_and_checked(admin, config_file, monkeypatch):
         {"llm": {"think": "no"}},
         {"rag": {"top_k": 0}}, {"rag": {"top_k": True}}, {"llm": {"base_url": "http://evil.example"}},
         {"llm": {"temperature": 9}}, {"plugins": {"x": 1}}, {"llm": {"provider": "openai"}},
+        {"llm": {"temperature": 10**400}}, {"rag": {"top_k": 10**400}}, {"rag": {}},
     ]:
         assert admin("PUT", "/webui/settings", {"changes": changes}).status_code == 400, changes
     assert config_file.read_text() == before
@@ -312,6 +334,33 @@ def test_settings_that_break_the_agent_are_rolled_back(admin, config_file, monke
     assert json.loads(config_file.read_text()) == before
     assert app_config.config["llm"]["temperature"] == 0.7
     assert runtime.agent is agent
+
+
+def test_failed_settings_restart_preserves_a_concurrent_host_edit(admin, config_file, monkeypatch):
+    def fail_with_host_edit():
+        updated = json.loads(config_file.read_text())
+        updated["ui"] = {"show_adaptive_report": False}
+        config_file.write_text(json.dumps(updated))
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(agent_reload, "_build_agents", fail_with_host_edit)
+    agent = runtime.agent
+    response = admin("PUT", "/webui/settings", {"changes": {"llm": {"temperature": 0.2}}})
+
+    assert response.status_code == 409
+    assert json.loads(config_file.read_text())["ui"] == {"show_adaptive_report": False}
+    assert app_config.config["llm"]["temperature"] == 0.7
+    assert runtime.agent is agent
+
+
+def test_settings_refuse_to_apply_model_for_a_stale_provider(admin, config_file):
+    host_config = json.loads(config_file.read_text())
+    host_config["llm"]["provider"] = "openai"
+    config_file.write_text(json.dumps(host_config))
+    response = admin("PUT", "/webui/settings", {"changes": {"llm": {"model": "qwen3:4b"}}})
+
+    assert response.status_code == 409
+    assert json.loads(config_file.read_text()) == host_config
 
 
 def test_context_window_is_automatic_or_large_enough():
@@ -330,7 +379,22 @@ def test_read_only_deployments_refuse_settings(admin, config_file, monkeypatch):
     assert admin("GET", "/webui/settings").json()["editable"] is False
 
 
-def test_model_list_hides_embedding_models(admin, monkeypatch):
+def test_model_list_hides_embedding_models(admin, config_file, monkeypatch):
     monkeypatch.setattr(webui, "fetch_local_ollama_models", lambda _config: (["llama3.1:8b", "nomic-embed-text:latest"], None))
     assert admin("GET", "/webui/models").json()["installed"] == ["llama3.1:8b"]
     assert admin("POST", "/webui/model", {"model": "missing:1b"}).status_code == 400
+
+
+def test_model_unload_resolves_live_agent_after_restart(admin, config_file, monkeypatch):
+    retired = Mock(return_value=True)
+    live = Mock(return_value=True)
+    monkeypatch.setattr(runtime.agent, "llm", SimpleNamespace(unload=retired), raising=False)
+
+    async def queued(operation, *args, **kwargs):
+        monkeypatch.setattr(runtime, "agent", SimpleNamespace(llm=SimpleNamespace(unload=live)))
+        return operation(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "run_agent_operation", queued)
+    assert admin("POST", "/webui/model/unload").status_code == 200
+    retired.assert_not_called()
+    live.assert_called_once_with()

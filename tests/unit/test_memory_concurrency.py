@@ -24,7 +24,8 @@ def test_quota_check_and_note_write_are_one_operation(tmp_path):
         try:
             return store.add_note(str(number))
         except ValueError as exc:
-            assert "quota" in str(exc)
+            if "quota" not in str(exc):
+                raise
             return False
 
     with ThreadPoolExecutor(max_workers=8) as pool:

@@ -1,19 +1,9 @@
-"""Input, LLM-output and log sanitization helpers."""
+"""Input and log sanitization helpers."""
 import logging
 import re
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 logger = logging.getLogger("crawllama")
-
-# Dangerous patterns to detect in LLM outputs
-DANGEROUS_PATTERNS = [
-    r"eval\s*\(",
-    r"exec\s*\(",
-    r"__import__",
-    r"<script[^>]*>",
-    r"javascript:",
-    r"\bon\w+\s*=",  # Event handlers like onclick=
-]
 
 # Query patterns rejected by validate_query (logs and returns False)
 _VALIDATE_QUERY_PATTERNS = (
@@ -23,36 +13,18 @@ _VALIDATE_QUERY_PATTERNS = (
     r"exec\(",
 )
 
-# Query patterns rejected by sanitize_query (stricter: raises ValueError)
+# sanitize_query is stricter (raises ValueError): it also rejects these
 _SANITIZE_QUERY_PATTERNS = (
-    r"<script",
-    r"javascript:",
+    *_VALIDATE_QUERY_PATTERNS,
     r"\bon\w+\s*=",
-    r"eval\(",
-    r"exec\(",
     r"__import__",
 )
 
 
-def sanitize_llm_output(text: str) -> str:
-    """
-    Sanitize LLM output by detecting potentially dangerous patterns.
-
-    Args:
-        text: Text to sanitize
-
-    Returns:
-        Sanitized text
-
-    Raises:
-        ValueError: If dangerous pattern is detected
-    """
-    for pattern in DANGEROUS_PATTERNS:
-        if re.search(pattern, text, re.IGNORECASE):
-            logger.error(f"Dangerous pattern detected: {pattern}")
-            raise ValueError(f"Dangerous pattern detected: {pattern}")
-
-    return text
+def _first_match(patterns: tuple[str, ...], text: str) -> str | None:
+    """The first of *patterns* found in *text* (case-insensitive), else None."""
+    # re caches the compiled patterns; the source string is what gets reported
+    return next((pattern for pattern in patterns if re.search(pattern, text, re.IGNORECASE)), None)
 
 
 def validate_query(query: str, max_length: int = 500) -> bool:
@@ -74,10 +46,10 @@ def validate_query(query: str, max_length: int = 500) -> bool:
         logger.warning(f"Query too long: {len(query)} > {max_length}")
         return False
 
-    for pattern in _VALIDATE_QUERY_PATTERNS:
-        if re.search(pattern, query, re.IGNORECASE):
-            logger.warning(f"Suspicious pattern in query: {pattern}")
-            return False
+    pattern = _first_match(_VALIDATE_QUERY_PATTERNS, query)
+    if pattern is not None:
+        logger.warning(f"Suspicious pattern in query: {pattern}")
+        return False
 
     return True
 
@@ -107,10 +79,10 @@ def sanitize_query(query: str) -> str:
     if last_close >= 0 and re.search(r"</?[a-z][\w:-]*\b", sanitized[:last_close], re.IGNORECASE):
         raise ValueError("Query contains forbidden markup")
 
-    for pattern in _SANITIZE_QUERY_PATTERNS:
-        if re.search(pattern, sanitized, re.IGNORECASE):
-            logger.warning(f"Suspicious pattern in query: {pattern}")
-            raise ValueError(f"Query contains forbidden pattern: {pattern}")
+    pattern = _first_match(_SANITIZE_QUERY_PATTERNS, sanitized)
+    if pattern is not None:
+        logger.warning(f"Suspicious pattern in query: {pattern}")
+        raise ValueError(f"Query contains forbidden pattern: {pattern}")
 
     return sanitized
 
@@ -276,9 +248,9 @@ def redact_urls_in_text(message: str, *, for_sharing: bool = False) -> str:
         end = rest.end()
         if start > 0:
             opening = message[start - 1]
-            if opening in ("'", "\x60") and message[end - 1] == opening:
-                end -= 1
-            elif for_sharing and opening == "(" and message[end - 1] == ")":
+            closing = message[end - 1]
+            # A quote or, in shared text, a bracket around the URL is not part of it
+            if (opening in ("'", "\x60") and closing == opening) or (for_sharing and opening == "(" and closing == ")"):
                 end -= 1
         parts.append(sanitize_url(message[start:end]))
         last = end

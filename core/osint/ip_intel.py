@@ -17,11 +17,19 @@ import json
 import logging
 import re
 import time
+from collections.abc import Coroutine
 from typing import Any
 
 import aiohttp
 
-from core.osint._common import DEFAULT_USER_AGENTS, IPWHOIS_URL, ip_api_geo, ipwhois_network, reverse_dns
+from core.osint._common import (
+    DEFAULT_USER_AGENTS,
+    IPWHOIS_URL,
+    ip_api_geo,
+    ipwhois_network,
+    reverse_dns,
+    run_async,
+)
 from utils import tor_mode
 from utils.http_response import PROVIDER_BODY_LIMIT, request_provider
 from utils.privacy import redact_coordinates
@@ -88,6 +96,19 @@ _IP_CLASS_FLAGS = (
     ('is_loopback', 'loopback'),
 )
 
+
+def _coordinates(geo: dict) -> tuple[float, float] | None:
+    """Latitude and longitude of ``geo`` as numbers, or None if one is missing.
+
+    0 is a coordinate (the equator, the prime meridian), and a provider may
+    send the values as strings.
+    """
+    try:
+        return float(geo['latitude']), float(geo['longitude'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 # Reputation score (0-100) above which an address counts as good / suspicious
 _REPUTATION_GOOD = 70
 _REPUTATION_SUSPICIOUS = 30
@@ -121,7 +142,7 @@ def _is_cloud_network(geo: dict) -> bool:
     organization = str(geo.get('organization') or '')
     value = geo.get('as_number') or (organization if organization.upper().startswith('AS') else '')
     match = _AS_NUMBER_RE.match(str(value))
-    return bool(match) and int(match.group(1)) in _CLOUD_HOSTING_ASNS
+    return match is not None and int(match.group(1)) in _CLOUD_HOSTING_ASNS
 
 
 def _service_succeeded(service: str, data: Any) -> bool:
@@ -153,7 +174,7 @@ class IPIntelligence:
 
     def __init__(self):
         """Initialize IP intelligence."""
-        self.session = None
+        self.session: aiohttp.ClientSession | None = None
 
         # Free IP lookup services (no API key required)
         self.lookup_services = {
@@ -172,12 +193,15 @@ class IPIntelligence:
 
     async def __aenter__(self):
         """Async context manager entry."""
-        self.session = aiohttp.ClientSession(
+        self.session = self._new_session()
+        return self
+
+    def _new_session(self) -> aiohttp.ClientSession:
+        return aiohttp.ClientSession(
             connector=tor_mode.aiohttp_connector(),
             timeout=aiohttp.ClientTimeout(total=_SESSION_TIMEOUT_SECONDS),
             headers={'User-Agent': self.user_agents[0]}
         )
-        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
@@ -202,17 +226,17 @@ class IPIntelligence:
             ip_type = 'IPv6' if ip_obj.version == 6 else 'IPv4'
 
             # Check for special IP ranges
+            # Loopback first: 127.0.0.0/8 and ::1 also count as private
+            if ip_obj.is_loopback:
+                return True, f'{ip_type}_Loopback', str(ip_obj)
             if ip_obj.is_private:
                 return True, f'{ip_type}_Private', str(ip_obj)
-            elif ip_obj.is_loopback:
-                return True, f'{ip_type}_Loopback', str(ip_obj)
-            elif ip_obj.is_multicast:
+            if ip_obj.is_multicast:
                 return True, f'{ip_type}_Multicast', str(ip_obj)
-            elif ip_obj.is_reserved or not ip_obj.is_global:
+            if ip_obj.is_reserved or not ip_obj.is_global:
                 # Not routable on the internet (e.g. CGNAT 100.64.0.0/10)
                 return True, f'{ip_type}_Reserved', str(ip_obj)
-            else:
-                return True, f'{ip_type}_Public', str(ip_obj)
+            return True, f'{ip_type}_Public', str(ip_obj)
 
         except ValueError:
             return False, 'Invalid', ip
@@ -262,12 +286,14 @@ class IPIntelligence:
             return result
 
         if self.session is None:
-            # Called without an active context: open (and close) our own session
-            async with self:
-                lookup_results = await self._run_lookups(normalized_ip)
+            # Called without an active context: this lookup opens (and closes) a session
+            # of its own. It is not stored on the instance, so that an overlapping
+            # lookup on a shared instance cannot pick it up and lose it halfway.
+            async with self._new_session() as session:
+                lookup_results = await self._run_lookups(normalized_ip, session)
         else:
             # Already inside ``async with IPIntelligence()``: reuse its session
-            lookup_results = await self._run_lookups(normalized_ip)
+            lookup_results = await self._run_lookups(normalized_ip, self.session)
         self._merge_lookup_results(result, lookup_results)
         self._apply_reverse_dns_vpn_hint(result)
         result = self._aggregate_results(result)
@@ -275,10 +301,18 @@ class IPIntelligence:
         logger.info(f"IP lookup completed for {sanitize_for_logging(normalized_ip)}")
         return result
 
-    async def _run_lookups(self, ip: str) -> list:
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point: the lookup itself is asynchronous."""
+        return run_async(self.lookup_ip(target))
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.format_results(result)
+
+    async def _run_lookups(self, ip: str, session: aiohttp.ClientSession) -> list:
         """Run geolocation, reverse-DNS and security lookups concurrently."""
-        tasks = [
-            self._lookup_service(service_name, config, ip)
+        tasks: list[Coroutine[Any, Any, dict]] = [
+            self._lookup_service(service_name, config, ip, session)
             for service_name, config in self.lookup_services.items()
         ]
         tasks.append(self._reverse_dns_lookup(ip))
@@ -300,25 +334,33 @@ class IPIntelligence:
             elif 'security' in task_result:
                 result['security_info'] = task_result['security']
 
-    async def _provider_response(self, url: str) -> tuple[int, bytes | bytearray, str | None]:
+    async def _provider_response(
+        self, url: str, session: aiohttp.ClientSession | None = None,
+    ) -> tuple[int, bytes | bytearray, str | None]:
+        """Fetch *url* through the proxy, *session*, or the session of the active context."""
         proxy_validator = ProxyValidator.load_from_env()
         if not tor_mode.is_tor_enabled() and proxy_validator.is_configured():
-            response = await asyncio.to_thread(
+            proxied = await asyncio.to_thread(
                 request_provider, "GET", url, timeout=_SESSION_TIMEOUT_SECONDS,
                 headers={"User-Agent": self.user_agents[0]}, proxies=proxy_validator.proxies_for_url(url),
             )
-            return response.status_code, response.content, response.encoding
+            return proxied.status_code, proxied.content, proxied.encoding
 
-        async with self.session.get(url, allow_redirects=False) as response:
+        session = session or self.session
+        if session is None:
+            raise RuntimeError("IP lookup needs an open session")
+        async with session.get(url, allow_redirects=False) as response:
             body = await _read_provider_body(response) if response.status == 200 else b""
             return response.status, body, response.charset
 
-    async def _lookup_service(self, service_name: str, config: dict, ip: str) -> dict:
+    async def _lookup_service(
+        self, service_name: str, config: dict, ip: str, session: aiohttp.ClientSession | None = None,
+    ) -> dict:
         """Lookup IP using specific service."""
         try:
             url = config['url'].format(ip=ip)
 
-            status, body, encoding = await self._provider_response(url)
+            status, body, encoding = await self._provider_response(url, session)
             if status != 200:
                 logger.warning("Service %s returned status %d", service_name, status)
                 return {'service': service_name, 'data': {}, 'error': f'HTTP {status}'}
@@ -340,7 +382,7 @@ class IPIntelligence:
 
     async def _security_checks(self, ip: str) -> dict:
         """Perform basic security reputation checks."""
-        security_info = {
+        security_info: dict[str, Any] = {
             'reputation_score': None,  # 0-100 scale; None until a reputation source is wired in
             'threat_indicators': [],
             'classifications': [],
@@ -369,7 +411,7 @@ class IPIntelligence:
 
     def _classify_ip_security(self, ip: str) -> list[str]:
         """Basic IP security classification."""
-        classifications = []
+        classifications: list[str] = []
 
         try:
             ip_obj = ipaddress.ip_address(ip)
@@ -393,8 +435,8 @@ class IPIntelligence:
         """Aggregate results from multiple services."""
         try:
             # Aggregate geolocation data
-            geo_data = {}
-            network_data = {}
+            geo_data: dict[str, Any] = {}
+            network_data: dict[str, Any] = {}
 
             for service, data in result.get('service_results', {}).items():
                 if not _service_succeeded(service, data):
@@ -487,9 +529,10 @@ class IPIntelligence:
             lines.append(f"  Region: {geo['region']}")
         if geo.get('city'):
             lines.append(f"  City: {geo['city']}")
-        if geo.get('latitude') and geo.get('longitude'):
+        coordinates = _coordinates(geo)
+        if coordinates:
             # Redact coordinates for privacy (show only approximate location)
-            redacted_lat, redacted_lon = redact_coordinates(geo['latitude'], geo['longitude'])
+            redacted_lat, redacted_lon = redact_coordinates(*coordinates)
             lines.append(f"  Approximate Coordinates: {redacted_lat}, {redacted_lon}")
         if geo.get('timezone'):
             lines.append(f"  Timezone: {geo['timezone']}")

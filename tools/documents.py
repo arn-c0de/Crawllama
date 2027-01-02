@@ -11,7 +11,8 @@ from dataclasses import dataclass
 PASSAGE_CHARS = 800
 _OVERLAP_CHARS = 100
 # Best place to cut first: paragraph, line, sentence, word.
-_BREAKS = (re.compile(r"\n\s*\n"), re.compile(r"\n"), re.compile(r"(?<=[.!?])\s"), re.compile(r"\s"))
+_WHITESPACE = re.compile(r"\s")
+_BREAKS = (re.compile(r"\n\s*\n"), re.compile(r"\n"), re.compile(r"(?<=[.!?])\s"), _WHITESPACE)
 
 
 @dataclass(frozen=True)
@@ -42,8 +43,9 @@ _found: ContextVar[list[dict] | None] = ContextVar("crawllama_found_passages", d
 @contextmanager
 def collect_passages(*, reuse: bool = False) -> Iterator[list[dict]]:
     """Collect the passages that local searches of this query hand to the model."""
-    if reuse and (passages := _found.get()) is not None:
-        yield passages
+    current = _found.get() if reuse else None
+    if current is not None:
+        yield current
         return
     passages: list[dict] = []
     token = _found.set(passages)
@@ -79,6 +81,7 @@ def split_text(text: str, size: int = PASSAGE_CHARS, overlap: int = _OVERLAP_CHA
         if end >= len(text):
             break
         start = end - overlap
-        if word := re.search(r"\s", text[start:end]):
-            start += word.end()
+        # Begin the overlap at a word start, searched in place (no copy of the passage)
+        if word := _WHITESPACE.search(text, start, end):
+            start = word.end()
     return passages

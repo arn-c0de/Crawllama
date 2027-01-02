@@ -135,23 +135,45 @@ line-length = 120
 extend-exclude = ["venv", ".venv", "data", "logs", "wiki", "docs"]
 
 [tool.ruff.lint]
-# Start conservative: pyflakes (F), pycodestyle errors (E), bugbear (B),
-# isort (I), pyupgrade (UP). Expand over time.
-select = ["E", "F", "B", "I", "UP"]
+# pyflakes (F), pycodestyle errors (E), bugbear (B), isort (I), pyupgrade (UP),
+# plus the families that are cheap to keep clean and catch real mistakes:
+# builtin shadowing (A), async pitfalls (ASYNC), comprehensions (C4), flynt
+# (FLY), refurb (FURB), logging (LOG), perflint (PERF), pygrep-hooks (PGH),
+# flake8-pie (PIE), pytest style (PT), returns (RET), simplify (SIM).
+select = ["E", "F", "B", "I", "UP", "A", "ASYNC", "C4", "FLY", "FURB", "LOG", "PERF", "PGH", "PIE", "PT", "RET", "SIM"]
 ignore = [
     "E501",  # line length is handled by the formatter
     "B008",  # function calls in argument defaults (FastAPI Depends() idiom)
     "UP042", # str+Enum classes: switching to StrEnum changes str() output
+    "PERF401", # append loops that build report lines read better than extend(generator)
+    "PT006", # parametrize names as one "a,b" string: house style, not a mistake
+    "PT011", # pytest.raises(ValueError) without match= is precise enough here
+    "PT012", # context-manager tests need several statements inside pytest.raises
+    "PT018", # composite assertions (assert a and b) are used throughout the suite
+    "SIM102", # nested ifs often keep a guard apart from the actual condition
+    "SIM105", # try/except/pass stays; contextlib.suppress adds an import for no gain
+    "SIM108", # if/else assignments that would become over-long ternaries
+    "SIM117", # nested with blocks in tests: one patch per line is easier to read
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B", "E402"]
 
+[tool.coverage.run]
+# sys.monitoring (Python 3.12+; older versions fall back to the default core):
+# the trace-function core gets an event for every line of an imported module,
+# measured or not, so importing the 38 MB of phonenumbers geodata took over
+# 90 s under --cov instead of 0.3 s and ran into the test timeout.
+core = "sysmon"
+omit = [".venv/*", "venv/*"]
+
 [tool.mypy]
-python_version = "3.12"
+# The lowest supported version (requires-python), so newer-only syntax is reported.
+python_version = "3.11"
 warn_unused_ignores = true
 warn_redundant_casts = true
 ignore_missing_imports = true
-# Adopt gradually: do not fail on untyped defs yet across the legacy codebase.
+# Functions need no annotations yet (legacy codebase), but their bodies are checked.
 disallow_untyped_defs = false
+check_untyped_defs = true
 exclude = "(venv|\\.venv|data|logs|wiki|docs|tests)/"

@@ -21,13 +21,13 @@ Example Usage:
     is_valid = csrf_manager.validate_token(user_id="user_123", token=token)
 """
 import secrets
-import time
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
+from core.security_storage import MemoryTokenStore, RedisTokenStore, TokenStore
 from utils.logger import Logger
-from utils.redis_utils import connect_redis, security_store_errors
+from utils.redis_utils import connect_redis
 from utils.singleton import lazy_singleton
 
 logger = Logger.get(__name__)
@@ -64,15 +64,22 @@ class CSRFManager:
         )
         self.using_redis = self.redis_client is not None
 
+    @property
+    def _memory_store(self) -> MemoryTokenStore:
+        return MemoryTokenStore(self.memory_tokens, self._memory_lock)
+
+    @property
+    def _store(self) -> TokenStore:
+        # Resolved per call, so a replaced client takes effect at once and a
+        # configured Redis store is never bypassed for local state.
+        if self.redis_client is not None:
+            return RedisTokenStore(self.redis_client, _TOKEN_STORE_DOWN)
+        return self._memory_store
+
     def generate_token(self, user_id: str) -> str:
         """Generate a 256-bit CSRF token and store it for the given API key."""
         token = secrets.token_urlsafe(32)
-        if self.redis_client is not None:
-            with security_store_errors(_TOKEN_STORE_DOWN):
-                self.redis_client.set(f"csrf:{user_id}", token, ex=self.token_expiry)
-        else:
-            with self._memory_lock:
-                self.memory_tokens[user_id] = (token, time.monotonic() + self.token_expiry)
+        self._store.set(user_id, token, self.token_expiry)
         return token
 
     def validate_token(self, user_id: str, token: str) -> bool:
@@ -80,38 +87,16 @@ class CSRFManager:
         if not token or not token.isascii():
             return False
 
-        if self.redis_client is not None:
-            with security_store_errors(_TOKEN_STORE_DOWN):
-                stored_token = self.redis_client.get(f"csrf:{user_id}")
-            return stored_token is not None and secrets.compare_digest(token, stored_token)
-
-        with self._memory_lock:
-            entry = self.memory_tokens.get(user_id)
-            if entry is None:
-                return False
-            stored_token, expiry = entry
-            if time.monotonic() >= expiry:
-                del self.memory_tokens[user_id]
-                return False
-            return secrets.compare_digest(token, stored_token)
+        stored_token = self._store.get(user_id)
+        return stored_token is not None and secrets.compare_digest(token, stored_token)
 
     def revoke_token(self, user_id: str) -> bool:
         """Revoke the current token and report whether it existed."""
-        if self.redis_client is not None:
-            with security_store_errors(_TOKEN_STORE_DOWN):
-                return self.redis_client.delete(f"csrf:{user_id}") > 0
-
-        with self._memory_lock:
-            return self.memory_tokens.pop(user_id, None) is not None
+        return self._store.delete(user_id)
 
     def cleanup_expired(self) -> int:
         """Remove expired tokens in memory. Redis enforces its own TTL."""
-        now = time.monotonic()
-        with self._memory_lock:
-            expired = [user_id for user_id, (_, expiry) in self.memory_tokens.items() if expiry <= now]
-            for user_id in expired:
-                del self.memory_tokens[user_id]
-        return len(expired)
+        return self._memory_store.purge_expired()
 
     def get_stats(self) -> dict[str, Any]:
         """Get CSRF manager statistics.
@@ -127,8 +112,7 @@ class CSRFManager:
 
         if self.redis_client and self.using_redis:
             try:
-                # Count CSRF keys in Redis
-                stats["redis_token_count"] = sum(1 for _ in self.redis_client.scan_iter("csrf:*"))
+                stats["redis_token_count"] = RedisTokenStore(self.redis_client, _TOKEN_STORE_DOWN).count()
             except Exception as e:
                 logger.error("CSRF Manager: Failed to get Redis stats (%s)", type(e).__name__)
                 stats["redis_error"] = "Failed to query Redis token statistics"

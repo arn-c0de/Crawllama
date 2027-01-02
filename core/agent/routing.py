@@ -1,11 +1,13 @@
-"""Query routing shared by the interactive CLI and the web chat.
+"""Query routing shared by the interactive CLI, the web chat and ``/query-adaptive``.
 
-Both send a query through :func:`route_query`, so the same input reaches the
-same agent and returns the same adaptive-style result in either frontend.
+All send a query through :func:`route_query`, so the same input reaches the
+same agent and returns the same adaptive-style result in every frontend. Where
+the API endpoint deliberately differs, it says so with an argument.
 """
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from core.agent.constants import has_osint_operators
@@ -46,9 +48,40 @@ def direct_search_result(answer: str, complexity: str, reasoning: str, *, use_to
     }
 
 
+def direct_route(agent: SearchAgent, query: str, *, measure_elapsed: bool = False) -> dict[str, Any] | None:
+    """Answer session requests and OSINT queries on the SearchAgent.
+
+    Both depend on its session or its operators, which the multi-hop agent
+    does not have, so they must not be routed by complexity. None means: the
+    query belongs to the Adaptive System.
+
+    ``measure_elapsed`` reports the duration in the metadata; without it the
+    field stays 0.0.
+    """
+    route = session_route(query)
+    if route:
+        use_tools = route.use_tools
+        complexity = "result_reference" if route == "result_reference" else "standard"
+        reasoning = f"Session request ({route}) - bypassed adaptive routing"
+    elif is_osint_query(agent, query):
+        logger.info("OSINT query detected - using SearchAgent directly")
+        use_tools, complexity, reasoning = True, "osint", "OSINT query - bypassed adaptive routing"
+    else:
+        return None
+    started = time.monotonic()
+    result = direct_search_result(agent.query(query, use_tools=use_tools), complexity, reasoning, use_tools=use_tools)
+    if measure_elapsed:
+        result["metadata"]["elapsed_time"] = time.monotonic() - started
+    return result
+
+
 def route_query(
-    agent: SearchAgent, adaptive_processor, query: str, *,
+    agent: SearchAgent | None, adaptive_processor, query: str, *,
     use_web: bool = True, force_complexity: str | None = None,
+    enable_escalation: bool | None = None,
+    memory_commands: bool = True,
+    adaptive_without_web: bool = False,
+    measure_elapsed: bool = False,
 ) -> dict[str, Any]:
     """Run a query through the right pipeline and return an adaptive-style result.
 
@@ -58,36 +91,51 @@ def route_query(
 
     ``use_web=False`` answers this one query without web search (``--no-web``
     does it for the whole process). ``force_complexity`` picks the adaptive
-    level (low, mid, high) instead of the classifier and stays on it.
+    level (low, mid, high) instead of the classifier. ``enable_escalation``
+    defaults to "only when no level is forced".
+
+    The CLI and the web chat use the defaults. ``/query-adaptive`` differs in
+    three points, each an explicit argument:
+
+    - ``memory_commands=False``: ``remember``/``recall``/``forget`` are not run
+      here, because the API's memory endpoints check roles that a query
+      request does not.
+    - ``adaptive_without_web=True``: a query without web search still goes to
+      the Adaptive System, which answers it on its lowest level and reports
+      that strategy, instead of the plain SearchAgent. The processor is then
+      required, and ``agent`` may be None.
+    - ``measure_elapsed=True``: direct answers report their duration.
     """
-    # Explicit memory commands run locally, also without web search.
-    reply = run_memory_command(query)
-    if reply is not None:
-        return direct_search_result(reply, "standard", "Memory command", use_tools=False)
+    if enable_escalation is None:
+        enable_escalation = force_complexity is None
+
+    if memory_commands:
+        # Explicit memory commands run locally, also without web search.
+        reply = run_memory_command(query)
+        if reply is not None:
+            return direct_search_result(reply, "standard", "Memory command", use_tools=False)
 
     # Multi-hop has its own search registry, independent of SearchAgent.tools.
-    if not (use_web and agent.enable_web):
+    if agent is None or not (use_web and getattr(agent, "enable_web", False)):
+        if adaptive_without_web:
+            # The request's own flag: the processor combines it with its agent's setting.
+            return adaptive_processor.process_query(
+                query=query, force_complexity=force_complexity, enable_escalation=enable_escalation,
+                use_tools=use_web,
+            )
+        if agent is None:
+            raise ValueError("route_query() needs a SearchAgent unless adaptive_without_web is set")
         # The document index is local. ToolsFlow never passes these questions to a web tool.
         local_search = agent.enable_web and session_route(query) is SessionRoute.DOCUMENTS
         return direct_search_result(
             agent.query(query, use_tools=local_search), "standard", "Web search disabled", use_tools=local_search,
         )
 
-    route = session_route(query)
-    if route:
-        return direct_search_result(
-            agent.query(query, use_tools=route.use_tools),
-            "result_reference" if route == "result_reference" else "standard",
-            f"Session request ({route}) - bypassed adaptive routing",
-            use_tools=route.use_tools,
-        )
-    if is_osint_query(agent, query):
-        logger.info("OSINT query detected - using SearchAgent directly")
-        return direct_search_result(
-            agent.query(query, use_tools=True), "osint", "OSINT query - bypassed adaptive routing"
-        )
+    direct = direct_route(agent, query, measure_elapsed=measure_elapsed)
+    if direct is not None:
+        return direct
     if adaptive_processor is None:
         return direct_search_result(agent.query(query), "standard", "Adaptive System not available")
     return adaptive_processor.process_query(
-        query=query, force_complexity=force_complexity, enable_escalation=force_complexity is None,
+        query=query, force_complexity=force_complexity, enable_escalation=enable_escalation,
     )

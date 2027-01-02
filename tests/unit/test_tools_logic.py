@@ -4,7 +4,7 @@ from contextlib import closing
 from json import dumps
 from threading import Barrier
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -102,13 +102,13 @@ def test_denied_further_values_show_the_reason(key):
     ("user: john doe", "john doe"), ("john_doe", "john_doe"),
     ("company profile: history", None), ("user:bob@acme.com", None), ("2026", None), ("3.14", None),
 ])
-async def test_social_handles(text, expected):
+def test_social_handles(text, expected):
     tool = object.__new__(OSINTTool)
     assert tool._is_username_query(text) is (expected is not None)
     if expected:
-        tool.social_intel = SimpleNamespace(analyze_username=AsyncMock(return_value={}))
-        await tool._execute_social_search(SimpleNamespace(username=None, text=text))
-        tool.social_intel.analyze_username.assert_awaited_once_with(expected)
+        tool.social_intel = SimpleNamespace(analyze=Mock(return_value={}))
+        tool._social_text_search(text)
+        tool.social_intel.analyze.assert_called_once_with(expected)
 
 
 def _page(body: bytes, content_type: str = "text/html") -> requests.Response:
@@ -324,25 +324,24 @@ def test_index_without_encoder_column_is_upgraded(tmp_path):
 
 def test_ollama_encoder_batches_and_checks_replies(monkeypatch):
     sent = []
+    bad_reply = None
 
     def post(self, url, json, timeout):
         sent.append((url, json["model"], len(json["input"])))
-        response = _page(dumps(reply(json["input"])).encode(), "application/json")
-        return response
+        payload = {"embeddings": [[1.0, 0.0]] * len(json["input"])} if bad_reply is None else bad_reply
+        return _page(dumps(payload).encode(), "application/json")
 
     monkeypatch.setattr(OllamaSession, "post", post)
     encode = OllamaEncoder("http://127.0.0.1:11434/", "multi")
 
-    def reply(texts):
-        return {"embeddings": [[1.0, 0.0]] * len(texts)}
-
     assert len(encode(["x"] * 20)) == 20
     assert sent == [("http://127.0.0.1:11434/api/embed", "multi", 16), ("http://127.0.0.1:11434/api/embed", "multi", 4)]
-    for bad in ({"error": "x"}, {"embeddings": []}, {"embeddings": [["a"]]}, {"embeddings": [[]]}):
-        def reply(texts, bad=bad):
-            return bad
+    for bad_reply in (
+        {"error": "x"}, {"embeddings": []}, {"embeddings": [["a"], [0]]},
+        {"embeddings": [[], [0]]}, {"embeddings": [[10**400], [0]]}, {"embeddings": [[1, 0], [1]]},
+    ):
         with pytest.raises(EmbeddingUnavailable):
-            encode(["x"])
+            encode(["x", "y"])
 
 
 @pytest.mark.parametrize(("config", "name", "url"), [
@@ -381,7 +380,7 @@ def test_index_ranks_filters_and_skips_stored_documents(tmp_path):
     vectors = {"x": [1, 0], "near": [1, 0.1], "far": [-1, 0], "side": [0, 1]}
     encode = Mock(side_effect=lambda texts: np.array([vectors[text] for text in texts]))
     index = VectorIndex(tmp_path, "docs", encode)
-    rows = dict(documents=["far", "side", "near"], metadatas=[{"n": 1}, {"n": 2}, None], ids=["a", "b", "c"])
+    rows = {"documents": ["far", "side", "near"], "metadatas": [{"n": 1}, {"n": 2}, None], "ids": ["a", "b", "c"]}
     index.add(**rows)
     index.add(**rows)
     assert encode.call_count == 1

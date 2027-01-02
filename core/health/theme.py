@@ -2,11 +2,9 @@
 
 import tkinter as tk
 from tkinter import ttk
+from typing import Any
 
-try:
-    from . import palette
-except ImportError:  # imported as a top-level module by a widget run as a script
-    import palette
+from . import palette
 
 
 class DarkTheme:
@@ -211,7 +209,7 @@ class DarkTheme:
         Returns:
             Styled frame
         """
-        default_options = {
+        default_options: dict[str, Any] = {
             'bg': cls.BG_MEDIUM,
             'relief': tk.FLAT,
             'borderwidth': 1,

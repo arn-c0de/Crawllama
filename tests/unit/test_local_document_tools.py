@@ -13,7 +13,7 @@ def _flow(rag=None):
     tools = [SimpleNamespace(name="web_search", func=Mock())]
     if rag is not None:
         tools.append(SimpleNamespace(name="rag_search", func=rag))
-    agent = SimpleNamespace(tools=tools, _is_prompt_injection_attempt=lambda q: False)
+    agent = SimpleNamespace(tools=tools)
     flow = ToolsFlow(agent)
     flow._plugin_tools = Mock(side_effect=AssertionError("unexpected plugin routing"))
     flow.extract_search_query = Mock(side_effect=AssertionError("unexpected LLM extraction"))
@@ -51,10 +51,10 @@ def test_failed_or_empty_search_does_not_generate_an_ungrounded_answer(result):
     flow.generate_final_answer.assert_not_called()
 
 
-def test_injection_guard_still_runs_first():
+def test_injection_guard_still_runs_first(monkeypatch):
     rag = Mock()
     flow = _flow(rag)
-    flow.agent._is_prompt_injection_attempt = lambda q: True
+    monkeypatch.setattr("core.agent.tools_flow.is_prompt_injection_attempt", lambda q: True)
     assert flow.query_with_tools("Find my files") == INJECTION_REFUSAL_MESSAGE
     rag.assert_not_called()
 
@@ -62,7 +62,6 @@ def test_injection_guard_still_runs_first():
 def test_model_selected_rag_also_requires_evidence():
     rag = Mock(return_value="No relevant documents found.")
     flow = _flow(rag)
-    flow.agent._is_connection_analysis = lambda q: False
     flow.check_company_osint_intent = lambda q: False
     flow.decide_which_tool = Mock(return_value="rag_search")
     assert flow.query_with_tools("project milestones") == "No relevant documents found."

@@ -58,36 +58,12 @@ def client():
     return client
 
 
-def test_stream_callback_and_final_usage(client):
-    response = client.session.post.return_value
-    response.iter_content.return_value = _ndjson_chunks([
-        b"   ", b'{"thinking":"hidden"}', b'{"response":"Hello"}',
-        b'{"response":"!","done":true,"eval_count":2}', b"ignored",
-    ])
-    seen = []
-    assert list(client.stream_generate("q", callback=seen.append)) == ["Hello", "!"]
-    assert seen == ["Hello", "!"]
-    client._emit_usage.assert_called_once()
-    assert client._emit_usage.call_args.args[0]["eval_count"] == 2
-    response.close.assert_called_once()
-
-
 def test_collected_generation_handles_metadata_only_final_frame(client):
     response = client.session.post.return_value
     response.iter_content.return_value = _ndjson_chunks(['{"response":"A"}', '{"response":"B"}', '{"done":true}'])
     assert client.generate("q", stream=True) == "AB"
     client._emit_usage.assert_called_once()
     response.close.assert_called_once()
-
-
-def test_early_cancellation_closes_response(client):
-    response = client.session.post.return_value
-    response.iter_content.return_value = _ndjson_chunks([b'{"response":"A"}', b'{"response":"B"}'])
-    stream = client.stream_generate("q")
-    assert next(stream) == "A"
-    stream.close()
-    response.close.assert_called_once()
-    client._emit_usage.assert_not_called()
 
 
 def test_stream_failure_does_not_return_partial_answer_or_echo_error(client):
@@ -113,15 +89,6 @@ def test_decision_strips_incomplete_reasoning_and_preserves_ordinary_text():
 @pytest.mark.parametrize(("budget", "expected"), [(2048, 4096), (12000, 16384), (18000, 18000)])
 def test_retry_budget(budget, expected):
     assert retry_budget(budget) == expected
-
-
-def test_failed_http_stream_is_closed_before_iteration(client):
-    response = client.session.post.return_value
-    response.raise_for_status.side_effect = requests.HTTPError("bad status")
-    with pytest.raises(requests.HTTPError):
-        list(client.stream_generate("q"))
-    response.close.assert_called_once()
-    response.iter_content.assert_not_called()
 
 
 def test_truncated_stream_does_not_return_partial_answer(client):
@@ -163,25 +130,6 @@ def test_non_streaming_incomplete_replies(client, reply):
     client._emit_usage.assert_not_called()
 
 
-def test_decision_callback_never_receives_reasoning_split_across_frames(client):
-    client._thinking_capable = "no"
-    client.session.post.return_value.iter_content.return_value = _ndjson_chunks([
-        '{"response":"<THI"}', '{"response":"NK>outer<think>inner</think>hidden"}',
-        '{"response":"</think>route","done":true}',
-    ])
-    seen = []
-    assert list(client.stream_generate("q", callback=seen.append, purpose="decision")) == ["route"]
-    assert seen == ["route"]
-
-
-def test_callback_error_closes_stream_immediately(client):
-    response = client.session.post.return_value
-    response.iter_content.return_value = _ndjson_chunks(['{"response":"a"}', '{"done":true}'])
-    with pytest.raises(RuntimeError):
-        next(client.stream_generate("q", callback=Mock(side_effect=RuntimeError)))
-    response.close.assert_called_once()
-
-
 def test_chat_uses_per_request_window_and_reports_usage(client):
     response = client.session.post.return_value
     response.json.return_value = {"message": {"content": "answer"}, "eval_count": 3}
@@ -204,15 +152,6 @@ def test_chat_rejects_malformed_results(client, reply):
         client.chat([])
     response.close.assert_called_once()
     client._emit_usage.assert_not_called()
-
-
-@pytest.mark.parametrize("vector", [[], None, [True], ["1"], [float("nan")], [float("inf")], [10**400]])
-def test_invalid_embedding_is_rejected(client, vector):
-    response = client.session.post.return_value
-    response.json.return_value = {"embedding": vector}
-    with pytest.raises(ValueError):
-        client.get_embeddings("text")
-    response.close.assert_called_once()
 
 
 def test_retry_skipped_when_no_more_space_for_reasoning(client):

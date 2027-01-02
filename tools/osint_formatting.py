@@ -1,13 +1,19 @@
 """Section formatters for osint_search text output (pure dict -> list[str])."""
 from collections.abc import Callable
+from functools import cache
 
-from core.osint import DomainIntelligence, IPIntelligence
-from core.osint.formatting import format_email_intelligence, format_phone_intelligence
+from core.osint.module import IntelModule, intel_module
+
+
+@cache
+def _module(query_type: str) -> IntelModule:
+    """The module that renders results of *query_type*; formatting keeps no state."""
+    return intel_module(query_type)
 
 
 def _format_email_section(email_data: dict) -> list[str]:
     """Format single-email intelligence results (canonical shared layout)."""
-    return format_email_intelligence(email_data) + [""]
+    return [_module('email_intelligence').format(email_data), ""]
 
 
 def _format_batch_section(
@@ -72,7 +78,7 @@ def _format_email_batch_section(batch_data: dict) -> list[str]:
 
 def _format_phone_section(phone_data: dict) -> list[str]:
     """Format single-phone intelligence results (canonical shared layout)."""
-    return format_phone_intelligence(phone_data) + [""]
+    return [_module('phone_intelligence').format(phone_data), ""]
 
 
 def _format_phone_batch_section(batch_data: dict) -> list[str]:
@@ -92,14 +98,18 @@ def _format_phone_batch_section(batch_data: dict) -> list[str]:
 
 
 def _format_ip_section(ip_data: dict) -> list[str]:
-    """Format IP intelligence results, delegating to IPIntelligence."""
+    """Format IP intelligence results; a failed search has no report fields."""
     if 'error' in ip_data:
         return [f"❌ IP Analysis Error: {ip_data.get('error', 'Unknown error')}"]
-    return [IPIntelligence().format_results(ip_data)]
+    return [_module('ip_intelligence').format(ip_data)]
 
 
 def _format_social_section(social_data: dict) -> list[str]:
-    """Format social media intelligence results."""
+    """Format social media intelligence results.
+
+    The short section of the tool, not the module's full report: the data is
+    the tool's result around the module's analysis.
+    """
     lines = ["═══ Social Intelligence ═══"]
     if 'error' in social_data:
         lines.append(f"Error: {social_data.get('error', 'Unknown error')}")
@@ -157,8 +167,8 @@ def _format_suggestions_section(suggestions: dict) -> list[str]:
 
 
 def _format_domain_section(domain_data: dict) -> list[str]:
-    """Format domain intelligence results, delegating to DomainIntelligence."""
-    return [DomainIntelligence().format_results(domain_data)]
+    """Format domain intelligence results."""
+    return [_module('domain_intelligence').format(domain_data)]
 
 
 # Output order of the intelligence sections

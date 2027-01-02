@@ -83,11 +83,7 @@ class AdaptiveDriver(Driver):
                 )
                 telemetry.emit(
                     "adaptive.decision",
-                    **{
-                        "from_complexity": strategy["complexity"],
-                        "confidence": confidence,
-                        "escalate": do_escalate,
-                    },
+                    from_complexity=strategy["complexity"], confidence=confidence, escalate=do_escalate,
                 )
                 if not do_escalate or new_strategy is None:
                     break

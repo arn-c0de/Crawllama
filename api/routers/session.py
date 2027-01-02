@@ -26,6 +26,9 @@ async def _run_agent_session_op(method_name: str, principal_id: str):
     def operation():
         # Inspect the result while the principal's session is still attached.
         agent = runtime.agent
+        if agent is None:
+            # Shutdown released the agent while this operation was still queued.
+            raise HTTPException(status_code=503, detail="Agent is not available")
         result = getattr(agent, method_name)()
         if method_name == "save_session" and not result and agent.session.save_conflict:
             raise RevisionConflict("Session save conflict")

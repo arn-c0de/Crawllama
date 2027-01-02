@@ -90,7 +90,8 @@ class SecureConfig:
             # Make file hidden on Windows
             if os.name == 'nt':
                 import ctypes
-                ctypes.windll.kernel32.SetFileAttributesW(
+                # Windows only: typeshed declares windll just for win32.
+                ctypes.windll.kernel32.SetFileAttributesW(  # type: ignore[attr-defined]
                     str(self.encryption_key_path), 2
                 )
             return key

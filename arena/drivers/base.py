@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from arena.schema import Profile
+    from arena.schema import Profile, TokenSource
 
 
 @dataclass
@@ -60,7 +60,7 @@ class DriverResult:
     final_complexity: str | None = None
     tokens_in: int | None = None
     tokens_out: int | None = None
-    token_source: str | None = None
+    token_source: TokenSource | None = None
     #: effective window of the model, the base of ``context_utilisation``
     context_window: int | None = None
     extra_metrics: dict[str, float] = field(default_factory=dict)

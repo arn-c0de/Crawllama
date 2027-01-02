@@ -2,7 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
 
 from core.agent.result_selection import result_url, valid_source_fields
 from utils.content_sanitizer import EXTERNAL_CONTENT_END, EXTERNAL_CONTENT_START
@@ -16,7 +16,7 @@ def empty_last_content() -> dict[str, Any]:
     return {"type": None, "subject": None, "summary": None}
 
 
-def page_matches_result(page: object, result: dict[str, Any] | None) -> bool:
+def page_matches_result(page: object, result: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     """Validate live and saved pages, allowing legacy entries without a URL."""
     if result is None or not isinstance(page, dict):
         return False

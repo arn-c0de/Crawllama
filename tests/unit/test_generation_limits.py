@@ -36,18 +36,15 @@ def test_cloud_message_budget_uses_request_limit(provider, limit):
     assert prompt.endswith("question")
 
 
-@pytest.mark.parametrize("mode", ["standard", "collected", "callback"])
+@pytest.mark.parametrize("mode", ["standard", "collected"])
 def test_local_budget_uses_effective_context_and_response_limits(mode):
     client = OllamaClient(num_ctx=200, max_tokens=50, max_requests_per_minute=0)
     client.session = Mock()
     response = client.session.post.return_value
     response.json.return_value = {"response": "ok"}
     response.iter_content.return_value = [b'{"response":"ok","done":true}\n']
-    options = dict(prompt="x" * 600 + "question", system_prompt="rules", max_tokens=20, num_ctx=100)
-    if mode == "callback":
-        assert list(client.stream_generate(**options)) == ["ok"]
-    else:
-        assert client.generate(stream=mode == "collected", **options) == "ok"
+    options = {"prompt": "x" * 600 + "question", "system_prompt": "rules", "max_tokens": 20, "num_ctx": 100}
+    assert client.generate(stream=mode == "collected", **options) == "ok"
 
     body = client.session.post.call_args.kwargs["json"]
     assert len(body["prompt"]) + len(body["system"]) == 80 * CHARS_PER_TOKEN

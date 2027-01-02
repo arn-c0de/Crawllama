@@ -15,17 +15,20 @@ import json
 import logging
 import re
 import time
+from functools import partial
+from typing import Any
 from urllib.parse import unquote, urlparse, urlsplit
 
 from bs4 import BeautifulSoup
 
 from core.osint._common import DEFAULT_BROWSER_HEADERS, run_async
 from core.osint.query_parser import FREEMAIL_DOMAINS
-from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS
+from core.osint.social_platforms import SOCIAL_PLATFORMS, USERNAME_VARIATIONS, SocialPlatform
 from utils.http_response import response_text
 from utils.patterns import HTML_PARSER
 from utils.safe_fetch import DEFAULT_USER_AGENT, SafeFetcher
 from utils.sanitize import sanitize_for_logging
+from utils.validators import url_host
 from utils.workers import bounded_map
 
 # Optional LinkedIn API integration (graceful fallback to web scraping)
@@ -64,9 +67,21 @@ _TITLE_PLATFORM_NAMES = ('Twitter', 'Instagram', 'LinkedIn', 'Facebook', 'GitHub
 _META_TAG_FAMILIES = (('property', 'og:'), ('name', 'twitter:'))
 # Platforms probed for a domain's corporate accounts
 _CORPORATE_PLATFORMS = ('twitter', 'linkedin', 'facebook')
+
+
+def _starts_with(prefix: str, value: str | None) -> bool:
+    """Attribute filter for BeautifulSoup: *value* is None for a tag without the attribute."""
+    return value is not None and value.startswith(prefix)
+
 _MAX_BIO_CHARS = 200
 _MAX_TITLE_CHARS = 50
 _REPORT_BIO_CHARS = 80
+# Boxed title of the social report
+_REPORT_BANNER = (
+    "╔══════════════════════════════════════════════════════════════╗",
+    "║                 SOCIAL MEDIA INTELLIGENCE REPORT            ║",
+    "╚══════════════════════════════════════════════════════════════╝",
+)
 # Response size limit (MB) for profile pages
 _PROFILE_MAX_SIZE_MB = 5
 # Platforms probed at the same time. Platforms share no hosts, and the requests
@@ -134,7 +149,7 @@ class SocialIntelligence:
         if platforms is None:
             platforms = list(self.platforms.keys())
 
-        results = {
+        results: dict[str, Any] = {
             'username': username,
             'platforms_found': [],
             'platforms_not_found': [],
@@ -251,7 +266,7 @@ class SocialIntelligence:
                 return result
 
         for i, check_url in enumerate(check_urls):
-            method_name = f"method_{i+1}_{urlparse(check_url).netloc}"
+            method_name = f"method_{i+1}_{url_host(check_url)}"
             result['methods_tried'].append(method_name)
 
             if await self._probe_profile_url(check_url, method_name, platform, result, check_urls):
@@ -265,7 +280,7 @@ class SocialIntelligence:
         return result
 
     @staticmethod
-    def _new_presence_result(username: str, platform: str, platform_data: dict) -> dict:
+    def _new_presence_result(username: str, platform: str, platform_data: SocialPlatform) -> dict:
         """Build the initial presence-check result dictionary."""
         return {
             'platform': platform,
@@ -392,7 +407,7 @@ class SocialIntelligence:
         # ("example.dev" -> "examplev") and so probed a stranger's handle.
         domain_name = _domain_name_label(domain)
 
-        results = {
+        results: dict[str, Any] = {
             'domain': domain,
             'corporate_accounts': [],
             'official_presence': False
@@ -430,10 +445,10 @@ class SocialIntelligence:
 
     def _extract_profile_data(self, content: str, platform: str) -> dict:
         """Extract detailed profile information from HTML content."""
-        platform_data = self.platforms.get(platform, {})
-        extract_patterns = platform_data.get('extract_patterns', {})
+        platform_data = self.platforms.get(platform)
+        extract_patterns = platform_data.get('extract_patterns', {}) if platform_data else {}
 
-        profile_data = {
+        profile_data: dict[str, Any] = {
             'display_name': None,
             'bio': None,
             'follower_count': None,
@@ -462,8 +477,9 @@ class SocialIntelligence:
             # Look for meta description
             if not profile_data['bio']:
                 meta_desc = soup.find('meta', attrs={'name': 'description'})
-                if meta_desc:
-                    profile_data['bio'] = meta_desc.get('content', '')[:_MAX_BIO_CHARS]
+                description = meta_desc.get('content', '') if meta_desc else None
+                if isinstance(description, str):
+                    profile_data['bio'] = description[:_MAX_BIO_CHARS]
 
             # Extract additional metadata
             profile_data['raw_data'].update(self._extract_metadata(soup, platform))
@@ -478,7 +494,7 @@ class SocialIntelligence:
         return profile_data
 
     @staticmethod
-    def _apply_extract_patterns(profile_data: dict, content: str, extract_patterns: dict) -> None:
+    def _apply_extract_patterns(profile_data: dict, content: str, extract_patterns: dict[str, str]) -> None:
         """Fill *profile_data* from the platform-specific regex patterns."""
         for field, pattern in extract_patterns.items():
             matches = re.search(pattern, content, re.IGNORECASE | re.DOTALL)
@@ -539,21 +555,23 @@ class SocialIntelligence:
 
     def _extract_metadata(self, soup: BeautifulSoup, platform: str) -> dict:
         """Extract additional metadata from HTML soup."""
-        metadata = {}
+        metadata: dict[str, Any] = {}
 
         try:
             # Open Graph ("og:title" -> og_title) and Twitter Card data
             for attr, prefix in _META_TAG_FAMILIES:
-                tags = soup.find_all('meta', attrs={attr: lambda x, prefix=prefix: x and x.startswith(prefix)})
+                tags = soup.find_all('meta', attrs={attr: partial(_starts_with, prefix)})
                 for tag in tags:
-                    name = tag.get(attr, '').replace(prefix, '')
+                    name = tag.get(attr, '')
                     content = tag.get('content', '')
-                    if content:
-                        metadata[f"{prefix[:-1]}_{name}"] = content
+                    if content and isinstance(name, str):
+                        metadata[f"{prefix[:-1]}_{name.replace(prefix, '')}"] = content
 
             # Look for JSON-LD structured data
             json_ld_scripts = soup.find_all('script', type='application/ld+json')
             for script in json_ld_scripts:
+                if script.string is None:
+                    continue
                 try:
                     data = json.loads(script.string)
                     if isinstance(data, dict):
@@ -571,6 +589,14 @@ class SocialIntelligence:
         """Synchronous wrapper for username search (all platforms by default)."""
         return run_async(self.analyze_username(username, platforms))
 
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point: the search itself is asynchronous."""
+        return self.search_username_across_platforms(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.generate_social_report(result)
+
     def generate_social_report(self, analysis_results: dict) -> str:
         """Generate a comprehensive human-readable social intelligence report."""
         username = analysis_results['username']
@@ -578,62 +604,68 @@ class SocialIntelligence:
         total_count = analysis_results['summary']['total_platforms_checked']
         confidence = analysis_results['summary']['confidence_score']
 
-        report = f"""
-╔══════════════════════════════════════════════════════════════╗
-║                 SOCIAL MEDIA INTELLIGENCE REPORT            ║
-╚══════════════════════════════════════════════════════════════╝
+        depth = 'LinkedIn API + Web Scraping' if self.linkedin_api_ready else 'Enhanced Free Scraping (No API Keys Required)'
+        summary = analysis_results['summary']
 
-🎯 Target Username: {username}
-📅 Analysis Date: {time.strftime('%Y-%m-%d %H:%M:%S')}
-🔍 Analysis Depth: {'LinkedIn API + Web Scraping' if self.linkedin_api_ready else 'Enhanced Free Scraping (No API Keys Required)'}
-
-📊 SUMMARY:
-├─ Platforms Found: {found_count}/{total_count}
-├─ Confidence Score: {confidence:.1f}%
-├─ Detection Methods: Multiple URL checking, HTML parsing, metadata extraction
-└─ Risk Level: {_risk_level_label(len(analysis_results['summary']['risk_indicators']))}
-
-🌐 PLATFORMS WITH PRESENCE:
-"""
+        lines = [
+            "",
+            *_REPORT_BANNER,
+            "",
+            f"🎯 Target Username: {username}",
+            f"📅 Analysis Date: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"🔍 Analysis Depth: {depth}",
+            "",
+            "📊 SUMMARY:",
+            f"├─ Platforms Found: {found_count}/{total_count}",
+            f"├─ Confidence Score: {confidence:.1f}%",
+            "├─ Detection Methods: Multiple URL checking, HTML parsing, metadata extraction",
+            f"└─ Risk Level: {_risk_level_label(len(summary['risk_indicators']))}",
+            "",
+            "🌐 PLATFORMS WITH PRESENCE:",
+        ]
 
         for platform_data in analysis_results['platforms_found']:
-            report += _format_platform_entry(platform_data)
+            lines += _format_platform_entry(platform_data)
 
         if analysis_results.get('platforms_unchecked'):
-            report += f"├─ ❔ No answer from: {', '.join(analysis_results['platforms_unchecked'])}\n"
+            lines.append(f"├─ ❔ No answer from: {', '.join(analysis_results['platforms_unchecked'])}")
 
         if analysis_results.get('variations'):
-            report += "\n🔄 USERNAME VARIATIONS FOUND:\n"
+            lines += ["", "🔄 USERNAME VARIATIONS FOUND:"]
             for variation in analysis_results['variations']:
                 url = (variation.get('profile_data') or {}).get('url', '')
-                report += f"├─ {variation['variation']} on {variation['platform']}: {url}\n"
+                lines.append(f"├─ {variation['variation']} on {variation['platform']}: {url}")
 
-        if analysis_results['summary'].get('risk_indicators'):
-            report += "\n⚠️  RISK INDICATORS:\n"
-            for indicator in analysis_results['summary']['risk_indicators']:
-                report += f"├─ {indicator}\n"
+        if summary.get('risk_indicators'):
+            lines += ["", "⚠️  RISK INDICATORS:"]
+            lines += [f"├─ {indicator}" for indicator in summary['risk_indicators']]
 
-        # Add technical details
-        report += "\n🔧 TECHNICAL DETAILS:\n"
         total_methods = sum(len(p.get('methods_tried', [])) for p in analysis_results['platforms_found'])
-        report += f"├─ Total Detection Attempts: {total_methods}\n"
-        report += "├─ Robots.txt Compliance: ✅ Checked\n"
-        report += "├─ HTML Parsing: ✅ BeautifulSoup + Regex\n"
-        report += "├─ Metadata Extraction: ✅ OpenGraph + Twitter Cards\n"
-        report += "└─ Alternative URLs: ✅ Multiple endpoints per platform\n"
-
-        report += "\n💡 RECOMMENDATIONS:\n"
+        lines += [
+            "",
+            "🔧 TECHNICAL DETAILS:",
+            f"├─ Total Detection Attempts: {total_methods}",
+            "├─ Robots.txt Compliance: ✅ Checked",
+            "├─ HTML Parsing: ✅ BeautifulSoup + Regex",
+            "├─ Metadata Extraction: ✅ OpenGraph + Twitter Cards",
+            "└─ Alternative URLs: ✅ Multiple endpoints per platform",
+            "",
+            "💡 RECOMMENDATIONS:",
+        ]
         if found_count == 0:
-            report += "├─ Consider checking username variations or typos\n"
-            report += f"├─ Try searching with quotes: \"{username}\"\n"
+            lines += [
+                "├─ Consider checking username variations or typos",
+                f"├─ Try searching with quotes: \"{username}\"",
+            ]
         elif found_count > 7:
-            report += "├─ High social media presence detected\n"
-            report += "├─ Consider cross-referencing profile information\n"
+            lines += [
+                "├─ High social media presence detected",
+                "├─ Consider cross-referencing profile information",
+            ]
+        # The report ends with a line break
+        lines += ["└─ Use OSINT tools for deeper investigation", ""]
 
-        report += "└─ Use OSINT tools for deeper investigation\n"
-
-        return report
-
+        return "\n".join(lines)
 
 def _same_site(url: str, platform_url: str) -> bool:
     """True if *url* is on the platform's own host or one of its subdomains."""
@@ -663,26 +695,26 @@ def _risk_level_label(indicator_count: int) -> str:
     return '🟢 LOW'
 
 
-def _format_platform_entry(platform_data: dict) -> str:
+def _format_platform_entry(platform_data: dict) -> list[str]:
     """Report lines for one platform with presence (URL plus profile details)."""
     profile = platform_data.get('profile_data', {})
-    lines = f"├─ {platform_data['platform'].upper()}: {platform_data['url']}\n"
+    lines = [f"├─ {platform_data['platform'].upper()}: {platform_data['url']}"]
 
     if profile.get('verified'):
-        lines += "│  ├─ ✅ VERIFIED ACCOUNT\n"
+        lines.append("│  ├─ ✅ VERIFIED ACCOUNT")
     if profile.get('display_name'):
-        lines += f"│  ├─ 👤 Name: {profile['display_name']}\n"
+        lines.append(f"│  ├─ 👤 Name: {profile['display_name']}")
     if profile.get('bio'):
         bio = profile['bio']
         if len(bio) > _REPORT_BIO_CHARS:
             bio = bio[:_REPORT_BIO_CHARS] + "..."
-        lines += f"│  ├─ 📝 Bio: {bio}\n"
+        lines.append(f"│  ├─ 📝 Bio: {bio}")
     if profile.get('follower_count'):
-        lines += f"│  ├─ 👥 Followers: {profile['follower_count']:,}\n"
+        lines.append(f"│  ├─ 👥 Followers: {profile['follower_count']:,}")
     if profile.get('location'):
-        lines += f"│  ├─ 📍 Location: {profile['location']}\n"
+        lines.append(f"│  ├─ 📍 Location: {profile['location']}")
     if platform_data.get('success_method'):
-        lines += f"│  └─ 🔧 Detection Method: {platform_data['success_method']}\n"
+        lines.append(f"│  └─ 🔧 Detection Method: {platform_data['success_method']}")
     else:
-        lines += f"│  └─ 🔧 Methods Tried: {len(platform_data.get('methods_tried', []))}\n"
+        lines.append(f"│  └─ 🔧 Methods Tried: {len(platform_data.get('methods_tried', []))}")
     return lines

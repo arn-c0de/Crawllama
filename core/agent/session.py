@@ -6,11 +6,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from filelock import FileLock, Timeout
 
 from core.agent.session_restore import RestoredSession, empty_last_content, restore_session, trim_page_cache
+from core.llm_protocol import LLMClient
 from utils.private_files import (
     FileRevision,
     RevisionConflict,
@@ -21,6 +22,14 @@ from utils.private_files import (
 from utils.sanitize import redact_urls_in_text
 
 logger = logging.getLogger("crawllama")
+
+
+class AgentHost(Protocol):
+    """What a flow or mixin needs from the agent it is attached to (``self.agent``)."""
+
+    config: dict[str, Any]
+    llm: LLMClient
+    session: "SessionManager"
 
 
 @dataclass

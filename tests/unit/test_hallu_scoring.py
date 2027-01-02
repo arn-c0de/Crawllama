@@ -45,3 +45,12 @@ def test_length_is_not_repetition():
 def test_invented_figures_still_warn(text):
     assert _warned(_check(text, "Summarize: the company sells software licences in Europe."))
     assert not _warned(_check(text, f"Source text: {text}"))
+
+
+def test_a_contradiction_is_reported_once_per_pattern_pair():
+    text = "It always rains there. It always snows too, yet it never rains and never snows."
+    found = [v for v in _check(text).violations if v["type"] == "internal_contradiction"]
+    assert len(found) == 1 and found[0]["severity"] == "high"
+    assert not any(
+        v["type"] == "internal_contradiction" for v in _check("It always rains there.").violations
+    )

@@ -13,7 +13,7 @@ from typing import Any
 
 from arena.drivers._fakes import FakeLLM, offline_agent_config
 from arena.drivers.base import Driver, DriverContext, DriverResult
-from core import telemetry
+from arena.events import emit_event
 
 
 class AgentDriver(Driver):
@@ -25,11 +25,11 @@ class AgentDriver(Driver):
         answer = str(scenario_input.get("answer", "canned agent answer"))
         query = str(scenario_input.get("query", ""))
 
-        telemetry.emit("agent.started", **{"arena.driver": self.name})
+        emit_event("agent.started", {"arena.driver": self.name})
         agent = SearchAgent(offline_agent_config(context.workdir), enable_web=False)
         agent.llm = FakeLLM(answer)
         out = agent.query(query, use_tools=False)
-        telemetry.emit("agent.completed", **{"arena.driver": self.name})
+        emit_event("agent.completed", {"arena.driver": self.name})
 
         return DriverResult(
             success=bool(out),

@@ -10,8 +10,8 @@ from typing import Any
 try:
     from ..theme import ICONS as THEME_ICONS
 except ImportError:  # executed directly as a script: no parent package
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from theme import ICONS as THEME_ICONS
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from core.health.theme import ICONS as THEME_ICONS
 
 # Statuses with a row color tag, in registration order
 _STATUS_TAGS = ('passed', 'failed', 'running', 'skipped', 'error', 'timeout')
@@ -38,7 +38,7 @@ class TestTreeWidget(ttk.Frame):
 
         self.on_select = on_select
         self.on_double_click = on_double_click
-        self.test_items = {}  # Maps test IDs to tree items
+        self.test_items: dict[str, dict[str, Any]] = {}  # Maps test IDs to tree items
 
         self._create_widgets()
 
@@ -97,7 +97,7 @@ class TestTreeWidget(ttk.Frame):
         self.test_items = {}
 
         # Group by category
-        categories = {}
+        categories: dict[str, list[dict[str, Any]]] = {}
         for test_file in test_files:
             categories.setdefault(test_file.get('category', 'other'), []).append(test_file)
 
@@ -129,7 +129,7 @@ class TestTreeWidget(ttk.Frame):
         )
 
         # Store mapping
-        function_items = {}
+        function_items: dict[str, str] = {}
         self.test_items[test_file['file']] = {
             'tree_id': file_id,
             'test_file': test_file,

@@ -1,9 +1,9 @@
 """Conversation-context assembly for SearchAgent.
 
-Extracted from ``agent.py`` as a delegation collaborator (same pattern as
-:class:`ToolsFlow` / :class:`OSINTFlow` / :class:`ResultFlow`):
-:class:`SearchAgent` holds a ``ContextBuilder(self)`` and forwards the entry
-points. These methods reach back into the agent through ``self.agent``.
+Collaborator of :class:`SearchAgent` (same pattern as :class:`ToolsFlow` /
+:class:`OSINTFlow` / :class:`ResultFlow`). The agent and :class:`ResultFlow`
+call the public methods directly; session and context manager come from
+``self.agent``.
 """
 import re
 from typing import Any
@@ -28,7 +28,7 @@ class ContextBuilder:
     def __init__(self, agent):
         self.agent = agent
 
-    def _build_conversation_context(self) -> str:
+    def build_conversation_context(self) -> str:
         """
         Build context string from conversation history.
 
@@ -107,7 +107,7 @@ class ContextBuilder:
             })
         return sections
 
-    def _prepare_page_content_for_analysis(self, content: str, max_tokens: int = 600) -> str:
+    def prepare_page_content_for_analysis(self, content: str, max_tokens: int = 600) -> str:
         """
         Normalize crawled page content for LLM analysis.
 

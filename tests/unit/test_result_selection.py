@@ -32,8 +32,8 @@ def test_comparison_resolves_first_two_in_order():
 def test_no_results_has_same_message_for_both_routes():
     flow = ResultFlow(SimpleNamespace(session=SimpleNamespace(last_search_results=[])))
     expected = "No previous search results available. Please perform a search first."
-    assert flow._handle_result_reference("Quelle 1") == expected
-    assert flow._handle_connection_analysis("compare results 1 and 2") == expected
+    assert flow.handle_result_reference("Quelle 1") == expected
+    assert flow.handle_connection_analysis("compare results 1 and 2") == expected
 
 
 @pytest.mark.parametrize("url", [None, "", "   ", 42])
@@ -41,7 +41,7 @@ def test_unusable_url_never_reaches_page_reader(url):
     results = [{"url": "https://a.example"}, {"url": url}]
     flow = ResultFlow(SimpleNamespace(session=SimpleNamespace(last_search_results=results)))
     flow._fetch_and_cache_page = Mock()
-    assert flow._handle_result_reference("source 2") == "Error accessing result #2."
+    assert flow.handle_result_reference("source 2") == "Error accessing result #2."
     assert flow._load_one_result_page(2)["ok"] is False
     assert flow._resolve_connection_targets("compare sources 1 and 2") == ([], "Error accessing result #2.")
     flow._fetch_and_cache_page.assert_not_called()

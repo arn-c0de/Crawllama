@@ -72,9 +72,12 @@ class AsyncFetcher:
         fetcher = get_safe_fetcher()
         proxy_validator = ProxyValidator.load_from_env()
         proxies = proxy_validator.proxies_for_url(url) if proxy_validator.is_configured() else None
+        total = self.timeout.total
+        if total is None:
+            raise ValueError("AsyncFetcher needs a total timeout")
         response = fetcher.get(
             url,
-            timeout=int(self.timeout.total),
+            timeout=int(total),
             headers=self.headers,
             max_size_mb=self.max_size_mb,
             allow_redirects=self.allow_redirects if self.use_safe_fetcher else False,

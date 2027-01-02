@@ -36,7 +36,7 @@ class ComplianceDriver(Driver):
 
         with telemetry.span("compliance.checked", **{"arena.query_type": query_type}):
             allowed, message = compliance.check_query(query, user, query_type)
-        telemetry.emit("compliance.decision", **{"allowed": allowed})
+        telemetry.emit("compliance.decision", allowed=allowed)
 
         return DriverResult(
             success=True,

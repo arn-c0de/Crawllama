@@ -112,3 +112,17 @@ def test_timeout_of_single_method_only_counts_selected_test(runner, monkeypatch)
     assert result["status"] == "timeout"
     assert result["total"] == 1
     assert file["function_count"] == 40
+
+
+def test_output_without_summary_line_counts_verdicts(runner):
+    stdout = (
+        "tests\\unit\\test_a.py::TestThing::test_one[x-1] PASSED [ 33%]\n"
+        "tests/unit/test_a.py::test_two FAILED [ 66%]\n"
+        "tests/unit/test_a.py::test_three SKIPPED [100%]\n"
+    )
+    result = runner._parse_text_output(FILES[0], stdout, "", 0.1, 1)
+    assert (result["passed"], result["failed"], result["skipped"], result["test_errors"]) == (1, 1, 1, 0)
+    assert result["status"] == "failed"
+    assert [(d["name"], d["outcome"]) for d in result["details"]] == [
+        ("test_one[x-1]", "passed"), ("test_two", "failed"), ("test_three", "skipped"),
+    ]

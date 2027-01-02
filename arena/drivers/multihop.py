@@ -13,7 +13,7 @@ from typing import Any
 
 from arena.drivers._fakes import FakeLLM, offline_agent_config
 from arena.drivers.base import Driver, DriverContext, DriverResult
-from core import telemetry
+from arena.events import emit_event
 
 
 def _neutralise_web(agent: Any) -> None:
@@ -43,12 +43,12 @@ class MultiHopDriver(Driver):
 
         config = offline_agent_config(context.workdir, session_file=False)
 
-        telemetry.emit("agent.started", **{"arena.driver": self.name})
+        emit_event("agent.started", {"arena.driver": self.name})
         agent = MultiHopReasoningAgent(config, max_hops=max_hops, enable_critique=False)
         agent.llm = FakeLLM(answer)
         _neutralise_web(agent)
         result = agent.query(query)
-        telemetry.emit("agent.completed", **{"arena.driver": self.name})
+        emit_event("agent.completed", {"arena.driver": self.name})
 
         return DriverResult(
             success=bool(result.get("answer")),

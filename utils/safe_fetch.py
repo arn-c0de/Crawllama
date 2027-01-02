@@ -95,17 +95,28 @@ class _PinnedIPAdapter(HTTPAdapter):
         kwargs["assert_hostname"] = self._hostname
         super().init_poolmanager(*args, **kwargs)
 
-    def send(self, request, **kwargs):
-        parsed = urlparse(request.url)
-        if parsed.hostname != self._hostname:
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float | None, float | None] | None = None,
+        verify: bool | str = True,
+        cert: str | tuple[str, str] | None = None,
+        proxies: dict[str, str] | None = None,
+    ) -> requests.Response:
+        url = request.url
+        parsed = urlparse(url or "")
+        if url is None or parsed.hostname != self._hostname:
             raise ValueError("Prepared hostname differs from validated hostname")
         ip = f"[{self._pinned_ip}]" if ":" in self._pinned_ip else self._pinned_ip
         netloc = ip + (f":{parsed.port}" if parsed.port is not None else "")
         pinned_request = request.copy()
         pinned_request.url = urlunparse(parsed._replace(netloc=netloc))
         pinned_request.headers["Host"] = parsed.netloc.rsplit("@", 1)[-1]
-        response = super().send(pinned_request, **kwargs)
-        response.url = request.url
+        response = super().send(
+            pinned_request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies,
+        )
+        response.url = url
         response.request = request
         return response
 
@@ -192,8 +203,21 @@ class SafeFetcher:
         )
 
     def _get_domain(self, url: str) -> str:
-        """Extract domain from URL."""
-        return urlparse(url).netloc.rsplit("@", 1)[-1]
+        """Circuit-breaker key of *url*: its host, plus an explicit port.
+
+        Spelling variants of one host (case, trailing dot, credentials) share
+        a key. The port stays: a dead service on one port says nothing about
+        the others.
+        """
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").rstrip(".")
+        if ":" in host:
+            host = f"[{host}]"  # IPv6 literal: keep the port unambiguous
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        return host if port is None else f"{host}:{port}"
     
     def _is_domain_blocked(self, domain: str) -> bool:
         """Check if domain is currently blocked by circuit breaker."""
@@ -297,7 +321,10 @@ class SafeFetcher:
                 session.close()
             raise
         # Session is closed alongside the response (see _close_response_quietly).
-        response._transport_session = session
+        # Our own attribute, so the session lives exactly as long as the response that the
+        # caller holds. requests.Response declares no such attribute and cannot be
+        # subclassed here (the adapter creates it), hence the ignore.
+        response._transport_session = session  # type: ignore[attr-defined]
         return response
     
     def _allowed_domains_list(self) -> list[str] | None:
@@ -325,10 +352,39 @@ class SafeFetcher:
         is_safe, error, pinned_ip = self._validate_destination(redirect_url)
         if not is_safe:
             logger.error("SSRF protection blocked redirect (details suppressed)")  # lgtm[py/clear-text-logging-sensitive-data] - Redirect details omitted
-            raise ValueError(f"SSRF protection: Redirect to dangerous URL blocked - {sanitize_exception_message(error)}")
+            raise ValueError(f"SSRF protection: Redirect to dangerous URL blocked - {sanitize_exception_message(error or 'unsafe destination')}")
         # Redirect targets are subject to the same content policies as the initial URL
         self._enforce_content_policies(redirect_url)
         return pinned_ip
+
+    @staticmethod
+    def _redirected_request(
+        status_code: int, method: str, headers: dict[str, str], kwargs: dict, *, cross_origin: bool,
+    ) -> tuple[str, dict[str, str]]:
+        """Method and headers of the next hop; removes from *kwargs* what must not follow it.
+
+        Raises:
+            ValueError: If a request body would travel to a different origin
+        """
+        # Discard every body source when switching to a retrieval request.
+        # In particular, requests builds multipart bodies from files alone.
+        if (
+            (status_code == 303 and method.upper() not in {"HEAD", "GET"})
+            or (status_code in (301, 302) and method.upper() == "POST")
+        ):
+            method = "GET"
+            for argument in _BODY_ARGUMENTS:
+                kwargs.pop(argument, None)
+            headers = {k: v for k, v in headers.items() if k.lower() not in _BODY_HEADERS}
+
+        if cross_origin:
+            if any(kwargs.get(argument) is not None for argument in _BODY_ARGUMENTS):
+                raise ValueError("Refusing to forward a request body to a different origin")
+            headers = {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_HEADERS}
+            for argument in ("auth", "cert", "cookies"):
+                kwargs.pop(argument, None)
+
+        return method, headers
 
     def _validate_and_follow_redirects(
         self,
@@ -412,24 +468,10 @@ class SafeFetcher:
             if redirect_allowed is not None and not redirect_allowed(redirect_url):
                 raise ValueError("Redirect target is outside the permitted routes")
 
-            # Discard every body source when switching to a retrieval request.
-            # In particular, requests builds multipart bodies from files alone.
-            if (
-                (response.status_code == 303 and method.upper() not in {"HEAD", "GET"})
-                or (response.status_code in (301, 302) and method.upper() == "POST")
-            ):
-                method = "GET"
-                for argument in _BODY_ARGUMENTS:
-                    kwargs.pop(argument, None)
-                headers = {k: v for k, v in headers.items() if k.lower() not in _BODY_HEADERS}
-
-            if _origin(redirect_url) != _origin(current_url):
-                if any(kwargs.get(argument) is not None for argument in _BODY_ARGUMENTS):
-                    raise ValueError("Refusing to forward a request body to a different origin")
-                headers = {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_HEADERS}
-                kwargs.pop("auth", None)
-                kwargs.pop("cert", None)
-                kwargs.pop("cookies", None)
+            method, headers = self._redirected_request(
+                response.status_code, method, headers, kwargs,
+                cross_origin=_origin(redirect_url) != _origin(current_url),
+            )
 
             current_pinned_ip = self._assert_redirect_safe(redirect_url)
 
@@ -507,7 +549,7 @@ class SafeFetcher:
             logger.debug("Using proxy for URL")  # lgtm[py/clear-text-logging-sensitive-data] - URL content not logged
 
     def _validate_destination(self, url: str) -> tuple[bool, str | None, str | None]:
-        options = {}
+        options: dict[str, dict[str, str]] = {}
         self._apply_proxy(url, options)
         # A regular proxy may resolve a public-looking name into its own private
         # network. Require a public literal and validate it without system DNS.

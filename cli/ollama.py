@@ -28,7 +28,7 @@ def _ollama_model_names(payload: dict, *, include_aliases: bool = False) -> list
     rows = payload.get("models")
     if payload.get("error") or not isinstance(rows, list):
         raise ValueError("Invalid Ollama model list")
-    names = {}
+    names: dict[str, None] = {}  # insertion-ordered set
     for row in rows:
         if not isinstance(row, dict):
             continue

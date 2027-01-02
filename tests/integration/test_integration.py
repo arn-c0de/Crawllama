@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture
 def test_config():
     """Load test configuration."""
-    config = {
+    return {
         "llm": {
             "provider": "ollama",
             "base_url": "http://127.0.0.1:11434",
@@ -25,7 +25,6 @@ def test_config():
             "enabled": False
         }
     }
-    return config
 
 
 def test_config_loading():

@@ -69,7 +69,7 @@ def is_memory_query(query: str) -> bool:
     if URL_PATTERN.search(query) or mentions_local_documents(query):
         return False
     match = _MEMORY_QUERY_RE.search(query)
-    return bool(match) and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
+    return match is not None and bool(_MEMORY_QUERY_TAIL_RE.fullmatch(query, match.end()))
 
 
 def is_store_command(query: str) -> bool:

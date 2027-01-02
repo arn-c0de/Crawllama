@@ -1,5 +1,5 @@
 """Breach sources and manager exports."""
-from .base import BreachResult, BreachSource, SourceHealth, SourceType
+from .base import BreachResult, BreachSource, SourceType
 from .dehashed_source import DeHashedBreachSource
 from .github_source import GitHubLeakSource
 from .hibp_source import HIBPBreachSource
@@ -56,7 +56,6 @@ __all__ = [
     "BreachSource",
     "BreachResult",
     "SourceType",
-    "SourceHealth",
     "BreachManager",
     "create_default_manager",
     "HIBPBreachSource",

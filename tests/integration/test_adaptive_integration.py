@@ -319,7 +319,6 @@ class TestInitializeAdaptiveSystem:
             agent=agent,
             multihop_agent=multihop_agent,
             system_monitor=None,
-            performance_tracker=None
         )
 
         assert adaptive_manager is not None
@@ -348,7 +347,6 @@ class TestInitializeAdaptiveSystem:
             agent=agent,
             multihop_agent=multihop_agent,
             system_monitor=monitor,
-            performance_tracker=None
         )
 
         # Should have monitoring enabled

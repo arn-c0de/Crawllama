@@ -25,7 +25,6 @@ __all__ = [
     "reverse_dns",
     "tor_blocks_local_lookup",
     "run_async",
-    "section_header",
     "weighted_confidence",
 ]
 
@@ -151,9 +150,3 @@ def classify_severity(
         if all(count <= limit for count, limit in zip(counts, limits, strict=True)):
             return label
     return default
-
-
-def section_header(title: str, width: int) -> list[str]:
-    """Report lines for a section title framed by two ``=`` rules."""
-    rule = '=' * width
-    return [rule, title, rule]

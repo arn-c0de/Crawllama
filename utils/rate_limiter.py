@@ -136,18 +136,18 @@ class RobotsChecker:
                 raise ValueError("No usable robots.txt response")
             # Only a definitive missing file permits a crawl without rules.
             if response.status_code in (404, 410):
-                parser.allow_all = True
+                parser.allow_all = True  # type: ignore[attr-defined]  # set by the stdlib, missing in typeshed
             elif response.status_code == 200:
                 parser.parse(response_text(response).splitlines())
             else:
-                parser.disallow_all = True
+                parser.disallow_all = True  # type: ignore[attr-defined]  # as above
             logger.info("Fetched robots.txt (HTTP %d)", response.status_code)
 
         except Exception as e:
             logger.warning("Failed to fetch robots.txt (%s)", type(e).__name__)
             # RobotFileParser exposes disallow_all as a boolean attribute, not a callable.
-            parser.disallow_all = True
-            parser.allow_all = False
+            parser.disallow_all = True  # type: ignore[attr-defined]  # as above
+            parser.allow_all = False  # type: ignore[attr-defined]  # as above
 
         with self.lock:
             self.parsers.pop(robots_url, None)

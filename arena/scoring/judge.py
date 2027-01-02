@@ -69,6 +69,13 @@ class PairwiseResult:
     raw: list[str] = field(default_factory=list)
 
 
+_Position = Literal["first", "second", "tie"]
+_Side = Literal["A", "B", "tie"]
+# which answer a position names in each of the two orderings of a blind comparison
+_AB_ORDER: dict[_Position, _Side] = {"first": "A", "second": "B", "tie": "tie"}
+_BA_ORDER: dict[_Position, _Side] = {"first": "B", "second": "A", "tie": "tie"}
+
+
 @dataclass
 class BlindPairwiseResult:
     """Blind A/B + B/A pairwise with positional-bias detection."""
@@ -221,13 +228,14 @@ class Judge:
         ba = (PairwiseResult(failed=True) if ab.failed
               else self.pairwise(question, answer_b, answer_a, reference))  # first=B, second=A
 
-        if ab.failed or ba.failed:
+        # a verdict that did not fail always names a winner; None is treated as failed too
+        if ab.failed or ba.failed or ab.winner is None or ba.winner is None:
             return BlindPairwiseResult(
                 winner="tie", positional_disagreement=False, order_ab=ab, order_ba=ba, failed=True
             )
 
-        winner_ab = {"first": "A", "second": "B", "tie": "tie"}[ab.winner]
-        winner_ba = {"first": "B", "second": "A", "tie": "tie"}[ba.winner]
+        winner_ab = _AB_ORDER[ab.winner]
+        winner_ba = _BA_ORDER[ba.winner]
 
         if winner_ab == winner_ba:
             return BlindPairwiseResult(

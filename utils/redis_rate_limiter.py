@@ -215,12 +215,15 @@ class RedisRateLimiter:
         try:
             return self._check_and_consume(state)
 
-        except Exception as e:
+        # SECURITY: fail closed onto a process-local token bucket rather than
+        # allowing unconditionally. A Redis outage must not disable rate
+        # limiting (which would amplify a DoS).
+        except (redis.RedisError, ConnectionError, TimeoutError) as e:
             logger.error(f"Redis error in rate limiting: {e}")
-            # SECURITY: fail closed onto a process-local token bucket rather than
-            # allowing unconditionally. A Redis outage must not disable rate
-            # limiting (which would amplify a DoS).
-            return self._check_rate_limit_memory(key, limit, window, current_time)
+        except Exception:
+            # Not an outage but a bug: keep the traceback, and keep limiting.
+            logger.exception("Unexpected error in rate limiting")
+        return self._check_rate_limit_memory(key, limit, window, current_time)
 
     def _check_and_consume(self, state: _BucketState) -> tuple[bool, dict[str, Any]]:
         """Read, refill and consume the bucket as one optimistic transaction.
@@ -286,7 +289,9 @@ class RedisRateLimiter:
         """Report an allowed request after its token was consumed."""
         tokens = state.tokens - 1.0
         remaining = int(tokens)
-        reset_at = state.current_time + _seconds_until(state.limit, tokens, state.refill_rate)
+        seconds_to_full = _seconds_until(state.limit, tokens, state.refill_rate)
+        # A bucket that does not refill is reported like a rejected request's
+        reset_at = state.current_time + (state.window if seconds_to_full is None else seconds_to_full)
 
         logger.debug(
             f"Rate limit OK for {state.user_id} on {state.endpoint}: "

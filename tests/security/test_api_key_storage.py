@@ -8,7 +8,7 @@ from threading import Event, get_ident
 from unittest.mock import Mock
 
 import pytest
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from core import api_key_manager
 from core.api_key_manager import APIKeyManager
@@ -134,7 +134,7 @@ def backend(tmp_path, monkeypatch):
 
     def connect(*args, allow_fallback, verify_connection, **kwargs):
         if clients["redis"] is None and not allow_fallback:
-            raise ConnectionError("Redis unavailable")
+            raise RedisConnectionError("Redis unavailable")
         if clients["redis"] is not None and verify_connection:
             clients["redis"].ping()
         return clients["redis"]
@@ -170,7 +170,7 @@ def test_migration_preserves_file_keys_and_revocations_from_both_stores(backend,
 
     server.connected = False
     offline = APIKeyManager(storage_file=path)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(RedisConnectionError):
         offline.validate_key(file_only)
     server.connected = True
     assert offline.validate_key(file_only) == (True, "owner")
@@ -186,12 +186,12 @@ def test_failed_redis_revocation_does_not_report_success_or_use_stale_file(backe
     original_pipeline = manager.redis_client.pipeline
 
     def unavailable(*args, **kwargs):
-        raise ConnectionError("Redis unavailable")
+        raise RedisConnectionError("Redis unavailable")
 
     monkeypatch.setattr(manager.redis_client, "pipeline", unavailable)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(RedisConnectionError):
         manager.validate_key(plaintext)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(RedisConnectionError):
         manager.revoke_key(key_id)
     monkeypatch.setattr(manager.redis_client, "pipeline", original_pipeline)
 

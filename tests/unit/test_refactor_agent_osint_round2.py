@@ -13,7 +13,6 @@ from core.osint.company_intel import CompanyIntelligence
 from core.osint.domain_intel import DomainIntelligence
 from core.osint.ip_intel import IPIntelligence, _service_geo
 from core.osint.phone_intel import PhoneIntelligence
-from core.osint.query_enhancer import QueryEnhancer
 from core.osint.social_intel import SocialIntelligence
 
 
@@ -169,16 +168,6 @@ def test_phone_basic_country_prefixes():
     assert intel._analyze_basic("+39 06 1234567", region="IT")["country"] == "Region: IT"
     assert intel._analyze_basic("+39 06 1234567")["country"] is None
     assert intel._type_to_string(6) == "voip" and intel._type_to_string(99) == "unknown"
-
-
-def test_query_enhancer_context_prompts():
-    prompts = []
-    llm = SimpleNamespace(generate=lambda prompt, system_prompt: prompts.append(prompt) or ' "expanded" ')
-    enhancer = QueryEnhancer(llm)
-    assert enhancer.expand_context("Jane Doe", entity_type="person") == "expanded"
-    assert enhancer.expand_context("x", entity_type="nope") == "expanded"
-    assert "This person should be investigated." in prompts[0]
-    assert "What should be investigated about this topic?" in prompts[1]
 
 
 def test_compliance_audit_entries(tmp_path, monkeypatch):

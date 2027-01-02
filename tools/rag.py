@@ -107,7 +107,7 @@ class RAGManager:
         """
         self.batch_size = batch_size
         self.max_workers = max_workers
-        self.collection = None
+        self.collection: VectorIndex | None = None
         self.fallback_mode = False
 
         try:
@@ -121,6 +121,12 @@ class RAGManager:
         """Release the encoder and local collection."""
         self.collection = None
         self.fallback_mode = True
+
+    def _index(self) -> VectorIndex:
+        """The open index; fails by name once it is closed or could not be opened."""
+        if self.collection is None:
+            raise RuntimeError("Local index not available")
+        return self.collection
 
     @_index_guarded("skipping document addition", "Failed to add documents", default=bool)
     def add_documents(
@@ -156,7 +162,7 @@ class RAGManager:
         # Stop on the first write error and report failure.
         for start in range(0, total, size):
             batch = slice(start, start + size)
-            self.collection.add(documents=texts[batch], metadatas=metadatas[batch], ids=ids[batch])
+            self._index().add(documents=texts[batch], metadatas=metadatas[batch], ids=ids[batch])
             logger.info("Added %d/%d documents to RAG", min(start + size, total), total)
         return True
 
@@ -201,15 +207,11 @@ class RAGManager:
     def _query_index(
         self, query: str, top_k: int, filter_metadata: dict | None, min_relevance: float,
     ) -> list[dict]:
-        query_params = {
-            "query_texts": [query],
-            "n_results": top_k
-        }
-
+        index = self._index()
         if filter_metadata:
-            query_params["where"] = filter_metadata
-
-        results = self.collection.query(**query_params)
+            results = index.query(query_texts=[query], n_results=top_k, where=filter_metadata)
+        else:
+            results = index.query(query_texts=[query], n_results=top_k)
 
         formatted_results = index_hits(results, min_relevance)
         logger.info(f"Found {len(formatted_results)} relevant documents (after filtering)")
@@ -265,16 +267,16 @@ class RAGManager:
 
     def list_sources(self) -> list[dict]:
         """Documents by source. Unlike the search methods, this raises on errors."""
-        return self.collection.sources()
+        return self._index().sources()
 
     def remove_source(self, source: str, *, upload: str | None = None, except_upload: str | None = None) -> int:
         """Delete a source and return the number of removed passages. Raises on errors."""
-        return self.collection.remove_source(source, upload=upload, except_upload=except_upload)
+        return self._index().remove_source(source, upload=upload, except_upload=except_upload)
 
     @_index_guarded("skipping collection clearing", "Failed to clear collection")
     def clear_collection(self) -> None:
         """Clear all documents from the collection."""
-        self.collection.clear()
+        self._index().clear()
         logger.info("Collection cleared")
 
     @_index_guarded("returning fallback stats", "Failed to get stats", default=_fallback_stats)
@@ -285,10 +287,10 @@ class RAGManager:
         Returns:
             Dictionary with stats
         """
-        count = self.collection.count()
+        index = self._index()
         return {
-            "name": self.collection.name,
-            "document_count": count
+            "name": index.name,
+            "document_count": index.count()
         }
 
 

@@ -74,9 +74,7 @@ def test_no_tool_answers_directly_instead_of_empty_context_prompt():
     calls = {}
     agent = SimpleNamespace(
         tools=[SimpleNamespace(name="web_search")],
-        _is_prompt_injection_attempt=lambda q: False,
-        _is_connection_analysis=lambda q: False,
-        _query_direct=lambda q: calls.setdefault("direct", q) and "direct answer",
+        query_direct=lambda q: calls.setdefault("direct", q) and "direct answer",
     )
     flow = ToolsFlow(agent)
     flow.decide_which_tool = lambda q: None

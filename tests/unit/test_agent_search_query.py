@@ -43,9 +43,7 @@ def _followup_flow(reply):
         llm=SimpleNamespace(generate=Mock(return_value=reply)), tools=[], config={},
         session=SimpleNamespace(
             conversation_history=[{"query": "Who is Jane Doe?", "response": "A neighbour."}], last_search_results=[]),
-        _depends_on_conversation=lambda query: True,
-        _is_prompt_injection_attempt=lambda query: False,
-        _is_connection_analysis=lambda query: False,
+        depends_on_conversation=lambda query: True,
     )
     flow = ToolsFlow(agent)
     flow.decide_which_tool = Mock(return_value="web_search")

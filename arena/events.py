@@ -13,13 +13,26 @@ events in the same run.
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import uuid
+from collections.abc import Mapping
 from types import TracebackType
 from typing import Any
 
 from arena.schema import Event
 from core import telemetry
+
+
+def emit_event(name: str, attributes: Mapping[str, Any], *, status: str = "ok") -> None:
+    """Emit a driver event whose attribute names are not Python identifiers.
+
+    Dotted names such as ``arena.driver`` can only reach
+    :func:`core.telemetry.emit` as ``**`` keywords. Taking them as one mapping
+    keeps them apart from that function's own keywords (``status``,
+    ``started_ns``, ...), which a bare ``**{...}`` at the call site does not.
+    """
+    telemetry.emit(name, status=status, **attributes)
 
 
 class EventCollector:
@@ -31,7 +44,7 @@ class EventCollector:
         self._seq = 0
         # tools search in parallel threads that share this sink
         self._lock = threading.Lock()
-        self._token = None
+        self._token: contextvars.Token[telemetry.Sink | None] | None = None
 
     # -- sink callback -------------------------------------------------- #
     def _record(

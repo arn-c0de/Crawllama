@@ -343,7 +343,7 @@ class TestResourceMonitoring:
         @monitored("test_function")
         def test_function():
             # Allocate some memory
-            data = [i for i in range(10000)]
+            data = list(range(10000))
             return len(data)
 
         result = test_function()

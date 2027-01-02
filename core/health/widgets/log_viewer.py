@@ -9,8 +9,8 @@ from typing import Any
 try:
     from ..theme import DarkTheme
 except ImportError:  # executed directly as a script: no parent package
-    sys.path.insert(0, str(Path(__file__).parent.parent))
-    from theme import DarkTheme
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from core.health.theme import DarkTheme
 
 # Optional dependency
 try:

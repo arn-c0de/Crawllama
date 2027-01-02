@@ -333,38 +333,52 @@ def _warn_uncalibrated(args: argparse.Namespace, store: ArenaStore, report) -> N
         print(f"warning: {warning}", file=sys.stderr)
 
 
+def _write_calibration_samples(args: argparse.Namespace, store: ArenaStore, path: Path) -> int:
+    """``judge-calibrate --from-runs``: collect answers to label into a new sample file."""
+    from arena import calibration_set as cs
+
+    if path.exists():  # may hold labels
+        print(f"{path} exists; choose another file with --samples", file=sys.stderr)
+        return 2
+    run_ids = _split_csv(args.from_runs)
+    if not _runs_complete(store, *run_ids):
+        return 2
+    entries = cs.build_samples([store.read_run(r)[1] for r in run_ids], args.limit)
+    if not entries:
+        print("these runs contain no answers to label", file=sys.stderr)
+        return 2
+    cs.write_entries(path, entries)
+    print(f"{len(entries)} answers written to {path}; label them with: arena judge-calibrate --label")
+    return 0
+
+
+def _label_calibration_samples(path: Path) -> int:
+    """``judge-calibrate --label``: ask for a label per answer until done or stopped."""
+    from arena import calibration_set as cs
+    from utils.patterns import strip_control_chars
+
+    try:
+        left = cs.label_entries(path, input, lambda text: print(strip_control_chars(text)))
+    except (EOFError, KeyboardInterrupt):
+        print("\nstopped; labels given so far are saved")
+        return 0
+    print(f"{left} answers still without a label")
+    return 0
+
+
 def _cmd_judge_calibrate(args: argparse.Namespace) -> int:
     from arena import calibration_set as cs
     from arena.eval import build_judge
     from arena.scoring.backends import JudgeBackendError
     from arena.scoring.calibration import calibrate
-    from utils.patterns import strip_control_chars
 
     store = _store(args)
     path = Path(args.samples) if args.samples else cs.calibration_dir(store) / "samples.json"
     try:
         if args.from_runs:
-            if path.exists():  # may hold labels
-                print(f"{path} exists; choose another file with --samples", file=sys.stderr)
-                return 2
-            run_ids = [r.strip() for r in args.from_runs.split(",") if r.strip()]
-            if not _runs_complete(store, *run_ids):
-                return 2
-            entries = cs.build_samples([store.read_run(r)[1] for r in run_ids], args.limit)
-            if not entries:
-                print("these runs contain no answers to label", file=sys.stderr)
-                return 2
-            cs.write_entries(path, entries)
-            print(f"{len(entries)} answers written to {path}; label them with: arena judge-calibrate --label")
-            return 0
+            return _write_calibration_samples(args, store, path)
         if args.label:
-            try:
-                left = cs.label_entries(path, input, lambda text: print(strip_control_chars(text)))
-            except (EOFError, KeyboardInterrupt):
-                print("\nstopped; labels given so far are saved")
-                return 0
-            print(f"{left} answers still without a label")
-            return 0
+            return _label_calibration_samples(path)
         samples = cs.labelled(cs.read_entries(path))
         if not samples:
             print(f"{path} has no labels yet; use --label", file=sys.stderr)
@@ -548,8 +562,7 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
         try:
             manifest, results, _ = runner.run_suite(args.suite, profile, seed=args.seed, persist=not args.no_store)
         except (ScenarioError, TorError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 2
+            return _fail(exc)
         runs_by_profile[profile.id] = (manifest, results)
 
     report = run_tournament(args.suite, runs_by_profile)
@@ -606,8 +619,8 @@ def _add_seed_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=0)
 
 
-def _add_gate_arg(p: argparse.ArgumentParser, help: str = "exit non-zero on regression") -> None:
-    p.add_argument("--gate", action="store_true", help=help)
+def _add_gate_arg(p: argparse.ArgumentParser, help_text: str = "exit non-zero on regression") -> None:
+    p.add_argument("--gate", action="store_true", help=help_text)
 
 
 def _add_format_arg(p: argparse.ArgumentParser) -> None:
@@ -719,7 +732,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cov = sub.add_parser("coverage", help="capability coverage report")
     _add_format_arg(cov)
-    _add_gate_arg(cov, help="exit non-zero if any required capability is uncovered")
+    _add_gate_arg(cov, help_text="exit non-zero if any required capability is uncovered")
     cov.set_defaults(func=_cmd_coverage)
 
     tour = sub.add_parser("tournament", help="run a suite across profiles and rank them")

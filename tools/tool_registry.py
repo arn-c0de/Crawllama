@@ -66,10 +66,11 @@ class ToolRegistry:
 
                     paths = self.config.get("paths", {})
                     encoder = configured_encoder(self.config)
-                    manager = RAGManager(
-                        persist_dir=paths.get("embeddings_dir", "data/embeddings"),
-                        **({"embedding_function": encoder} if encoder else {}),
-                    )
+                    persist_dir = paths.get("embeddings_dir", "data/embeddings")
+                    if encoder:
+                        manager = RAGManager(persist_dir=persist_dir, embedding_function=encoder)
+                    else:
+                        manager = RAGManager(persist_dir=persist_dir)
                     if manager.fallback_mode is True:
                         self.rag_enabled = False
                         return None

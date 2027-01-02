@@ -204,12 +204,8 @@ async def clear_chat(chat_id: str, store: ChatStore = Depends(_store), principal
         with store.activity():
             agent = require_available(runtime.agent, "Agent not available")
             store.get(chat_id)
-            default_session = agent.session
-            agent.session = store.session(chat_id)
-            try:
+            with runtime.agent_session(agent, store.session(chat_id)):
                 counts = agent.clear_session()
-            finally:
-                agent.session = default_session
             return {"chat": store.clear_messages(chat_id), "memory_entries": counts.get("memory_entries", 0)}
 
     with _chat_errors("Failed to clear the chat"):
@@ -282,7 +278,8 @@ async def chat_context(chat_id: str, store: ChatStore = Depends(_store)):
 
 @router.get("/{chat_id}/messages/{message_id}/report", dependencies=AUTHENTICATED)
 async def export_report(
-    chat_id: str, message_id: str, format: Literal["md", "txt"] = "md", store: ChatStore = Depends(_store),
+    chat_id: str, message_id: str, format: Literal["md", "txt"] = "md",  # noqa: A002 - the query parameter's public name
+    store: ChatStore = Depends(_store),
 ):
     """One answer as a report file (``/export-report``)."""
     question, message = await _run("Failed to export the report", store.message, chat_id, message_id)

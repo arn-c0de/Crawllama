@@ -38,8 +38,6 @@ def test_wiki_answer_does_not_get_previous_web_sources():
     flow = _flow_with_stale_results()
     flow.decide_which_tool = lambda q: "wiki_lookup"
     flow.execute_tool_based_query = lambda q, t: "wiki text"
-    flow.agent._is_prompt_injection_attempt = lambda q: False
-    flow.agent._is_connection_analysis = lambda q: False
     flow.check_company_osint_intent = lambda q: False
     assert flow.query_with_tools("Who was Alan Turing according to wiki") == "answer"
 
@@ -332,9 +330,8 @@ def test_result_references_need_a_listed_small_number(query, nums, is_ref):
 
 def test_memory_query_in_tools_path_reads_the_store():
     flow = _flow_with_stale_results()
-    flow.agent._is_prompt_injection_attempt = lambda q: False
     flow.check_company_osint_intent = lambda q: False
-    flow.agent._get_memory_store_context = lambda: "STORE"
+    flow.agent.intel_flow = SimpleNamespace(memory_store_context=lambda: "STORE")
     flow.decide_which_tool = lambda q: pytest.fail("memory query must not reach the tool router")
     assert flow.query_with_tools("was hast du dir gemerkt?") == "STORE"
 
@@ -434,7 +431,6 @@ def test_breach_check_without_answering_source_is_not_clean():
     assert result["pwned"] is False
     assert result["inconclusive"] is True
     assert result["severity"] == "unknown"
-    assert "CLEAN" not in intel.generate_breach_report("a@b.de")
 
 
 def test_breach_check_with_answering_source_is_clean():

@@ -45,8 +45,8 @@ def test_stalled_dns_lookups_do_not_block_other_hosts(monkeypatch):
     monkeypatch.setattr(validators.socket, "getaddrinfo", lookup)
     try:
         for index in range(5):  # their workers stay busy after the timeout
-            assert validators._validate_hostname_ips(f"stalled{index}.example", "", dns_timeout=0.01)[0] is False
-        assert validators._validate_hostname_ips("a.example", "", dns_timeout=1) == (True, None, "93.184.216.34")
+            assert validators._validate_hostname_ips(f"stalled{index}.example", dns_timeout=0.01)[0] is False
+        assert validators._validate_hostname_ips("a.example", dns_timeout=1) == (True, None, "93.184.216.34")
     finally:
         release.set()
 
@@ -56,7 +56,7 @@ def test_dns_timeout_and_private_addresses_still_block(monkeypatch):
     monkeypatch.setattr(validators.socket, "getaddrinfo", lambda *args: release.wait(5))
     started = time.monotonic()
     try:
-        safe, error, address = validators._validate_hostname_ips("a.example", "", dns_timeout=0.2)
+        safe, error, address = validators._validate_hostname_ips("a.example", dns_timeout=0.2)
     finally:
         release.set()
     assert (safe, address) == (False, None) and "timed out" in error
@@ -64,7 +64,7 @@ def test_dns_timeout_and_private_addresses_still_block(monkeypatch):
 
     private = [*_public_address(), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 0))]
     monkeypatch.setattr(validators.socket, "getaddrinfo", lambda *args: private)
-    assert validators._validate_hostname_ips("a.example", "", dns_timeout=0.2)[0] is False
+    assert validators._validate_hostname_ips("a.example", dns_timeout=0.2)[0] is False
 
 
 PAGE = """<html><body>

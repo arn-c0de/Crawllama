@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from arena.drivers.base import Driver, DriverContext, DriverResult
+from arena.events import emit_event
 from core import telemetry
 
 
@@ -43,7 +44,7 @@ class PluginDriver(Driver):
         telemetry.emit("plugin.discover")
         discovered = manager.discover_plugins()
 
-        telemetry.emit("plugin.load", **{"arena.plugin": plugin_name})
+        emit_event("plugin.load", {"arena.plugin": plugin_name})
         plugin = manager.load_plugin(plugin_name)
         loaded = plugin is not None
 
@@ -54,7 +55,7 @@ class PluginDriver(Driver):
                 with telemetry.span("plugin.invoke", **{"arena.plugin": plugin_name}):
                     invoked = str(tools[0](tool_input))
             manager.unload_plugin(plugin_name)
-            telemetry.emit("plugin.unload", **{"arena.plugin": plugin_name})
+            emit_event("plugin.unload", {"arena.plugin": plugin_name})
 
         loaded_now = manager.get_loaded_plugins()
         still_loaded = plugin_name in loaded_now if isinstance(loaded_now, (dict, list, set, tuple)) else True

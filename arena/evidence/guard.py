@@ -16,6 +16,7 @@ import ipaddress
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
+from unittest.mock import patch
 
 
 class NetworkAccessError(RuntimeError):
@@ -82,16 +83,11 @@ def block_network(allow_hosts: set[str] | None = None, *, blocked: list[str] | N
             check((host,))
         return real_getaddrinfo(host, *args, **kwargs)
 
-    socket.socket.sendto = guarded_sendto
-    socket.getaddrinfo = guarded_getaddrinfo
-    socket.socket.connect = guarded_connect
-    socket.socket.connect_ex = guarded_connect_ex
-    socket.create_connection = guarded_create_connection
-    try:
+    with (
+        patch.object(socket.socket, "sendto", guarded_sendto),
+        patch.object(socket, "getaddrinfo", guarded_getaddrinfo),
+        patch.object(socket.socket, "connect", guarded_connect),
+        patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+        patch.object(socket, "create_connection", guarded_create_connection),
+    ):
         yield
-    finally:
-        socket.socket.connect = real_connect
-        socket.socket.connect_ex = real_connect_ex
-        socket.create_connection = real_create_connection
-        socket.socket.sendto = real_sendto
-        socket.getaddrinfo = real_getaddrinfo

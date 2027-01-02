@@ -21,9 +21,9 @@ def agent(tmp_path):
     return SimpleNamespace(
         session=session,
         max_storage_chars=80,
-        _prepare_page_content_for_analysis=lambda body, **kw: (
+        context_builder=SimpleNamespace(prepare_page_content_for_analysis=lambda body, **kw: (
             f"{EXTERNAL_CONTENT_START}\n{body}\n{EXTERNAL_CONTENT_END}"
-        ),
+        )),
     )
 
 

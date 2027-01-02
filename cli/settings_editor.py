@@ -5,6 +5,9 @@ parsing and the run loop. ``main`` re-imports :func:`show_settings` and
 :func:`edit_settings` from here.
 """
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from rich.prompt import Prompt
 from rich.table import Table
@@ -29,80 +32,58 @@ _UNSET = "N/A"
 # Answer that selects the English model shipped with the document search
 _BUILT_IN = "built-in"
 
-# Section defaults: written to config.json when the section is missing and
-# used as the per-key fallback of the prompts below.
-_RAG_DEFAULTS = {"enabled": True, "embedding_model": "nomic-embed-text", "top_k": DEFAULT_TOP_K}
-_OSINT_DEFAULTS = {
-    "max_results": 20,
-    "email_search_limit": 50,
-    "phone_search_limit": 50,
-    "general_osint_limit": 100,
-}
-_MEMORY_DEFAULTS = {
-    "enabled": True,
-    "auto_clear_on_clear": False,
-    "max_entries": 1000,
-    "max_file_size_mb": 10,
-    "file_path": "data/memory.json",
-}
-_UI_DEFAULTS = {"show_adaptive_report": True}
-_SEARCH_REGIONS = ["de-de", "us-en", "wt-wt", "gb-en", "fr-fr"]
-_SAFESEARCH_MODES = ["off", "moderate", "strict"]
 
-# Settings overview: (category label, config section, [(row label, config key), ...])
-_SETTINGS_OVERVIEW = (
-    ("LLM", "llm", (
-        ("Provider", "provider"),
-        ("Model", "model"),
-        ("Temperature", "temperature"),
-        ("Max Tokens", "max_tokens"),
-        ("Stream", "stream"),
-    )),
-    ("Search", "search", (
-        ("Provider", "provider"),
-        ("Max Results", "max_results"),
-        ("Region", "region"),
-    )),
-    ("RAG", "rag", (
-        ("Enabled", "enabled"),
-        ("Embedding Model", "embedding_model"),
-        ("Top K", "top_k"),
-    )),
-    ("Cache", "cache", (
-        ("Enabled", "enabled"),
-        ("TTL Hours", "ttl_hours"),
-    )),
-    ("OSINT", "osint", (
-        ("Max Results", "max_results"),
-        ("Email Search Limit", "email_search_limit"),
-        ("Phone Search Limit", "phone_search_limit"),
-        ("General OSINT Limit", "general_osint_limit"),
-        ("Safesearch", "safesearch"),
-    )),
-    ("Memory", "memory", (
-        ("Enabled", "enabled"),
-        ("Auto Clear on Clear", "auto_clear_on_clear"),
-        ("Max Entries", "max_entries"),
-        ("Max File Size (MB)", "max_file_size_mb"),
-        ("File Path", "file_path"),
-    )),
-    ("Hallucination", "hallucination_detection", (
-        ("Enabled", "enabled"),
-        ("Detection Level", "detection_level"),
-        ("Warning Mode", "warning_mode"),
-        ("Threshold", "hallucination_threshold"),
-        ("Context Alignment", "context_alignment_threshold"),
-        ("Fact Checking", "fact_checking_enabled"),
-        ("Max Processing Time", "max_processing_time"),
-    )),
-    ("UI Display", "ui", (
-        ("Show Adaptive Report", "show_adaptive_report"),
-    )),
-)
-# Rows that do not reflect a config value. rag.embedding_model is unused:
-# tools/rag.py uses a fixed local embedding model.
-_FIXED_VALUES = {("rag", "embedding_model"): "Local ONNX (all-MiniLM-L6-v2)"}
-_DISPLAY_DEFAULTS = {("llm", "provider"): DEFAULT_PROVIDER}
+@dataclass(frozen=True)
+class Setting:
+    """One row of the settings overview and, if it has an editor, one prompt.
+
+    The type of *default* selects how an answer is parsed: bool, int or float.
+    """
+
+    key: str
+    label: str
+    # Generic prompt, called with the config section and this setting
+    edit: Callable[[dict, "Setting"], None] | None = None
+    # Flow that needs more than its own value, called with the whole config
+    custom: Callable[[dict], None] | None = None
+    prompt: str = ""
+    default: Any = None
+    low: float | None = None
+    high: float | None = None
+    choices: tuple[str, ...] = ()
+    # Name in the change message, if it differs from the label
+    name: str = ""
+    unit: str = ""
+    # Explanation printed before the prompt
+    hint: tuple[str, ...] = ()
+    # Advice printed after a change
+    note: str = ""
+    # Store every valid answer, changed or not, without a change message
+    silent: bool = False
+    # False keeps the default out of a newly created section
+    seeded: bool = True
+    # Overview value, if it is not the stored one
+    show: Callable[[dict], Any] | None = None
+
+    @property
+    def change_name(self) -> str:
+        return self.name or self.label
+
+
+@dataclass(frozen=True)
+class Category:
+    """The settings of one config.json section."""
+
+    name: str  # answer to the category prompt
+    section: str
+    label: str  # overview column
+    title: str  # editor heading
+    settings: tuple[Setting, ...]
+    # Write the defaults to config.json when the section is missing
+    seed: bool = False
+
+    def defaults(self) -> dict:
+        return {s.key: s.default for s in self.settings if s.seeded and s.default is not None}
 
 
 class InputValidator:
@@ -141,99 +122,67 @@ class InputValidator:
         return valid_model_name(value)
 
 
-def show_settings(config: dict):
-    """
-    Display current settings in a formatted way.
-
-    Args:
-        config: Configuration dictionary
-    """
-    table = Table(title="CrawlLama Settings", show_header=True, header_style="bold cyan")
-    table.add_column("Category", style="cyan")
-    table.add_column("Setting", style="yellow")
-    table.add_column("Value", style="green")
-
-    for section_label, section_key, rows in _SETTINGS_OVERVIEW:
-        section = config.get(section_key, {})
-        for index, (label, key) in enumerate(rows):
-            field = (section_key, key)
-            if field == ("rag", "embedding_model") and section.get("ollama_embedding_model"):
-                value = f"Ollama ({section['ollama_embedding_model']})"
-            else:
-                value = _FIXED_VALUES.get(field) or section.get(key, _DISPLAY_DEFAULTS.get(field, _UNSET))
-            table.add_row(section_label if index == 0 else "", label, str(value))
-
-    console.print("\n")
-    console.print(table)
-    console.print("\n")
+def _edit_number(section: dict, setting: Setting) -> None:
+    """Prompt for a bounded number; an invalid answer keeps the stored value."""
+    current = section.get(setting.key, setting.default)
+    raw = Prompt.ask(f"[cyan]{setting.prompt}[/cyan]", default=str(current))
+    value = InputValidator._validate_number(raw, type(setting.default), setting.low, setting.high)
+    if value is None:
+        if setting.silent:
+            console.print(f"[yellow]Invalid value, keeping {current}.[/yellow]")
+        else:
+            console.print(
+                f"[red]❌ Invalid value! {setting.change_name} must be between "
+                f"{setting.low} and {setting.high}.[/red]"
+            )
+    elif setting.silent:
+        section[setting.key] = value
+    elif value != current:
+        section[setting.key] = value
+        console.print(f"[green][OK] {setting.change_name} changed: {value}[/green]")
 
 
-def _ask_int_setting(section: dict, key: str, prompt_label: str, current: int,
-                     change_label: str, min_val: int | None = None,
-                     max_val: int | None = None, unit: str = "") -> None:
-    """Prompt for an integer setting and store it on change.
-
-    Warns on non-numeric input; silently keeps the old value when the input
-    is out of range or unchanged.
-    """
-    raw = Prompt.ask(f"[cyan]{prompt_label}[/cyan]", default=str(current))
+def _edit_limit(section: dict, setting: Setting) -> None:
+    """Prompt for an integer. Only a non-numeric answer is reported, one out of range is ignored."""
+    current = section.get(setting.key, setting.default)
+    raw = Prompt.ask(f"[cyan]{setting.prompt}[/cyan]", default=str(current))
     try:
         value = int(raw)
     except ValueError:
         console.print("[yellow]Invalid value, skipping...[/yellow]")
         return
-    if min_val is not None and value < min_val:
+    too_low = setting.low is not None and value < setting.low
+    too_high = setting.high is not None and value > setting.high
+    if too_low or too_high or value == current:
         return
-    if max_val is not None and value > max_val:
-        return
-    if value == current:
-        return
-    section[key] = value
-    console.print(f"[green][OK] {change_label} changed: {value}{unit}[/green]")
+    section[setting.key] = value
+    console.print(f"[green][OK] {setting.change_name} changed: {value}{setting.unit}[/green]")
 
 
-def _ask_bool_setting(section: dict, key: str, prompt_label: str, current: bool,
-                      change_label: str) -> None:
-    """Prompt for a true/false setting and report when it changes."""
+def _edit_choice(section: dict, setting: Setting) -> None:
+    """Prompt for one of the choices; a bool default offers true/false."""
+    is_flag = isinstance(setting.default, bool)
+    current = section.get(setting.key, setting.default)
+    shown = str(current).lower() if is_flag else current
     answer = Prompt.ask(
-        f"[cyan]{prompt_label}[/cyan]",
-        choices=["true", "false"],
-        default=str(current).lower()
+        f"[cyan]{setting.prompt}[/cyan]",
+        choices=["true", "false"] if is_flag else list(setting.choices),
+        default=shown,
     )
-    if answer != str(current).lower():
-        section[key] = (answer == "true")
-        console.print(f"[green][OK] {change_label} changed: {answer}[/green]")
+    if not setting.silent and (not answer or answer == shown):
+        return
+    section[setting.key] = (answer == "true") if is_flag else answer
+    if not setting.silent:
+        console.print(f"[green][OK] {setting.change_name} changed: {answer}[/green]")
 
 
-def _ask_toggle(section: dict, key: str, prompt_label: str, change_label: str,
-                default: bool = True) -> None:
+def _edit_toggle(section: dict, setting: Setting) -> None:
     """Prompt y/n for an on/off setting and report when it changes."""
-    current = section.get(key, default)
-    enabled = confirm(f"[cyan]{prompt_label}[/cyan]", default=bool(current))
-    if enabled != bool(current):
-        section[key] = enabled
-        console.print(f"[green][OK] {change_label} {'enabled' if enabled else 'disabled'}[/green]")
-
-
-def _ask_choice_flag(section: dict, key: str, prompt_label: str, default: bool) -> None:
-    """Prompt true/false and always store the answer."""
-    answer = Prompt.ask(
-        f"[cyan]{prompt_label}[/cyan]",
-        choices=["true", "false"],
-        default=str(section.get(key, default)).lower()
-    )
-    section[key] = (answer == "true")
-
-
-def _ask_float_or_keep(section: dict, key: str, prompt_label: str, current: float,
-                       low: float | None = None, high: float | None = None) -> None:
-    """Prompt for a float; keep the existing value on invalid or out-of-range input."""
-    raw = Prompt.ask(f"[cyan]{prompt_label}[/cyan]", default=str(current))
-    value = InputValidator.validate_float(raw, low, high)
-    if value is None:
-        console.print(f"[yellow]Invalid value, keeping {current}.[/yellow]")
-        return
-    section[key] = value
+    current = bool(section.get(setting.key, setting.default))
+    enabled = confirm(f"[cyan]{setting.prompt}[/cyan]", default=current)
+    if enabled != current:
+        section[setting.key] = enabled
+        console.print(f"[green][OK] {setting.change_name} {'enabled' if enabled else 'disabled'}[/green]")
 
 
 def _edit_llm_provider(config: dict) -> None:
@@ -287,94 +236,10 @@ def _edit_llm_model(config: dict) -> None:
         console.print("[red]Invalid model name. Use letters, numbers, dots, colons, hyphens, underscores or slashes.[/red]")
 
 
-def _prompt_number(
-    config: dict,
-    section: str,
-    key: str,
-    default,
-    prompt: str,
-    label: str,
-    validate,
-    min_val,
-    max_val,
-) -> bool:
-    """Prompt for a bounded number and store it in ``config[section][key]``.
-
-    *validate* is ``InputValidator.validate_int`` or ``validate_float``.
-    Returns True if the value was changed.
-    """
-    current = config.get(section, {}).get(key, default)
-    raw = Prompt.ask(f"[cyan]{prompt}[/cyan]", default=str(current))
-
-    value = validate(raw, min_val, max_val)
-    if value is None:
-        console.print(f"[red]❌ Invalid value! {label} must be between {min_val} and {max_val}.[/red]")
-        return False
-    if value == current:
-        return False
-    config.setdefault(section, {})[key] = value
-    console.print(f"[green][OK] {label} changed: {value}[/green]")
-    return True
-
-
-def _prompt_choice(
-    config: dict,
-    section: str,
-    key: str,
-    default: str,
-    prompt: str,
-    label: str,
-    choices: list[str],
-) -> bool:
-    """Prompt for one of *choices* and store it in ``config[section][key]``.
-
-    Returns True if the value was changed.
-    """
-    current = config.get(section, {}).get(key, default)
-    value = Prompt.ask(f"[cyan]{prompt}[/cyan]", choices=choices, default=current)
-    if not value or value == current:
-        return False
-    config.setdefault(section, {})[key] = value
-    console.print(f"[green][OK] {label} changed: {value}[/green]")
-    return True
-
-
-def _edit_llm_temperature(config: dict) -> None:
-    """Prompt for the LLM temperature."""
-    _prompt_number(
-        config, "llm", "temperature", 0.7, "Temperature (0.0-1.0)", "Temperature",
-        InputValidator.validate_float, 0.0, 1.0,
-    )
-
-
-def _edit_llm_max_tokens(config: dict) -> None:
-    """Prompt for the max tokens / context size."""
-    if _prompt_number(
-        config, "llm", "max_tokens", 10000, "Max Tokens / Context Size (1000-32000)", "Max Tokens",
-        InputValidator.validate_int, 1000, 32000,
-    ):
-        console.print("[dim]Recommendation: RTX 3080+ → 10k-16k, RTX 3060/70 → 6k-8k, CPU → 2k-4k[/dim]")
-
-
-def _edit_llm_settings(config: dict) -> None:
-    """Edit all LLM settings interactively."""
-    console.print("\n[bold cyan]=== LLM Settings ===[/bold cyan]")
-    _edit_llm_provider(config)
-    _edit_llm_model(config)
-    _edit_llm_temperature(config)
-    _edit_llm_max_tokens(config)
-
-
-def _edit_search_settings(config: dict) -> None:
-    """Edit search settings interactively."""
-    console.print("\n[bold cyan]=== Search Settings ===[/bold cyan]")
-
-    _prompt_number(
-        config, "search", "max_results", 10, "Max Search Results (1-100)", "Max Results",
-        InputValidator.validate_int, 1, 100,
-    )
-
-    _prompt_choice(config, "search", "region", "de-de", "Search Region", "Region", _SEARCH_REGIONS)
+def _embedding_model_label(rag: dict) -> str:
+    """Name the model of the document search; rag.embedding_model itself is unused."""
+    model = rag.get("ollama_embedding_model")
+    return f"Ollama ({model})" if model else "Local ONNX (all-MiniLM-L6-v2)"
 
 
 def _edit_embedding_model(config: dict) -> None:
@@ -395,7 +260,9 @@ def _edit_embedding_model(config: dict) -> None:
 
         console.print("[dim]Testing the model...[/dim]")
         try:
-            configured_encoder({**config, "rag": {"ollama_embedding_model": model}})(["test"])
+            encoder = configured_encoder({**config, "rag": {"ollama_embedding_model": model}})
+            assert encoder is not None  # nosec B101 - a non-empty model name always selects Ollama
+            encoder(["test"])
         except EmbeddingUnavailable:
             console.print(
                 f"[red]{model} did not answer, keeping {current}. Is Ollama running, "
@@ -407,142 +274,149 @@ def _edit_embedding_model(config: dict) -> None:
     console.print("[dim]The next document search encodes stored documents again, which can take minutes.[/dim]")
 
 
-def _edit_rag_settings(config: dict) -> None:
-    """Edit RAG settings interactively."""
-    console.print("\n[bold cyan]=== RAG Settings ===[/bold cyan]")
-
-    rag = config.setdefault("rag", dict(_RAG_DEFAULTS))
-    _ask_toggle(rag, "enabled", "Enable RAG? (y/n)", "RAG")
-
-    _edit_embedding_model(config)
-
-    _prompt_number(
-        config, "rag", "top_k", _RAG_DEFAULTS["top_k"], f"Top K (Number of RAG documents, 1-{MAX_TOP_K})", "Top K",
-        InputValidator.validate_int, 1, MAX_TOP_K,
-    )
-
-
-def _edit_cache_settings(config: dict) -> None:
-    """Edit cache settings interactively."""
-    console.print("\n[bold cyan]=== Cache Settings ===[/bold cyan]")
-
-    # Cache Enabled
-    cache = config.get("cache", {})
-    _ask_toggle(cache, "enabled", "Enable cache? (y/n)", "Cache")
-    if cache:
-        config["cache"] = cache
-
-
-def _edit_osint_settings(config: dict) -> None:
-    """Edit OSINT settings interactively."""
-    console.print("\n[bold cyan]=== OSINT Settings ===[/bold cyan]")
-
-    osint = config.setdefault("osint", dict(_OSINT_DEFAULTS))
-
-    def current(key: str) -> int:
-        return osint.get(key, _OSINT_DEFAULTS[key])
-
-    _ask_int_setting(osint, "max_results", "OSINT Max Results (1-50)",
-                     current("max_results"), "OSINT Max Results",
-                     min_val=1, max_val=50)
-    _ask_int_setting(osint, "email_search_limit", "Email Search Limit per hour",
-                     current("email_search_limit"), "Email Search Limit")
-    _ask_int_setting(osint, "phone_search_limit", "Phone Search Limit per hour",
-                     current("phone_search_limit"), "Phone Search Limit")
-    _ask_int_setting(osint, "general_osint_limit", "General OSINT Limit per hour",
-                     current("general_osint_limit"), "General OSINT Limit")
-
-    console.print("\n[dim]Safesearch improves search result quality for OSINT investigations[/dim]")
-    console.print("[dim]  • off: No filtering[/dim]")
-    console.print("[dim]  • moderate: Moderate filtering (default DuckDuckGo)[/dim]")
-    console.print("[dim]  • strict: Strict filtering (recommended for best quality)[/dim]")
-    _prompt_choice(config, "osint", "safesearch", "strict", "Safesearch Mode", "Safesearch Mode",
-                   _SAFESEARCH_MODES)
-
-
-def _edit_memory_settings(config: dict) -> None:
-    """Edit memory store settings interactively."""
-    console.print("\n[bold cyan]=== Memory Store Settings ===[/bold cyan]")
-
-    memory = config.setdefault("memory", dict(_MEMORY_DEFAULTS))
-
-    def current(key: str):
-        return memory.get(key, _MEMORY_DEFAULTS[key])
-
-    _ask_bool_setting(memory, "enabled", "Memory Store Enabled (true/false)",
-                      current("enabled"), "Memory Store Enabled")
-
-    console.print("\n[dim]Auto Clear on Clear: Clears Memory Store on 'clear' command[/dim]")
-    console.print("[dim]  • false: Memory persists (recommended for persistent data)[/dim]")
-    console.print("[dim]  • true: Memory is cleared[/dim]")
-    _ask_bool_setting(memory, "auto_clear_on_clear", "Auto Clear on Clear (true/false)",
-                      current("auto_clear_on_clear"), "Auto Clear on Clear")
-
-    _ask_int_setting(memory, "max_entries", "Max Entries (100-10000)",
-                     current("max_entries"), "Max Entries",
-                     min_val=100, max_val=10000)
-    _ask_int_setting(memory, "max_file_size_mb", "Max File Size in MB (1-100)",
-                     current("max_file_size_mb"), "Max File Size",
-                     min_val=1, max_val=100, unit=" MB")
-
-
-def _edit_hallucination_settings(config: dict) -> None:
-    """Edit hallucination detection settings interactively."""
-    console.print("\n[bold cyan]=== Hallucination Detection Settings ===[/bold cyan]")
-    hallu_config = config.get("hallucination_detection", {})
-
-    # Enabled
-    _ask_choice_flag(hallu_config, "enabled", "Detection Enabled (true/false)", default=False)
-
-    # Detection Level
-    hallu_config["detection_level"] = Prompt.ask(
-        "[cyan]Detection Level (low/medium/high)[/cyan]",
-        choices=["low", "medium", "high"],
-        default=hallu_config.get("detection_level", "medium")
-    )
-
-    # Warning Mode
-    hallu_config["warning_mode"] = Prompt.ask(
-        "[cyan]Warning Mode (silent/log/flag_response/block)[/cyan]",
-        choices=["silent", "log", "flag_response", "block"],
-        default=hallu_config.get("warning_mode", "flag_response")
-    )
-
-    # Thresholds
-    _ask_float_or_keep(hallu_config, "hallucination_threshold",
-                       "Hallucination Threshold (0.0-1.0)",
-                       hallu_config.get("hallucination_threshold", 0.7), 0.0, 1.0)
-    _ask_float_or_keep(hallu_config, "context_alignment_threshold",
-                       "Context Alignment Threshold (0.0-1.0)",
-                       hallu_config.get("context_alignment_threshold", 0.4), 0.0, 1.0)
-
-    # Fact Checking
-    _ask_choice_flag(hallu_config, "fact_checking_enabled",
-                     "Fact Checking Enabled (true/false)", default=True)
-
-    # Max Processing Time
-    _ask_float_or_keep(hallu_config, "max_processing_time",
-                       "Max Processing Time (seconds)",
-                       hallu_config.get("max_processing_time", 10.0))
-
-    config["hallucination_detection"] = hallu_config
+# Every setting of the overview in display order, which is also the order of
+# the prompts. A setting without ``edit`` or ``custom`` is only displayed.
+SETTINGS = (
+    Category(name="llm", section="llm", label="LLM", title="LLM", settings=(
+        Setting("provider", "Provider", custom=_edit_llm_provider,
+                show=lambda llm: llm.get("provider", DEFAULT_PROVIDER)),
+        Setting("model", "Model", custom=_edit_llm_model),
+        Setting("temperature", "Temperature", _edit_number, prompt="Temperature (0.0-1.0)",
+                default=0.7, low=0.0, high=1.0),
+        Setting("max_tokens", "Max Tokens", _edit_number, prompt="Max Tokens / Context Size (1000-32000)",
+                default=10000, low=1000, high=32000,
+                note="[dim]Recommendation: RTX 3080+ → 10k-16k, RTX 3060/70 → 6k-8k, CPU → 2k-4k[/dim]"),
+        Setting("stream", "Stream"),
+    )),
+    Category(name="search", section="search", label="Search", title="Search", settings=(
+        Setting("provider", "Provider"),
+        Setting("max_results", "Max Results", _edit_number, prompt="Max Search Results (1-100)",
+                default=10, low=1, high=100),
+        Setting("region", "Region", _edit_choice, prompt="Search Region",
+                default="de-de", choices=("de-de", "us-en", "wt-wt", "gb-en", "fr-fr")),
+    )),
+    Category(name="rag", section="rag", label="RAG", title="RAG", seed=True, settings=(
+        Setting("enabled", "Enabled", _edit_toggle, prompt="Enable RAG? (y/n)", default=True, name="RAG"),
+        # The prompt stores rag.ollama_embedding_model; the default only seeds the unused key.
+        Setting("embedding_model", "Embedding Model", custom=_edit_embedding_model,
+                default="nomic-embed-text", show=_embedding_model_label),
+        Setting("top_k", "Top K", _edit_number, prompt=f"Top K (Number of RAG documents, 1-{MAX_TOP_K})",
+                default=DEFAULT_TOP_K, low=1, high=MAX_TOP_K),
+    )),
+    Category(name="cache", section="cache", label="Cache", title="Cache", settings=(
+        Setting("enabled", "Enabled", _edit_toggle, prompt="Enable cache? (y/n)", default=True, name="Cache"),
+        Setting("ttl_hours", "TTL Hours"),
+    )),
+    Category(name="osint", section="osint", label="OSINT", title="OSINT", seed=True, settings=(
+        Setting("max_results", "Max Results", _edit_limit, prompt="OSINT Max Results (1-50)",
+                default=20, low=1, high=50, name="OSINT Max Results"),
+        Setting("email_search_limit", "Email Search Limit", _edit_limit,
+                prompt="Email Search Limit per hour", default=50),
+        Setting("phone_search_limit", "Phone Search Limit", _edit_limit,
+                prompt="Phone Search Limit per hour", default=50),
+        Setting("general_osint_limit", "General OSINT Limit", _edit_limit,
+                prompt="General OSINT Limit per hour", default=100),
+        Setting("safesearch", "Safesearch", _edit_choice, prompt="Safesearch Mode",
+                default="strict", choices=("off", "moderate", "strict"), name="Safesearch Mode", seeded=False,
+                hint=(
+                    "Safesearch improves search result quality for OSINT investigations",
+                    "  • off: No filtering",
+                    "  • moderate: Moderate filtering (default DuckDuckGo)",
+                    "  • strict: Strict filtering (recommended for best quality)",
+                )),
+    )),
+    Category(name="memory", section="memory", label="Memory", title="Memory Store", seed=True, settings=(
+        Setting("enabled", "Enabled", _edit_choice, prompt="Memory Store Enabled (true/false)",
+                default=True, name="Memory Store Enabled"),
+        Setting("auto_clear_on_clear", "Auto Clear on Clear", _edit_choice,
+                prompt="Auto Clear on Clear (true/false)", default=False,
+                hint=(
+                    "Auto Clear on Clear: Clears Memory Store on 'clear' command",
+                    "  • false: Memory persists (recommended for persistent data)",
+                    "  • true: Memory is cleared",
+                )),
+        Setting("max_entries", "Max Entries", _edit_limit, prompt="Max Entries (100-10000)",
+                default=1000, low=100, high=10000),
+        Setting("max_file_size_mb", "Max File Size (MB)", _edit_limit, prompt="Max File Size in MB (1-100)",
+                default=10, low=1, high=100, name="Max File Size", unit=" MB"),
+        Setting("file_path", "File Path", default="data/memory.json"),
+    )),
+    Category(
+        name="hallucination", section="hallucination_detection", label="Hallucination",
+        title="Hallucination Detection", settings=(
+            Setting("enabled", "Enabled", _edit_choice, prompt="Detection Enabled (true/false)",
+                    default=False, silent=True),
+            Setting("warning_mode", "Warning Mode", _edit_choice,
+                    prompt="Warning Mode (silent/log/flag_response/block)", default="flag_response",
+                    choices=("silent", "log", "flag_response", "block"), silent=True),
+            Setting("hallucination_threshold", "Threshold", _edit_number,
+                    prompt="Hallucination Threshold (0.0-1.0)", default=0.7, low=0.0, high=1.0, silent=True),
+            Setting("context_alignment_threshold", "Context Alignment", _edit_number,
+                    prompt="Context Alignment Threshold (0.0-1.0)", default=0.4, low=0.0, high=1.0, silent=True),
+            Setting("fact_checking_enabled", "Fact Checking", _edit_choice,
+                    prompt="Fact Checking Enabled (true/false)", default=True, silent=True),
+        ),
+    ),
+    Category(name="ui", section="ui", label="UI Display", title="UI Display", seed=True, settings=(
+        Setting("show_adaptive_report", "Show Adaptive Report", _edit_toggle,
+                prompt="Show Adaptive Intelligence Report (y/n)", default=True, name="Adaptive Report",
+                hint=(
+                    "Adaptive Intelligence Report: Shows details after each query",
+                    "  • Complexity level (LOW/MID/HIGH)",
+                    "  • Selected Agent (SearchAgent/MultiHopReasoningAgent)",
+                    "  • Reasoning for agent selection",
+                    "  • Confidence score",
+                    "  • Processing time and attempts",
+                )),
+    )),
+)
+_CATEGORIES = {category.name: category for category in SETTINGS}
 
 
-def _edit_ui_settings(config: dict) -> None:
-    """Edit UI display settings interactively."""
-    console.print("\n[bold cyan]=== UI Display Settings ===[/bold cyan]")
+def show_settings(config: dict):
+    """
+    Display current settings in a formatted way.
 
-    ui = config.setdefault("ui", dict(_UI_DEFAULTS))
+    Args:
+        config: Configuration dictionary
+    """
+    table = Table(title="CrawlLama Settings", show_header=True, header_style="bold cyan")
+    table.add_column("Category", style="cyan")
+    table.add_column("Setting", style="yellow")
+    table.add_column("Value", style="green")
 
-    # Show Adaptive Report
-    console.print("\n[dim]Adaptive Intelligence Report: Shows details after each query[/dim]")
-    console.print("[dim]  • Complexity level (LOW/MID/HIGH)[/dim]")
-    console.print("[dim]  • Selected Agent (SearchAgent/MultiHopReasoningAgent)[/dim]")
-    console.print("[dim]  • Reasoning for agent selection[/dim]")
-    console.print("[dim]  • Confidence score[/dim]")
-    console.print("[dim]  • Processing time and attempts[/dim]")
-    _ask_toggle(ui, "show_adaptive_report",
-                "Show Adaptive Intelligence Report (y/n)", "Adaptive Report")
+    for category in SETTINGS:
+        section = config.get(category.section, {})
+        for index, setting in enumerate(category.settings):
+            value = setting.show(section) if setting.show else section.get(setting.key, _UNSET)
+            table.add_row(category.label if index == 0 else "", setting.label, str(value))
+
+    console.print("\n")
+    console.print(table)
+    console.print("\n")
+
+
+def _edit_category(config: dict, category: Category) -> None:
+    """Run the prompts of one category."""
+    console.print(f"\n[bold cyan]=== {category.title} Settings ===[/bold cyan]")
+    if category.seed:
+        config.setdefault(category.section, category.defaults())
+
+    for setting in category.settings:
+        if setting.hint:
+            console.print("\n" + "\n".join(f"[dim]{line}[/dim]" for line in setting.hint))
+        if setting.custom:
+            setting.custom(config)
+        elif setting.edit:
+            # Looked up per setting: a custom flow may have created the section.
+            section = config.get(category.section, {})
+            before = section.get(setting.key)
+            setting.edit(section, setting)
+            # A section missing from config.json appears only once it holds a value.
+            if section:
+                config[category.section] = section
+            if setting.note and section.get(setting.key) != before:
+                console.print(setting.note)
 
 
 def edit_settings(config: dict) -> dict:
@@ -558,23 +432,12 @@ def edit_settings(config: dict) -> dict:
     console.print("\n[bold cyan]Settings Editor[/bold cyan]")
     console.print("[dim]Select the category you want to change[/dim]\n")
 
-    editors = {
-        "llm": _edit_llm_settings,
-        "search": _edit_search_settings,
-        "rag": _edit_rag_settings,
-        "cache": _edit_cache_settings,
-        "osint": _edit_osint_settings,
-        "memory": _edit_memory_settings,
-        "hallucination": _edit_hallucination_settings,
-        "ui": _edit_ui_settings,
-    }
     choice = Prompt.ask(
         "[cyan]Which category do you want to change?[/cyan]",
-        choices=[*editors, "all"],
+        choices=[*_CATEGORIES, "all"],
         default="all",
     )
-    categories = editors if choice == "all" else [choice]
-    for category in categories:
-        editors[category](config)
+    for category in SETTINGS if choice == "all" else (_CATEGORIES[choice],):
+        _edit_category(config, category)
 
     return config

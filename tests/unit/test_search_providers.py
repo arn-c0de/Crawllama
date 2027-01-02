@@ -56,7 +56,7 @@ def test_registry_and_agent_use_current_settings(make_agent, monkeypatch):
     monkeypatch.setattr(web, "search_with_fallback", search)
     monkeypatch.setattr(tool_registry, "search_with_fallback", search)
     for region in ("de-de", "us-en"):
-        options = dict(region=region, max_results=7, safesearch="strict", ranking_profile="auto")
+        options = {"region": region, "max_results": 7, "safesearch": "strict", "ranking_profile": "auto"}
         assert commands._commit_settings(agent, {**agent.config, "search": options})
         assert additional_registry.search_region == region
         assert additional_registry.max_results == 7

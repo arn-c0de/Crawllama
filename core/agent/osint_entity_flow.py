@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from core.agent.session import AgentHost
 from core.memory_store import get_memory_store
 from core.osint._common import run_async
 from core.robustness import safe_execute
@@ -45,6 +46,8 @@ def remember_best_effort(what: str, store: Callable[[Any], str]) -> None:
 
 
 class EntityOSINTMixin:
+    agent: AgentHost  # set by OSINTFlow.__init__
+
     def _process_domain_intelligence(self, domain: str, domain_intel) -> list:
         logger.info(f"Processing domain intelligence: {sanitize_for_logging(domain, 'domain')}")
 

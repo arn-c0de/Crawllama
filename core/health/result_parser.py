@@ -1,15 +1,18 @@
 """Result Parser - Parses and aggregates test results."""
 
 import html
+import sys
 from copy import deepcopy
 from datetime import datetime
 from heapq import nlargest
+from pathlib import Path
 from typing import Any
 
 try:
     from .palette import INDICATOR_FAILED, INDICATOR_PASSED, INDICATOR_SKIPPED
-except ImportError:  # imported as a top-level module by a widget run as a script
-    from palette import INDICATOR_FAILED, INDICATOR_PASSED, INDICATOR_SKIPPED
+except ImportError:  # executed directly as a script: no parent package
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from core.health.palette import INDICATOR_FAILED, INDICATOR_PASSED, INDICATOR_SKIPPED
 
 # Colors used for the status badge in the HTML report.
 STATUS_COLORS = {
@@ -230,7 +233,7 @@ class ResultParser:
         Returns:
             Dictionary with category summaries
         """
-        categories = {}
+        categories: dict[str, dict[str, int]] = {}
 
         for result in self.results:
             stats = categories.setdefault(

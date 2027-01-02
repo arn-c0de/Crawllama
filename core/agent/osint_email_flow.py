@@ -86,9 +86,17 @@ class EmailOSINTMixin:
         logger.info(f"Analyzing email presence: {pii_log_id(email, 'email')}")
 
         try:
-            social_results = run_async(
-                SocialIntelligence().discover_profiles_by_email(email)
-            )
+            # The platform lookup is independent of the breach checks: if it
+            # fails, the more important breach result must still be reported.
+            social_failed = False
+            try:
+                social_results = run_async(
+                    SocialIntelligence().discover_profiles_by_email(email)
+                )
+            except Exception as e:  # noqa: BLE001 - any lookup failure, see above
+                # request errors carry URLs with the address: log the type only
+                logger.error(f"Social platform lookup failed: {type(e).__name__}")
+                social_results, social_failed = {}, True
             # Query the breach sources ONCE for both checks: separately they
             # hit every source twice (LeakCheck's free tier allows 3/day).
             manager_results = _query_breach_sources(email)
@@ -96,9 +104,12 @@ class EmailOSINTMixin:
             vuln_info = EmailVulnerabilityIntel().check_vulnerability(email, manager_results)
 
             platform_count = self._append_social_platforms(response_parts, social_results)
+            if social_failed:
+                response_parts.append("**❔ Social Platforms:** UNKNOWN")
+                response_parts.append("The platform lookup failed, so this is NOT a 'not found' result.\n")
             self._append_breach_section(response_parts, breach_info)
             self._append_vulnerability_section(response_parts, vuln_info)
-            self._append_email_summary(response_parts, platform_count, breach_info, vuln_info)
+            self._append_email_summary(response_parts, platform_count, breach_info, vuln_info, social_failed)
             self._persist_email_breach_data(email, breach_info, vuln_info)
 
         except Exception as e:
@@ -162,8 +173,7 @@ class EmailOSINTMixin:
 
         if breach_info.get('recommendations'):
             response_parts.append("\n**🔒 Security Recommendations:**")
-            for rec in breach_info['recommendations'][:3]:
-                response_parts.append(f"  • {rec}")
+            response_parts.extend(f"  • {rec}" for rec in breach_info['recommendations'][:3])
 
         response_parts.append("")
 
@@ -198,10 +208,11 @@ class EmailOSINTMixin:
         response_parts.append("")
 
     def _append_email_summary(
-        self, response_parts: list, platform_count: int, breach_info: dict, vuln_info: dict
+        self, response_parts: list, platform_count: int, breach_info: dict, vuln_info: dict,
+        social_failed: bool = False,
     ) -> None:
         response_parts.append("**📊 Summary:**")
-        response_parts.append(f"  • Platforms found: {platform_count}")
+        response_parts.append(f"  • Platforms found: {'❔ UNKNOWN (lookup failed)' if social_failed else platform_count}")
         response_parts.append(
             f"  • Breach status: {_status_label(breach_info, 'pwned', '⚠️ COMPROMISED')}"
         )
@@ -209,6 +220,8 @@ class EmailOSINTMixin:
             f"  • Vulnerability status: {_status_label(vuln_info, 'vulnerable', '🔓 EXPOSED')}"
         )
 
+        if social_failed:
+            return  # presence is unknown: no "limited online presence" note
         if platform_count == 0 and not breach_info.get('pwned') and not vuln_info.get('vulnerable'):
             response_parts.append("\n**Note:** Limited online presence detected.")
             if any(info.get(key) for info in (breach_info, vuln_info) for key in ('inconclusive', 'sources_failed')):

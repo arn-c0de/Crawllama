@@ -14,6 +14,7 @@ from typing import Any
 from api import app_config, runtime
 from api.app_config import config, config_lock
 from cli.config import adjust_config_for_provider
+from cli.providers import configured_provider
 from core.agent import SearchAgent
 from core.agent_runtime import release_agents
 from core.bootstrap import build_adaptive_system
@@ -24,6 +25,7 @@ from utils.config_file import (
     merge_setting,
     read_config,
     read_config_snapshot,
+    same_setting,
     stage_config,
     validate_setting,
 )
@@ -38,6 +40,10 @@ class RestartFailed(RuntimeError):
     """The new agents could not be built; the old ones keep running."""
 
 
+class SettingsRollbackFailed(RuntimeError):
+    """The failed settings change could not be undone on disk."""
+
+
 def _replace_live_config(new: dict[str, Any]) -> None:
     """Agents, routers and tools share this dict: keep the object, swap the content."""
     with config_lock:
@@ -50,9 +56,7 @@ def _build_agents() -> tuple:
     multihop = processor = None
     try:
         multihop = create_multihop_agent(config)
-        manager, processor = build_adaptive_system(
-            config, agent, multihop, runtime.system_monitor, runtime.performance_tracker
-        )
+        manager, processor = build_adaptive_system(config, agent, multihop, runtime.system_monitor)
         agent.activate_runtime()
     except BaseException:
         release_agents(agent, multihop, processor)
@@ -86,6 +90,8 @@ def _write_settings(changes: dict[str, dict[str, Any]]) -> tuple[dict, dict]:
             before, revision = read_config_snapshot(path)
         except (OSError, ValueError) as exc:
             raise ConfigConflict("Cannot read configuration") from exc
+        if "llm" in changes and configured_provider(before) != configured_provider(config):
+            raise ConfigConflict("Provider changed on disk")
         after = deepcopy(before)
         for category, values in changes.items():
             section = after.setdefault(category, {})
@@ -107,9 +113,10 @@ def _restore_file(before: dict, after: dict) -> None:
     """Undo our own write, unless somebody else has edited the file since."""
     with locked_config(CONFIG_PATH) as path:
         current, revision = read_config_snapshot(path)
-        if current == after:
-            with private_file_writer(path) as stream:
-                stage_config(stream, before, path, revision)
+        if not same_setting(current, after):
+            raise ConfigConflict("Configuration changed after the settings were written")
+        with private_file_writer(path) as stream:
+            stage_config(stream, before, path, revision)
 
 
 def apply_settings(changes: dict[str, dict[str, Any]], *, restart: bool) -> None:
@@ -126,8 +133,11 @@ def apply_settings(changes: dict[str, dict[str, Any]], *, restart: bool) -> None
         except RestartFailed:
             try:
                 _restore_file(before, after)
+            except ConfigConflict:
+                raise
             except (OSError, ValueError) as exc:
                 logger.error("Could not roll back the configuration (%s)", type(exc).__name__)
+                raise SettingsRollbackFailed from exc
             raise
         return
     with config_lock:

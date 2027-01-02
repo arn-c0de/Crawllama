@@ -25,7 +25,6 @@ from core.ollama_http import (
 from core.ollama_response import (
     chat_text,
     decision_text,
-    embedding_vector,
     generate_text,
     iter_generate_chunks,
     retry_budget,
@@ -38,7 +37,7 @@ from .hallu_detect import HallucinationResult, get_detector
 logger = logging.getLogger("crawllama")
 
 #: endpoints that load the model into memory and therefore honour keep_alive
-_MODEL_ENDPOINTS = frozenset({"generate", "chat", "embeddings", "embed"})
+_MODEL_ENDPOINTS = frozenset({"generate", "chat"})
 #: how long Ollama keeps the model loaded after the last request (Ollama default: 5m)
 DEFAULT_KEEP_ALIVE = "10m"
 #: how often a live listener may abort a call that has not been answered yet
@@ -85,7 +84,10 @@ def _unload_models_at_exit() -> None:
 
 
 class OllamaClient:
-    """Client for interacting with Ollama LLM."""
+    """Client for interacting with Ollama LLM.
+
+    Agents use it through :class:`core.llm_protocol.LLMClient`.
+    """
 
     # class-level defaults so instances built without __init__ (tests) still work
     keep_alive: str | int | None = DEFAULT_KEEP_ALIVE
@@ -149,7 +151,7 @@ class OllamaClient:
         self.retry_min_wait = retry_min_wait
         self.retry_max_wait = retry_max_wait
         self.timeout = timeout
-        self.num_ctx = num_ctx if num_ctx > 0 else 0
+        self.num_ctx = max(0, num_ctx)
         self.seed = seed
         self.think = think
         self._thinking_capable: str | None = None  # "yes" | "no" | "unknown", via /api/show
@@ -215,9 +217,8 @@ class OllamaClient:
         timeout: float | None = None,
     ) -> requests.Response:
         """POST *payload* to ``/api/<endpoint>`` and raise on an HTTP error status."""
-        if endpoint in _MODEL_ENDPOINTS:
-            if self.keep_alive is not None and "keep_alive" not in payload:
-                payload = {**payload, "keep_alive": self.keep_alive}
+        if endpoint in _MODEL_ENDPOINTS and self.keep_alive is not None and "keep_alive" not in payload:
+            payload = {**payload, "keep_alive": self.keep_alive}
         response = self.session.post(
             f"{self.base_url}/api/{endpoint}",
             json=payload,
@@ -344,16 +345,6 @@ class OllamaClient:
         if not window or limit is None:
             return prompt
         return fit_prompt_to_budget(prompt, window, limit, system_prompt)
-
-    def _iter_stream(self, payload: dict[str, Any]) -> Iterator[str]:
-        """Yield the text chunks of a streaming ``/api/generate`` call until done."""
-        started_ns = time.monotonic_ns()
-        with closing(self._post("generate", payload, stream=True)) as response:
-            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
-                if reply.get("done"):
-                    self._emit_usage(reply, started_ns)
-                if "response" in reply:
-                    yield text
 
     def _ensure_connection(self) -> bool:
         """
@@ -486,8 +477,11 @@ class OllamaClient:
         result = self._check_hallucination(text, prompt, system_prompt)
         if not result.is_hallucination or result.risk_level != "high":
             return text
+        detector = self.hallu_detector
+        if detector is None:  # a high-risk rating can only come from a detector
+            return text
         score = result.confidence_score
-        mode = self.hallu_detector.config.get("warning_mode", "flag_response")
+        mode = detector.config.get("warning_mode", "flag_response")
         if mode == "silent":
             return text
         logger.warning("High hallucination risk detected (score: %.2f)", score)
@@ -499,7 +493,10 @@ class OllamaClient:
 
     def _may_withhold_answers(self) -> bool:
         """In ``block`` mode nobody may see an answer before it was checked."""
-        return bool(self.hallu_enabled) and self.hallu_detector.config.get("warning_mode") == "block"
+        if not self.hallu_enabled:
+            return False
+        detector = self.hallu_detector
+        return detector is not None and detector.config.get("warning_mode") == "block"
 
     def _post_generate(self, payload: dict[str, Any], *, visible: bool = False) -> tuple[dict[str, Any], str]:
         """One generate call: the raw reply and its text, streamed only to a live listener."""
@@ -554,20 +551,16 @@ class OllamaClient:
     ) -> tuple[dict[str, Any], str]:
         """Collect a streamed reply; a listener that raises closes the connection, which stops Ollama."""
         started_ns = time.monotonic_ns()
-        parts: list[str] = []
-        reply: dict[str, Any] = {}
-        thinking = False
+
+        def notify(reply: dict[str, Any], text: str) -> None:
+            if not visible or not (text or reply.get("thinking")):
+                listener("tick", "")
+            else:
+                listener("text" if text else "thinking", text)
+
         listener("start" if visible else "tick", "")
         with closing(self._post_interruptibly(payload, listener)) as response:
-            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
-                thinking = thinking or bool(reply.get("thinking"))
-                parts.append(text)
-                if not visible or not (text or reply.get("thinking")):
-                    listener("tick", "")
-                else:
-                    listener("text" if text else "thinking", text)
-        self._emit_usage(reply, started_ns)
-        return {**reply, "thinking": thinking}, "".join(parts)
+            return self._collect_reply(response, started_ns, notify)
 
     @staticmethod
     def _reasoning_used_up_budget(result: dict[str, Any], text: str, purpose: str) -> bool:
@@ -582,64 +575,33 @@ class OllamaClient:
     def _stream_reply(self, payload: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """Collect a streamed reply: the final frame, with ``thinking`` set if the model reasoned, and the text."""
         started_ns = time.monotonic_ns()
+        with _log_request_errors("Streaming"), closing(self._post("generate", payload, stream=True)) as response:
+            return self._collect_reply(response, started_ns)
+
+    def _collect_reply(
+        self,
+        response: requests.Response,
+        started_ns: int,
+        on_chunk: Callable[[dict[str, Any], str], None] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Read a streamed reply to its end; *on_chunk* sees every frame and its text."""
         parts: list[str] = []
         reply: dict[str, Any] = {}
         thinking = False
-        with _log_request_errors("Streaming"), closing(self._post("generate", payload, stream=True)) as response:
-            for reply, text in iter_generate_chunks(iter_reply_lines(response)):
-                thinking = thinking or bool(reply.get("thinking"))
-                parts.append(text)
+        for reply, text in iter_generate_chunks(iter_reply_lines(response)):
+            thinking = thinking or bool(reply.get("thinking"))
+            parts.append(text)
+            if on_chunk is not None:
+                on_chunk(reply, text)
         self._emit_usage(reply, started_ns)
         return {**reply, "thinking": thinking}, "".join(parts)
 
-    def stream_generate(
-        self,
-        prompt: str,
-        system_prompt: str | None = None,
-        callback: Callable[[str], None] | None = None,
-        **kwargs: Any
-    ) -> Iterator[str]:
-        """
-        Stream generation with callback support.
-
-        Args:
-            prompt: Input prompt
-            system_prompt: Optional system prompt
-            callback: Optional callback for each chunk
-            **kwargs: Additional parameters
-
-        Yields:
-            Text chunks
-        """
-        payload = self._prepare_generation(prompt, system_prompt, True, **kwargs)
-
-        if kwargs.get("purpose") == "decision":
-            # Tags may span frames. Only expose the completed routing decision.
-            text = decision_text(self._stream_reply(payload)[1])
-            if text:
-                if callback:
-                    callback(text)
-                yield text
-            return
-
-        with _log_request_errors("Streaming"), closing(self._iter_stream(payload)) as chunks:
-            for text in chunks:
-                if callback:
-                    callback(text)
-                yield text
-
-    def chat(
-        self,
-        messages: list,
-        stream: bool = False,
-        **kwargs: Any
-    ) -> str:
+    def chat(self, messages: list, **kwargs: Any) -> str:
         """
         Chat completion with message history.
 
         Args:
             messages: List of message dicts with 'role' and 'content'
-            stream: Whether to stream response
             **kwargs: Additional parameters
 
         Returns:
@@ -656,9 +618,7 @@ class OllamaClient:
             "messages": fit_messages_to_budget(
                 messages, options.get("num_ctx", 0), options["num_predict"] or 0
             ),
-            # Always one JSON reply: chat() returns the whole text anyway, and
-            # with stream=True Ollama answers NDJSON lines that .json() rejects.
-            "stream": False,
+            "stream": False,  # one JSON reply; NDJSON lines would fail .json()
             "options": options,
         }
 
@@ -668,22 +628,6 @@ class OllamaClient:
             text = chat_text(result)
             self._emit_usage(result, started_ns)
             return text
-
-    def get_embeddings(self, text: str) -> list[float]:
-        """
-        Get embeddings for text.
-
-        Args:
-            text: Input text
-
-        Returns:
-            Embedding vector
-        """
-        self._ensure_connection()  # raises if Ollama is unreachable
-
-        with _log_request_errors("Embeddings"):
-            result = self._post_json("embeddings", {"model": self.model, "prompt": text}, timeout=30)
-            return embedding_vector(result)
 
     def _check_hallucination(self, response: str, prompt: str, system_prompt: str | None = None) -> HallucinationResult:
         """
@@ -703,11 +647,7 @@ class OllamaClient:
         # Combine prompt and system prompt as context
         context = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
 
-        return self.hallu_detector.detect(response, context, {
-            "model": self.model,
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens
-        })
+        return self.hallu_detector.detect(response, context)
 
     def get_hallucination_stats(self) -> dict[str, Any]:
         """Get hallucination detection statistics."""

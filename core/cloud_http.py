@@ -51,6 +51,13 @@ def _prepare_request(request: httpx.Request, *, allow_loopback_http: bool) -> No
     request.headers["Accept-Encoding"] = "identity"
 
 
+def _sync_body(response: httpx.Response) -> httpx.SyncByteStream:
+    stream = response.stream
+    if not isinstance(stream, httpx.SyncByteStream):
+        raise TypeError("The cloud LLM transport policy only supports synchronous HTTP clients")
+    return stream
+
+
 def _limit_reply(response: httpx.Response) -> None:
     # Hide the redirect target from HTTPX before it considers following it,
     # even if a future SDK version overrides the client's redirect setting.
@@ -59,11 +66,11 @@ def _limit_reply(response: httpx.Response) -> None:
         response.headers.pop("X-Should-Retry", None)
         response.headers.pop("Content-Encoding", None)
         response.headers.pop("Content-Length", None)
-        response.stream = _BoundedBody(response.stream, discard=True)
+        response.stream = _BoundedBody(_sync_body(response), discard=True)
         return
     if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
         raise ValueError("Cloud LLM response used an unexpected content encoding")
-    response.stream = _BoundedBody(response.stream)
+    response.stream = _BoundedBody(_sync_body(response))
 
 
 def build_cloud_http_client(factory: Callable[..., httpx.Client]) -> httpx.Client:

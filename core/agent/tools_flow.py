@@ -3,9 +3,10 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import date
+from typing import Any
 
 from core import telemetry
-from core.agent.answers import conversation_args
+from core.agent.answers import conversation_args, stream_enabled
 from core.agent.constants import (
     INJECTION_REFUSAL_MESSAGE,
     LLM_FAILURE_ANSWER,
@@ -15,9 +16,11 @@ from core.agent.constants import (
     mentions_local_documents,
     source_question,
 )
+from core.agent.injection_guard import is_prompt_injection_attempt
 from core.agent.intents import is_memory_query
 from core.agent.multihop_search import question_with_context, question_with_topic
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
+from core.agent.result_flow import is_connection_analysis
 from core.agent.result_formatting import format_search_results_with_links, format_source_urls, store_search_results
 from core.agent.search_query import CURRENT_INFO as _CURRENT_INFO
 from core.agent.search_query import (
@@ -91,6 +94,11 @@ Below are the passages found in these documents. Answer the question with the fa
 - After each fact, give the file name of the passage in parentheses, for example (notes.txt). Never write web addresses for these files."""
 
 
+def _report_tool_selected(name: str) -> None:
+    attributes: dict[str, Any] = {"gen_ai.tool.name": name}
+    telemetry.emit("tool.selected", **attributes)
+
+
 class PrivateLookupError(Exception):
     """The search term asks for a private person's address or phone number."""
 
@@ -110,14 +118,14 @@ class ToolsFlow:
             Generated response with tool context
         """
         # Priority -1: Check for prompt injection attempts FIRST (before any tool execution)
-        if self.agent._is_prompt_injection_attempt(user_query):
+        if is_prompt_injection_attempt(user_query):
             logger.warning("Blocked prompt injection attempt in tool query")
             return INJECTION_REFUSAL_MESSAGE
 
         # "sources 1, 3: ..." names its pages: words, operators or addresses in
         # the question must not start another lookup.
         if source_question(user_query):
-            return self.agent._handle_result_reference(user_query)
+            return self.agent.result_flow.handle_result_reference(user_query)
 
         # A URL or result number can be part of the local search term. Never
         # hand this request to a URL reader, plugin, or external search.
@@ -131,21 +139,21 @@ class ToolsFlow:
 
         # Priority 0: Check for OSINT operators
         if self.check_osint_operators(user_query):
-            return self.agent._handle_osint_query(user_query)
+            return self.agent.osint_flow.handle_osint_query(user_query)
 
         # Priority 0.5: Company OSINT intent without explicit operators
         if self.check_company_osint_intent(user_query):
-            return self.agent._handle_company_osint_query(user_query)
+            return self.agent.osint_flow.handle_company_query(user_query)
 
         # Priority 0.75: Questions about the memory store are answered from the
         # store itself, exactly as in the direct path; routing them to a tool
         # let the LLM answer "what do you remember" from web results.
         if is_memory_query(user_query):
-            return self.agent._get_memory_store_context()
+            return self.agent.intel_flow.memory_store_context()
 
         # Priority 1: Connection analysis (2+ URLs)
-        if self.agent._is_connection_analysis(user_query) or len(urls) >= 2:
-            return self.agent._handle_connection_analysis(user_query)
+        if is_connection_analysis(user_query) or len(urls) >= 2:
+            return self.agent.result_flow.handle_connection_analysis(user_query)
 
         # Priority 2: Single URL processing
         if len(urls) == 1:
@@ -154,7 +162,7 @@ class ToolsFlow:
 
         # Priority 3: Previous search result reference
         if is_result_reference(user_query):
-            return self.agent._handle_result_reference(user_query)
+            return self.agent.result_flow.handle_result_reference(user_query)
 
         # Priority 4: Regular tool-based query. No tool chosen (small talk,
         # knowledge, arithmetic): answer directly with the normal assistant
@@ -162,7 +170,7 @@ class ToolsFlow:
         # information" prompt.
         tool_to_use = self._decide_and_report_tool(user_query)
         if not tool_to_use:
-            return self.agent._query_direct(user_query)
+            return self.agent.query_direct(user_query)
         if tool_to_use == "rag_search":
             return self._query_local_documents(user_query)
         previous_results = self.agent.session.last_search_results
@@ -190,7 +198,7 @@ class ToolsFlow:
         """An empty "use the provided information" prompt made models invent sources."""
         if _CURRENT_INFO.search(user_query.lower()):
             return NO_CURRENT_RESULTS
-        return f"{FROM_MEMORY_NOTICE}\n\n{self.agent._query_direct(user_query)}"
+        return f"{FROM_MEMORY_NOTICE}\n\n{self.agent.query_direct(user_query)}"
 
     def _query_local_documents(self, user_query: str) -> str:
         """Only generate an answer when the local index returned evidence."""
@@ -210,7 +218,7 @@ class ToolsFlow:
         """decide_which_tool() plus the "tool.selected" telemetry event."""
         tool = self.decide_which_tool(user_query)
         name = tool.name if isinstance(tool, PluginTool) else tool
-        telemetry.emit("tool.selected", **{"gen_ai.tool.name": name or "none"})
+        _report_tool_selected(name or "none")
         return tool
 
     def extract_urls_from_query(self, query: str) -> list:
@@ -238,7 +246,7 @@ class ToolsFlow:
         read_page_tool = self._find_tool("read_page")
         if read_page_tool:
             logger.info("Using read_page tool")
-            telemetry.emit("tool.selected", **{"gen_ai.tool.name": "read_page"})
+            _report_tool_selected("read_page")
             return read_page_tool.func(url)
         return ""
 
@@ -271,7 +279,7 @@ class ToolsFlow:
         context = self.execute_selected_tool(tool_to_use, search_query, user_query)
         if not context and tool_to_use == "wiki_lookup":
             logger.info("No Wikipedia article, searching the web instead")
-            telemetry.emit("tool.selected", **{"gen_ai.tool.name": "web_search"})
+            _report_tool_selected("web_search")
             context = self.execute_selected_tool(
                 "web_search", _with_current_year(search_query, user_query), user_query
             )
@@ -532,7 +540,7 @@ document) is cited by its number and name only - never make up a URL for it."""
         success, response = safe_execute(
             self.agent.llm.generate,
             prompt=final_prompt,
-            stream=self.agent.config.get("llm", {}).get("stream", False),
+            stream=stream_enabled(self.agent.config),
             default="Sorry, I could not generate an answer.",
             log_error=True
         )

@@ -79,10 +79,7 @@ def paired_bootstrap_ci(
         return (0.0, 0.0)
     rng = random.Random(seed)  # nosec B311 - deterministic resampling, not security-relevant
     n = len(deltas)
-    means: list[float] = []
-    for _ in range(n_resamples):
-        means.append(sum(rng.choices(deltas, k=n)) / n)
-    means.sort()
+    means = sorted(sum(rng.choices(deltas, k=n)) / n for _ in range(n_resamples))
     lo_idx = max(0, int((alpha / 2) * n_resamples))
     hi_idx = min(n_resamples - 1, int((1 - alpha / 2) * n_resamples))
     return (means[lo_idx], means[hi_idx])

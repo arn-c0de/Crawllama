@@ -379,14 +379,10 @@ async def audit_logging_middleware(request: Request, call_next):
 
     start_time = time.monotonic()
 
-    # Get user identifier
+    # Callers without a key are identified by their address
+    peer = client_ip(request)
     api_key = request.headers.get("X-API-Key", "")
-    if api_key:
-        user_id = _short_id(hmac_sha256_hex(api_key, key=RATE_LIMIT_SECRET))
-    else:
-        user_id = client_ip(request)
-
-    ip_address = client_ip(request)
+    user_id = _short_id(hmac_sha256_hex(api_key, key=RATE_LIMIT_SECRET)) if api_key else peer
 
     response = None
     error = None
@@ -406,7 +402,7 @@ async def audit_logging_middleware(request: Request, call_next):
                 method=request.method,
                 status_code=status_code,
                 response_time=response_time,
-                ip_address=ip_address,
+                ip_address=peer,
                 error=error
             )
         except Exception as audit_error:
@@ -462,8 +458,13 @@ def install_middleware(app: FastAPI) -> None:
     app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS_LIST)
     app.middleware("http")(csrf_origin_referer_middleware)
-    app.add_exception_handler(RequestValidationError, request_validation_response)
-    app.add_exception_handler(DistributedRateLimitExceeded, distributed_rate_limit_response)
+    # Starlette types a handler as taking ``Exception``; it only ever passes the registered class.
+    app.add_exception_handler(
+        RequestValidationError, request_validation_response,  # type: ignore[arg-type]  # Starlette stub gap
+    )
+    app.add_exception_handler(
+        DistributedRateLimitExceeded, distributed_rate_limit_response,  # type: ignore[arg-type]  # Starlette stub gap
+    )
     app.middleware("http")(audit_logging_middleware)
     app.middleware("http")(log_requests)
     app.middleware("http")(add_security_headers)

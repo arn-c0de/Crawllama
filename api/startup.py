@@ -238,11 +238,11 @@ def _create_multihop_agent() -> MultiHopReasoningAgent | None:
     return _init_component("multi-hop agent", lambda: create_multihop_agent(config))
 
 
-def _create_adaptive_system(search_agent, reasoning_agent, monitor, tracker) -> tuple:
+def _create_adaptive_system(search_agent, reasoning_agent, monitor) -> tuple:
     """Initialize the Adaptive Hopping System; return (manager, processor) or (None, None)."""
     return _init_component(
         "Adaptive Hopping System",
-        lambda: build_adaptive_system(config, search_agent, reasoning_agent, monitor, tracker),
+        lambda: build_adaptive_system(config, search_agent, reasoning_agent, monitor),
         default=(None, None),
         fallback_note="API will continue without adaptive features",
     )
@@ -306,7 +306,7 @@ def _initialize_components() -> None:
         logger.warning("WARNING: No agents initialized! API will have limited functionality.")
 
     runtime.adaptive_manager, runtime.adaptive_query_processor = _create_adaptive_system(
-        runtime.agent, runtime.multihop_agent, runtime.system_monitor, runtime.performance_tracker
+        runtime.agent, runtime.multihop_agent, runtime.system_monitor
     )
 
     _load_enabled_plugins()

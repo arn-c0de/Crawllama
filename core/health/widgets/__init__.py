@@ -6,8 +6,8 @@ from .status_card import StatusCardWidget
 from .test_tree import TestTreeWidget
 
 __all__ = [
-    'TestTreeWidget',
-    'StatusCardWidget',
+    'LogViewer',
     'ProgressPanel',
-    'LogViewer'
+    'StatusCardWidget',
+    'TestTreeWidget'
 ]

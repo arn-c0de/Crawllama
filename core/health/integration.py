@@ -176,7 +176,9 @@ def create_monitored_llm_client(config_path: str):
     def monitored_generate(*args, **kwargs):
         return original_generate(*args, **kwargs)
     
-    original_client.generate = monitored_generate
+    # mypy rejects any assignment to a method. The instance attribute shadows the class
+    # method for this client only; a subclass would change the client's type instead.
+    original_client.generate = monitored_generate  # type: ignore[method-assign]
     
     return original_client
 
@@ -216,7 +218,7 @@ def create_monitored_rag(persist_dir: str):
     def monitored_search(*args, **kwargs):
         return original_search(*args, **kwargs)
 
-    rag.search = monitored_search
+    rag.search = monitored_search  # type: ignore[method-assign]  # as above: this instance only
 
     return rag
 
@@ -286,15 +288,15 @@ def shutdown_monitoring():
 
 # Convenience exports
 __all__ = [
-    'monitored',
-    'monitored_async',
     'HealthMonitoringContext',
     'create_monitored_llm_client',
-    'create_monitored_web_search',
     'create_monitored_rag',
-    'get_performance_tracker',
+    'create_monitored_web_search',
     'get_alert_system',
+    'get_performance_tracker',
     'get_system_monitor',
+    'monitored',
+    'monitored_async',
     'print_health_summary',
     'shutdown_monitoring'
 ]

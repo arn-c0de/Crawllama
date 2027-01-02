@@ -63,13 +63,11 @@ SECTIONS: tuple[dict[str, Any], ...] = (
     )},
     {"key": "hallucination_detection", "label": "Answer check", "fields": (
         _field("enabled", "Check answers for hallucinations", "bool", False),
-        _field("detection_level", "Level", "choice", "medium", choices=["low", "medium", "high"]),
         _field("warning_mode", "On high risk", "choice", "flag_response",
                choices=["silent", "log", "flag_response", "block"]),
         _field("hallucination_threshold", "Hallucination threshold", "float", 0.7, min=0, max=1, step=0.05),
         _field("context_alignment_threshold", "Context alignment threshold", "float", 0.4, min=0, max=1, step=0.05),
         _field("fact_checking_enabled", "Compare facts with Wikipedia", "bool", True),
-        _field("max_processing_time", "Max duration (seconds)", "float", 10.0, min=0.5, max=600, step=0.5),
     )},
     {"key": "ui", "label": "Display", "fields": (
         _field("show_adaptive_report", "Show how each answer was made", "bool", True),
@@ -109,7 +107,7 @@ def _check(field: dict[str, Any], value: Any) -> Any:
         return value.strip()
     else:
         allowed = (int,) if kind == "int" else (int, float)
-        if type(value) not in allowed or not math.isfinite(value):
+        if type(value) not in allowed or (isinstance(value, float) and not math.isfinite(value)):
             raise ValueError(f"{label}: expected a {'whole ' if kind == 'int' else ''}number")
         if not field["min"] <= value <= field["max"]:
             raise ValueError(f"{label}: must be between {field['min']} and {field['max']}")
@@ -127,6 +125,8 @@ def validated(changes: dict[str, dict[str, Any]], config: dict[str, Any]) -> dic
             if field is None:
                 raise ValueError(f"{section}.{key} can only be changed in the host configuration")
             result.setdefault(section, {})[key] = _check(field, value)
+    if not result:
+        raise ValueError("No settings changed")
     llm = result.get("llm", {})
     provider = llm.get("provider", configured_provider(config))
     if "provider" in llm and provider != configured_provider(config) and "model" not in llm:

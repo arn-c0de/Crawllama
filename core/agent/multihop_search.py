@@ -104,7 +104,7 @@ def numbered_evidence(hits: list[dict], sources: list[dict]) -> str | None:
     mean a page of any search, and the model made up numbers of its own.
     """
     numbers = {source["url"]: number for number, source in enumerate(sources, 1)}
-    lines = {}
+    lines: dict[int, str] = {}
     for hit in hits:
         url = result_url(hit) if isinstance(hit, dict) else None
         if url is None:

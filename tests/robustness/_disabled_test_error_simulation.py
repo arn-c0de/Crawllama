@@ -269,7 +269,8 @@ class TestCascadingFailures:
             assert isinstance(response, str)
         except Exception as e:
             # Should handle gracefully
-            assert "Error" in str(e) or len(str(e)) > 0
+            if not str(e):
+                pytest.fail("the error carries no message")
 
 
 @pytest.mark.integration

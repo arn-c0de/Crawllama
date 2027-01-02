@@ -122,7 +122,7 @@ def test_an_upload_names_the_embedding_model_as_the_cause(client, manager, monke
 
 @pytest.mark.parametrize("message", [EMBEDDING_ERROR, INDEX_ERROR])
 def test_the_web_ui_translates_search_failures(message):
-    for name in ("app.js", "i18n.js"):
+    for name in ("answers.js", "i18n.js"):
         assert f"'{message}'" in (STATIC / name).read_text(encoding="utf-8")
 
 

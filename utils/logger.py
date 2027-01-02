@@ -58,7 +58,7 @@ class JSONFormatter(logging.Formatter):
 class Logger:
     """Unified logger manager for CrawlLama."""
     
-    _initialized_loggers = set()
+    _initialized_loggers: set[str] = set()
     # (resolved log file, format) -> (file handler, console handler), shared by all loggers
     _handlers_by_file: dict = {}
     _handlers_lock = threading.Lock()
@@ -146,7 +146,6 @@ class Logger:
                 return handlers
 
             # Create logs directory
-            log_path = Path(config["log_file"])
             log_path.parent.mkdir(parents=True, exist_ok=True)
 
             # File handler with log rotation (owner-only, see SecureRotatingFileHandler)

@@ -53,11 +53,11 @@ def redact_ip_address(ip: str, keep_prefix: bool = True) -> str:
         if keep_prefix and len(parts) > 1:
             return f"{parts[0]}:****:****"
         return "****:****:****"
-    else:  # IPv4
-        parts = ip.split('.')
-        if keep_prefix and len(parts) == 4:
-            return f"{parts[0]}.xxx.xxx.xxx"
-        return "xxx.xxx.xxx.xxx"
+    # IPv4
+    parts = ip.split('.')
+    if keep_prefix and len(parts) == 4:
+        return f"{parts[0]}.xxx.xxx.xxx"
+    return "xxx.xxx.xxx.xxx"
 
 
 def redact_email(email: str) -> str:
@@ -89,7 +89,7 @@ def redact_phone_number(phone: str) -> str:
         phone: Phone number
         
     Returns:
-        Redacted phone (shows country code if present)
+        Redacted phone (shows the country calling code if present, nothing else)
         
     Examples:
         >>> redact_phone_number("+1-555-123-4567")
@@ -98,9 +98,31 @@ def redact_phone_number(phone: str) -> str:
         '***-***-****'
     """
     # Keep country code if present (+XX)
-    if phone.startswith('+'):
-        match = re.match(r'(\+\d{1,3})', phone)
-        if match:
-            return f"{match.group(1)}-***-***-****"
-    
+    country_code = _country_calling_code(phone)
+    if country_code:
+        return f"+{country_code}-***-***-****"
+
     return "***-***-****"
+
+
+def _country_calling_code(phone: str) -> str | None:
+    """The country calling code of "+..." and nothing behind it, or None.
+
+    The code has one to three digits and "+493090120000" has no separator, so
+    the first three digits ("493") showed one digit of the area code.
+    """
+    match = re.match(r'\+([1-9]\d{0,2})(\d?)', phone)
+    if not match:
+        return None
+    digits, more = match.groups()
+    try:
+        from phonenumbers import COUNTRY_CODE_TO_REGION_CODE
+    except ImportError:
+        # Without the table only a separator shows where the code ends
+        return None if more else digits
+    # Calling codes are prefix-free: at most one length matches
+    return next(
+        (digits[:length] for length in range(1, len(digits) + 1)
+         if int(digits[:length]) in COUNTRY_CODE_TO_REGION_CODE),
+        None,
+    )

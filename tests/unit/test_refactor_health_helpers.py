@@ -135,6 +135,18 @@ def test_text_outcome_fallback_counts():
     assert TestRunner._count_text_outcomes(glued) == (1, 1, 0, 0)
 
 
+def test_text_outcome_fallback_counts_coloured_verdicts():
+    # "--color=yes" without a summary line (truncated run).
+    coloured = (
+        "a.py::test_a \x1b[32mPASSED\x1b[0m\x1b[32m [ 25%]\x1b[0m\n"
+        "a.py::test_b \x1b[31mFAILED\x1b[0m\x1b[31m [ 50%]\x1b[0m\n"
+        "a.py::test_c \x1b[33mSKIPPED\x1b[0m (why)\x1b[31m [ 75%]\x1b[0m\n"
+        "a.py::test_d \x1b[31mERROR\x1b[0m\x1b[31m [100%]\x1b[0m\n"
+    )
+    assert TestRunner._count_text_outcomes(coloured) == (1, 1, 1, 1)
+    assert TestRunner._count_verdict_words(coloured) == (1, 1, 1, 1)
+
+
 def test_collector_category_dirs(tmp_path):
     for category in CATEGORY_DIRS:
         (tmp_path / category).mkdir()

@@ -297,10 +297,9 @@ class OSINTQueryParser:
             # Closing quote or bracket and punctuation of the address itself
             tail = re.sub(r'^["\'>,;.)\s]+(?=\s|$)', '', remaining[end:]).lstrip(" ,;")
             return f"{remaining[:email_match.start()]} {tail}"
-        else:
-            # Single email without proper format
-            parsed.email = email_string.strip()
-            parsed.emails = [email_string.strip()]
+        # Single email without proper format
+        parsed.email = email_string.strip()
+        parsed.emails = [email_string.strip()]
         return _cut(remaining, email_match)
 
     def _extract_phone_operator(self, parsed: SearchQuery, remaining: str) -> str:

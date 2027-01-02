@@ -1,15 +1,14 @@
 """Search-result reference handling for SearchAgent.
 
-Extracted from ``agent.py`` as a delegation collaborator (same pattern as
-:class:`ToolsFlow` / :class:`OSINTFlow`): :class:`SearchAgent` holds a
-``ResultFlow(self)`` and forwards the three entry points
-(``_handle_result_reference``, ``_is_connection_analysis``,
-``_handle_connection_analysis``). These methods reach back into the agent
-through ``self.agent``.
+Collaborator of :class:`SearchAgent` (same pattern as :class:`ToolsFlow` /
+:class:`OSINTFlow`). :class:`ToolsFlow` calls the public entry points
+(``handle_result_reference``, ``handle_connection_analysis``) directly; the
+flow reads session, LLM and limits from ``self.agent``.
 """
 import logging
 from typing import Any
 
+from core.agent.answers import stream_enabled
 from core.agent.constants import (
     URL_PATTERN,
     extract_result_numbers,
@@ -123,13 +122,32 @@ def _cache_excerpt(content: str, limit: int) -> str:
     return f"{EXTERNAL_CONTENT_START}\n{body}\n{EXTERNAL_CONTENT_END}" if body else ""
 
 
+def is_connection_analysis(query: str) -> bool:
+    """Return whether *query* asks to compare two websites or numbered results."""
+    query_lower = query.lower()
+
+    urls = URL_PATTERN.findall(query)
+    result_nums = extract_result_numbers(query_lower)
+    has_targets = len(urls) >= 2 or len(result_nums) >= 2
+
+    # Without two pages to compare, "connection between Einstein and Bohr"
+    # is an ordinary question, not a request to compare loaded results.
+    if has_targets and any(
+        keyword in query_lower for keyword in STRICT_CONNECTION_KEYWORDS + WEAK_CONNECTION_KEYWORDS
+    ):
+        return True
+
+    # Two URLs joined by connecting words (und/and) also count
+    return len(urls) >= 2 and (" und " in query_lower or " and " in query_lower)
+
+
 class ResultFlow:
     """Handle 'result N' references, multi-result and connection-analysis queries."""
 
     def __init__(self, agent):
         self.agent = agent
 
-    def _handle_result_reference(self, query: str) -> str:
+    def handle_result_reference(self, query: str) -> str:
         """
         Handle query that references one or more previous search results.
 
@@ -149,7 +167,7 @@ class ResultFlow:
 
         if len(result_nums) > 1:
             logger.info(f"Processing multiple results: {result_nums}")
-            return self._handle_multiple_results(query, result_nums)
+            return self.handle_multiple_results(query, result_nums)
 
         return self._handle_single_result(query, result_nums[0])
 
@@ -179,6 +197,8 @@ class ResultFlow:
         page_content, error = self._load_and_cache_result_page(result_num, url, title)
         if error:
             return error
+        if page_content is None:  # the loader returns a page or an error
+            return f"Error accessing result #{result_num}."
 
         return self._generate(self._build_single_result_prompt(query, title, url, page_content))
 
@@ -186,7 +206,7 @@ class ResultFlow:
         """Generate the final answer for *prompt* (streamed if enabled)."""
         return self.agent.llm.generate(
             prompt=prompt,
-            stream=self.agent._stream_enabled()
+            stream=stream_enabled(self.agent.config)
         )
 
     def _load_and_cache_result_page(
@@ -245,7 +265,7 @@ class ResultFlow:
         )
         if not isinstance(content, str) or not content.strip():
             return None
-        content = self.agent._prepare_page_content_for_analysis(content, max_tokens=max_tokens)
+        content = self.agent.context_builder.prepare_page_content_for_analysis(content, max_tokens=max_tokens)
         if not isinstance(content, str) or not content.strip():
             return None
 
@@ -309,7 +329,7 @@ Analyze the page content and extract the relevant information."""
         """Ask the LLM what the user wants to find on a single page."""
         return self._extract_search_term(query, "on the website", SINGLE_PAGE_TERM_EXAMPLES)
 
-    def _handle_multiple_results(self, query: str, result_nums: list) -> str:
+    def handle_multiple_results(self, query: str, result_nums: list) -> str:
         """
         Handle query that references multiple search results.
 
@@ -469,34 +489,7 @@ Return ONLY the search term."""
 
         return "\n".join(reference)
 
-    def _is_connection_analysis(self, query: str) -> bool:
-        """
-        Check if query requests connection analysis between websites.
-
-        Args:
-            query: User query
-
-        Returns:
-            True if query requests connection analysis
-        """
-        query_lower = query.lower()
-
-        # Check for URLs or result references
-        urls = URL_PATTERN.findall(query)
-        result_nums = self._extract_result_numbers(query_lower)
-        has_targets = len(urls) >= 2 or len(result_nums) >= 2
-
-        # Without two pages to compare, "connection between Einstein and Bohr"
-        # is an ordinary question, not a request to compare loaded results.
-        if has_targets and any(
-            keyword in query_lower for keyword in STRICT_CONNECTION_KEYWORDS + WEAK_CONNECTION_KEYWORDS
-        ):
-            return True
-
-        # Two URLs joined by connecting words (und/and) also count
-        return len(urls) >= 2 and (" und " in query_lower or " and " in query_lower)
-
-    def _handle_connection_analysis(self, query: str) -> str:
+    def handle_connection_analysis(self, query: str) -> str:
         """
         Analyze connections between two websites.
 

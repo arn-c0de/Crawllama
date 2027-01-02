@@ -8,8 +8,8 @@ set the relevant attributes directly, e.g. ``runtime.agent = mock_agent``.
 from __future__ import annotations
 
 import threading
-from collections.abc import Hashable
-from contextlib import contextmanager, nullcontext
+from collections.abc import Hashable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -106,7 +106,7 @@ def _principal_memory_store(principal_id: str):
     if _uses_legacy_memory(principal_id):
         # The bootstrap and development identities share a store. Serialize
         # their session read/modify/write cycles across API processes too.
-        file_lock = nullcontext()
+        file_lock: AbstractContextManager[object] = nullcontext()
         if isinstance(sessions, PrincipalSessions):
             sessions.base_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             file_lock = FileLock(sessions.base_dir / "legacy.lock")
@@ -133,6 +133,20 @@ def _principal_memory_store(principal_id: str):
         yield
 
 
+@contextmanager
+def agent_session(target: Any, session: Any) -> Iterator[None]:
+    """Make ``session`` the agent's active one, restoring the previous on exit.
+
+    The agent is shared, so callers hold :data:`agent_lock` for the whole block.
+    """
+    default_session = target.session
+    target.session = session
+    try:
+        yield
+    finally:
+        target.session = default_session
+
+
 def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
     """Call ``func`` under :data:`agent_lock` with the principal's session active.
 
@@ -147,9 +161,5 @@ def run_with_agent_lock(func, *args, principal_id: str | None = None, **kwargs):
     with principal_memory(principal_id), agent_lock:
         if sessions is None or agent is None:
             return func(*args, **kwargs)
-        default_session = agent.session
-        agent.session = sessions.get(principal_id)
-        try:
+        with agent_session(agent, sessions.get(principal_id)):
             return func(*args, **kwargs)
-        finally:
-            agent.session = default_session

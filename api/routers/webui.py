@@ -4,10 +4,8 @@ Each one is the counterpart of a CLI command. Conversations live in
 ``api.routers.chats``, memory, cache and statistics in their own routers.
 """
 import asyncio
-import inspect
 import logging
 import os
-import shlex
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -15,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from _version import __version__ as VERSION
 from api import app_config, runtime
-from api.agent_reload import RestartFailed, apply_settings, restart_agents
+from api.agent_reload import RestartFailed, SettingsRollbackFailed, apply_settings, restart_agents
 from api.app_config import config
 from api.dependencies import ADMIN_READ, ADMIN_WRITE, check_rate_limit, get_principal_id, rbac_manager
 from api.errors import http_errors, require_available
@@ -25,6 +23,7 @@ from api.security_config import _dev_bypass_allowed, env_true
 from api.webui_settings import describe, validated
 from api.worker_queue import run_serialized
 from cli.ollama import fetch_local_ollama_models, with_default_tag
+from cli.plugin_commands import command_arguments
 from cli.providers import PROVIDERS, SUGGESTED_OLLAMA_MODELS, configured_provider
 from core.osint.compliance import OSINTCompliance
 from core.plugins import get_plugin_manager
@@ -153,12 +152,12 @@ def _require_editable() -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, "config.json could not be loaded; refusing to overwrite it")
 
 
-async def _apply(changes: dict[str, dict[str, Any]], restart: bool) -> None:
+def _apply(changes: dict[str, dict[str, Any]], restart: bool) -> None:
     _require_editable()
     try:
         accepted = validated(changes, config)
         # A model client keeps its settings for life: a new model needs a new one.
-        await runtime.run_agent_operation(apply_settings, accepted, restart=restart or "llm" in accepted)
+        apply_settings(accepted, restart=restart or "llm" in accepted)
     except ConfigConflict as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "config.json was changed on disk. Restart the agent to load it, then try again."
@@ -168,6 +167,11 @@ async def _apply(changes: dict[str, dict[str, Any]], restart: bool) -> None:
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "The agent could not start with these settings. The previous ones were restored.",
         ) from exc
+    except SettingsRollbackFailed as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "The previous agent is still running. Check config.json on the host before restarting.",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
@@ -175,32 +179,40 @@ async def _apply(changes: dict[str, dict[str, Any]], restart: bool) -> None:
 @router.post("/model", dependencies=ADMIN_WRITE)
 async def switch_model(request: ModelSwitch):
     """Switch the model, save it and restart the agent (``/model <name>``)."""
-    with http_errors("Failed to switch the model"):
-        provider = request.provider or configured_provider(config)
+    def switch() -> dict:
+        _require_editable()
+        current_provider = configured_provider(config)
+        provider = request.provider or current_provider
         model = request.model.strip()
         if provider == "ollama":
-            installed, error = await asyncio.to_thread(fetch_local_ollama_models, config)
+            installed, error = fetch_local_ollama_models(config)
             if error:
                 raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, error)
             if with_default_tag(model) not in {with_default_tag(name) for name in installed}:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "This model is not installed")
         changes: dict[str, Any] = {"model": model}
-        if provider != configured_provider(config):
+        if provider != current_provider:
             changes["provider"] = provider
-        await _apply({"llm": changes}, restart=True)
+        _apply({"llm": changes}, restart=True)
         return {"provider": provider, "model": model}
+
+    with http_errors("Failed to switch the model"):
+        return await runtime.run_agent_operation(switch)
 
 
 @router.post("/model/unload", dependencies=ADMIN_WRITE)
 async def unload_model():
     """Free the RAM/VRAM used by the Ollama model (``crawllama --stop``)."""
-    with http_errors("Failed to unload the model"):
+    def unload_current() -> None:
         agent = require_available(runtime.agent, "Agent not available")
         unload = getattr(agent.llm, "unload", None)
         if configured_provider(config) != "ollama" or not callable(unload):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only Ollama models can be unloaded")
-        if not await runtime.run_agent_operation(unload):
+        if not unload():
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Ollama did not unload the model")
+
+    with http_errors("Failed to unload the model"):
+        await runtime.run_agent_operation(unload_current)
         return {"status": "success"}
 
 
@@ -218,7 +230,7 @@ async def get_settings():
 async def put_settings(request: SettingsUpdate):
     """Save settings; with ``restart`` they take effect at once."""
     with http_errors("Failed to save the settings"):
-        await _apply(request.changes, request.restart)
+        await runtime.run_agent_operation(_apply, request.changes, request.restart)
         return {"sections": describe(config), "editable": True}
 
 
@@ -250,13 +262,11 @@ async def plugin_command(request: PluginCommand):
         if command is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown plugin command")
         try:
-            arguments = shlex.split(request.arguments)
-            inspect.signature(command).bind(*arguments)
+            arguments = command_arguments(command, request.arguments)
         except TypeError as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Wrong arguments for this command") from exc
         except ValueError as exc:
-            if "signature" not in str(exc):  # builtins have none: just try the call
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unbalanced quotes in the arguments") from exc
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unbalanced quotes in the arguments") from exc
         result = command(*arguments)
         return "" if result is None else strip_control_chars(str(result))[:_MAX_PLUGIN_OUTPUT]
 

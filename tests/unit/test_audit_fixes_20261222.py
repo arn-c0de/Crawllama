@@ -176,11 +176,12 @@ def test_threshold_prompt_rejects_out_of_range(monkeypatch):
     from cli import settings_editor
 
     section = {"t": 0.7}
+    threshold = settings_editor.Setting("t", "T", default=0.7, low=0.0, high=1.0, silent=True)
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *a, **k: "5")
-    settings_editor._ask_float_or_keep(section, "t", "T", 0.7, 0.0, 1.0)
+    settings_editor._edit_number(section, threshold)
     assert section["t"] == 0.7
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *a, **k: "0.4")
-    settings_editor._ask_float_or_keep(section, "t", "T", 0.7, 0.0, 1.0)
+    settings_editor._edit_number(section, threshold)
     assert section["t"] == 0.4
 
 

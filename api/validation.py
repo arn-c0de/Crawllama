@@ -93,14 +93,17 @@ _SENSITIVE_KEY_PARTS = frozenset({
 # Compact key fragments ("api_key" -> "apikey") that mark a secret
 _SENSITIVE_KEY_FRAGMENTS = ("apikey", "apisecret", "privatekey", "accesskey", "secretkey", "authtoken")
 _REDACTED = "***REDACTED***"
+# Word boundaries inside a camel-case key: "APIKey" -> "API_Key", "apiKey" -> "api_Key"
+_ACRONYM_END = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
+_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_KEY_SEPARATOR = re.compile(r"[_\-.]")
 
 
 def _is_sensitive_key(key: str) -> bool:
     """Return True if a config key names a secret."""
-    key = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", str(key))
-    lowered = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()
-    parts = set(re.split(r"[_\-.]", lowered))
-    compact = re.sub(r"[_\-.]", "", lowered)
+    lowered = _CAMEL_HUMP.sub("_", _ACRONYM_END.sub("_", str(key))).lower()
+    parts = set(_KEY_SEPARATOR.split(lowered))
+    compact = _KEY_SEPARATOR.sub("", lowered)
     return bool(parts & _SENSITIVE_KEY_PARTS) or any(f in compact for f in _SENSITIVE_KEY_FRAGMENTS)
 
 

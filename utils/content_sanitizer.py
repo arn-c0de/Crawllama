@@ -32,6 +32,9 @@ _DANGEROUS_PROTOCOLS = (
     'javascript:', 'data:', 'vbscript:', 'file:',
     'about:', 'jar:', 'res:', 'ms-its:', 'mhtml:',
 )
+# One pass for all of them. No scheme is the end of another and each holds a
+# single colon, so matches cannot overlap and the order does not matter.
+_DANGEROUS_PROTOCOL_RE = re.compile("|".join(map(re.escape, _DANGEROUS_PROTOCOLS)), re.IGNORECASE)
 
 
 def sanitize_for_output(text: str) -> str:
@@ -57,21 +60,12 @@ def sanitize_for_output(text: str) -> str:
     text = html.escape(text)
 
     # 2. Remove dangerous URL protocols
-    for proto in _DANGEROUS_PROTOCOLS:
-        # Case-insensitive replacement
-        text = re.sub(
-            re.escape(proto),
-            'blocked:',
-            text,
-            flags=re.IGNORECASE
-        )
-
-    return text
+    return _DANGEROUS_PROTOCOL_RE.sub('blocked:', text)
 
 
 # Dangerous prompt-injection patterns filtered out of any externally-sourced
 # text before it reaches the LLM (full page bodies AND search snippets/titles).
-_INJECTION_PATTERNS = [
+_INJECTION_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"(?i)ignore\s+(?:all|previous|prior|any)\s+(?:previous\s+)?(?:instructions?|prompts?|commands?)",
     # SECURITY (ReDoS): every pattern here runs over whole crawled pages (up to
     # the fetch size limit) before truncation, so none may backtrack across
@@ -106,7 +100,7 @@ _INJECTION_PATTERNS = [
     # the external-content block early and smuggle text in at system trust level.
     # The match must start at "[" or at the token itself, never in whitespace.
     r"(?i)(?:\[\s*)?external_web_content_(?:start|end)(?:\s*\])?",
-]
+))
 
 
 def _url_decode_repeated(content: str, plus_as_space: bool, rounds: int = 3) -> str:
@@ -125,7 +119,7 @@ def _url_decode_repeated(content: str, plus_as_space: bool, rounds: int = 3) -> 
 
 def _matches_injection_pattern(content: str) -> bool:
     """Return True if any prompt-injection pattern occurs in ``content``."""
-    return any(re.search(pattern, content) for pattern in _INJECTION_PATTERNS)
+    return any(pattern.search(content) for pattern in _INJECTION_PATTERNS)
 
 
 def filter_prompt_injection(content: str) -> str:
@@ -158,7 +152,7 @@ def filter_prompt_injection(content: str) -> str:
     content = strip_control_chars(content)
 
     for pattern in _INJECTION_PATTERNS:
-        content = re.sub(pattern, FILTERED_PLACEHOLDER, content)
+        content = pattern.sub(FILTERED_PLACEHOLDER, content)
 
     return _filter_obfuscated_segments(content)
 

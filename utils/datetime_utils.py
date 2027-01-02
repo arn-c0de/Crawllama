@@ -12,6 +12,7 @@ data written before this change) are treated as UTC instead of raising
 ``TypeError: can't compare offset-naive and offset-aware datetimes``.
 """
 from datetime import UTC, datetime
+from typing import overload
 
 
 def utcnow() -> datetime:
@@ -19,6 +20,10 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+@overload
+def ensure_aware(dt: datetime) -> datetime: ...
+@overload
+def ensure_aware(dt: None) -> None: ...
 def ensure_aware(dt: datetime | None) -> datetime | None:
     """Coerce a possibly-naive datetime to UTC-aware.
 

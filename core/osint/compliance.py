@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from filelock import FileLock
 
@@ -246,13 +247,22 @@ class OSINTCompliance:
                     "SELECT COUNT(*) FROM requests WHERE user_id = ? AND query_type = ?",
                     (user_id, query_type),
                 ).fetchone()
-                if count + needed > self.rate_limits.get(query_type, _DEFAULT_RATE_LIMIT):
+                if count + needed > self._limit_for(query_type):
                     return query_type
             db.executemany(
                 "INSERT INTO requests VALUES (?, ?, ?)",
                 [(user_id, query_type, now) for query_type in query_types],
             )
             return None
+
+    def _limit_for(self, query_type: str) -> int:
+        """Hourly limit of a query type.
+
+        Types without a setting of their own ("social_search", "ip_search")
+        are the "other lookups" that ``general_osint_limit`` is documented for;
+        they used a fixed 100 whatever was configured.
+        """
+        return self.rate_limits.get(query_type, self.rate_limits.get('general_osint', _DEFAULT_RATE_LIMIT))
 
     def _log_query(self, user_id: str, query: str, query_type: str):
         """
@@ -331,7 +341,7 @@ class OSINTCompliance:
                 (user_id, one_hour_ago),
             ))
 
-        stats = {
+        stats: dict[str, Any] = {
             'user_id': user_id,
             'total_requests_last_hour': sum(counts.values()),
             'by_type': {},

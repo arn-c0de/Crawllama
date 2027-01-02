@@ -115,7 +115,7 @@ class RichHealthDashboard:
 
         # Context tracking
         self._context_reader = ContextUsageReader(project_root / "config.json")
-        self._context_data = None
+        self._context_data: dict | None = None
 
     def start(self):
         """Start the dashboard."""

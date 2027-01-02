@@ -85,7 +85,7 @@ def test_numeric_settings_require_finite_values(session, raw, monkeypatch):
     assert settings_editor.InputValidator.validate_float(raw) is None
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *args, **kwargs: raw)
     section = {"seconds": 2}
-    settings_editor._ask_float_or_keep(section, "seconds", "Timeout", 2)
+    settings_editor._edit_number(section, settings_editor.Setting("seconds", "Timeout", default=2.0, silent=True))
     assert section["seconds"] == 2
     before = path.read_bytes()
     assert not bootstrap.save_config({"bad": float(raw)}, str(path))
@@ -95,7 +95,7 @@ def test_numeric_settings_require_finite_values(session, raw, monkeypatch):
 def test_missing_search_section_can_be_edited(monkeypatch):
     monkeypatch.setattr(settings_editor.Prompt, "ask", Mock(side_effect=["7", "us-en"]))
     config = {}
-    settings_editor._edit_search_settings(config)
+    settings_editor._edit_category(config, settings_editor._CATEGORIES["search"])
     assert config == {"search": {"max_results": 7, "region": "us-en"}}
 
 
@@ -106,7 +106,7 @@ def test_provider_change_offers_new_provider_default(monkeypatch):
         return "groq" if "LLM Provider" in prompt else kwargs["default"]
 
     monkeypatch.setattr(settings_editor.Prompt, "ask", choose)
-    settings_editor._edit_llm_settings(config)
+    settings_editor._edit_category(config, settings_editor._CATEGORIES["llm"])
     assert config["llm"]["model"] == settings_editor.PROVIDERS["groq"].default_model
 
 

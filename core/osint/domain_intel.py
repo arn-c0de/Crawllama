@@ -16,6 +16,7 @@ import socket
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Any
 from urllib.parse import quote
 
 import requests
@@ -169,6 +170,14 @@ class DomainIntelligence:
         logger.info(f"Domain analysis complete for {sanitize_for_logging(clean_domain, 'domain')}: {len(results['ips'])} IPs found")
         return results
 
+    def analyze(self, target: str) -> dict:
+        """IntelModule entry point."""
+        return self.analyze_domain(target)
+
+    def format(self, result: dict) -> str:
+        """IntelModule report."""
+        return self.format_results(result)
+
     @staticmethod
     def _empty_analysis_results(domain: str) -> dict:
         """Build the initial (empty) analysis results dictionary."""
@@ -300,7 +309,7 @@ class DomainIntelligence:
         self,
         domain: str,
         record_type: str,
-        formatter: Callable[[object], str],
+        formatter: Callable[[Any], str],  # the rdata class depends on record_type
         unavailable: list[str] | None = None,
     ) -> list[str]:
         """Resolve a DNS record type via dnspython, formatting each answer.

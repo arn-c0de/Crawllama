@@ -161,6 +161,11 @@ def _print_query_failure(e: Exception) -> None:
 _BYPASS_COMPLEXITIES = ("osint", "result_reference", "standard")
 
 
+def _adaptive_report_enabled(agent: SearchAgent) -> bool:
+    """Whether ``ui.show_adaptive_report`` asks for routing details after an answer."""
+    return bool(agent.config.get("ui", {}).get("show_adaptive_report", True))
+
+
 def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: str) -> None:
     """Process a normal (non-command) query with the Adaptive System."""
 
@@ -178,7 +183,7 @@ def _process_interactive_query(agent: SearchAgent, adaptive_processor, query: st
             _show_session_conflict()
 
         # Show adaptive metadata (if enabled in config)
-        if agent.enable_web and agent.config.get("ui", {}).get("show_adaptive_report", True):
+        if agent.enable_web and _adaptive_report_enabled(agent):
             _print_adaptive_report(result)
 
     except Exception as e:
@@ -197,7 +202,7 @@ def interactive_mode(agent: SearchAgent, adaptive_processor=None, multihop_agent
     if agent.enable_web and not adaptive_processor:
         console.print("[red][X] ERROR: Adaptive System is not available![/red]")
         console.print("[yellow]The Adaptive System is required. Please check initialization.[/yellow]")
-        return
+        return None
 
     if agent.enable_web:
         _ensure_osint_terms_accepted(agent)
@@ -259,7 +264,7 @@ def direct_query_mode(agent: SearchAgent, query: str, adaptive_processor=None):
 
         # Show brief metadata for adaptive answers (if enabled in config)
         adaptive = result["strategy"]["complexity"] not in _BYPASS_COMPLEXITIES
-        if adaptive and agent.config.get("ui", {}).get("show_adaptive_report", True):
+        if adaptive and _adaptive_report_enabled(agent):
             console.print(f"\n[dim]Complexity: {result['strategy']['complexity'].upper()} | "
                          f"Agent: {result['strategy']['agent_type']} | "
                          f"Time: {result['metadata']['elapsed_time']:.2f}s[/dim]")
@@ -382,15 +387,12 @@ def _build_adaptive_processor(config: dict, agent: SearchAgent, multihop_agent):
     from core.bootstrap import build_adaptive_system, get_health_monitoring
 
     system_monitor = None
-    performance_tracker = None
     try:
-        system_monitor, performance_tracker = get_health_monitoring()
+        system_monitor, _ = get_health_monitoring()
     except Exception:
         console.print("[yellow]⚠ System monitoring unavailable (optional)[/yellow]")
 
-    _adaptive_manager, adaptive_processor = build_adaptive_system(
-        config, agent, multihop_agent, system_monitor, performance_tracker
-    )
+    _adaptive_manager, adaptive_processor = build_adaptive_system(config, agent, multihop_agent, system_monitor)
     return adaptive_processor
 
 

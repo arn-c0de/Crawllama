@@ -81,12 +81,13 @@ def _check_directories(config: dict) -> dict:
 def _check_proxies() -> dict:
     """Validate proxies if configured."""
     from utils.proxy_validator import ProxyValidator
-    from utils.tor_mode import get_tor_config, is_tor_enabled
+    from utils.tor_mode import get_tor_config
 
-    if is_tor_enabled():
+    tor = get_tor_config()
+    if tor is not None:  # Tor mode is on
         # Tor mode already verified the circuit on startup; the regular proxy
         # validation would only report its own SOCKS settings back.
-        console.print(f"[green][OK] Tor mode active ({get_tor_config().proxy_url})[/green]")
+        console.print(f"[green][OK] Tor mode active ({tor.proxy_url})[/green]")
         return _check_passed()
 
     proxy_validator = ProxyValidator.load_from_env()

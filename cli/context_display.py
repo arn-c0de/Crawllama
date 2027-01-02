@@ -86,8 +86,10 @@ def _print_usage_bar(usage_percent: float) -> None:
     color = threshold_color(usage_percent, _USAGE_OK_PERCENT, _USAGE_WARN_PERCENT)
 
     console.print("\n[bold]Context Usage:[/bold]")
-    filled = int(usage_percent / _PERCENT_PER_BAR_BLOCK)
-    empty = int((100 - usage_percent) / _PERCENT_PER_BAR_BLOCK)
+    width = 100 // _PERCENT_PER_BAR_BLOCK
+    # Over budget the bar is full, not longer than its width
+    filled = min(width, int(usage_percent / _PERCENT_PER_BAR_BLOCK))
+    empty = width - filled
     console.print(f"[{color}]{'█' * filled}[/{color}]{'░' * empty} {usage_percent:.1f}%")
 
 
@@ -99,7 +101,9 @@ def _print_session_info(agent: SearchAgent) -> None:
     )
     console.print(f"  • Saved Search Results: {len(agent.session.last_search_results)}")
     if agent.session.last_search_query:
-        console.print(f"  • Last Search: '{agent.session.last_search_query[:_SEARCH_QUERY_PREVIEW_CHARS]}...'")
+        query = agent.session.last_search_query
+        cut = "..." if len(query) > _SEARCH_QUERY_PREVIEW_CHARS else ""
+        console.print(f"  • Last Search: '{query[:_SEARCH_QUERY_PREVIEW_CHARS]}{cut}'")
 
 
 def _print_memory_summary() -> None:
@@ -129,7 +133,8 @@ def show_context_status(agent: SearchAgent):
 
     conversation_tokens, search_results_tokens = _count_session_tokens(agent)
     total_used = conversation_tokens + search_results_tokens
-    available_tokens = max_tokens - total_used
+    # Over budget nothing is available (the total still shows by how much)
+    available_tokens = max(0, max_tokens - total_used)
     usage_percent = (total_used / max_tokens * 100) if max_tokens > 0 else 0
 
     console.print("\n")

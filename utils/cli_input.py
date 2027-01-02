@@ -53,7 +53,7 @@ try:
 except Exception:  # pragma: no cover - fallback for environments without prompt_toolkit
     try:
         import re
-        import readline  # type: ignore
+        import readline
 
         _HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
         try:

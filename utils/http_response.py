@@ -55,7 +55,7 @@ class NoRedirectSession(requests.Session):
         return None
 
 
-def read_response_body(response: requests.Response, limit: int, error: Exception) -> bytes:
+def read_response_body(response: requests.Response, limit: float, error: Exception) -> bytes:
     """Read at most limit decoded bytes, irrespective of Content-Length."""
     with BytesIO() as content:
         for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):

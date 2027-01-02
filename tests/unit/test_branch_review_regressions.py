@@ -199,7 +199,7 @@ def test_missing_plugin_never_dispatches_builtin(monkeypatch, name):
     from core.agent.tools_flow import ToolsFlow
 
     flow = ToolsFlow(Mock())
-    monkeypatch.setattr(flow, "_plugin_tools", lambda: [])
+    monkeypatch.setattr(flow, "_plugin_tools", list)
     for method in ("execute_web_search", "execute_wiki_search", "execute_rag_search"):
         monkeypatch.setattr(flow, method, Mock(side_effect=AssertionError("unexpected built-in")))
     assert flow.execute_selected_tool(name, "query", "query") == ""

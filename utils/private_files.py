@@ -4,20 +4,20 @@ import math
 import os
 import sqlite3
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from itertools import count
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from threading import Lock, RLock
-from typing import IO, Any, Literal, NamedTuple, TextIO
+from typing import IO, Any, Literal, NamedTuple, TextIO, cast
 from weakref import WeakValueDictionary
 
-_PATH_LOCKS = WeakValueDictionary()
+_PATH_LOCKS: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
 _LOCK_GUARD = Lock()
 
 
-def path_lock(path: str | Path):
+def path_lock(path: str | Path) -> RLock:
     """Share a reentrant lock across in-process users of one file or directory."""
     canonical = Path(path).resolve()
     with _LOCK_GUARD:
@@ -27,7 +27,7 @@ def path_lock(path: str | Path):
 @contextmanager
 def _replacing(path: str | Path, mode: str, encoding: str | None = None) -> Iterator[IO]:
     """Write an owner-only temporary file that replaces *path* only on success."""
-    stream = NamedTemporaryFile(
+    stream = NamedTemporaryFile(  # noqa: SIM115 - entered below, so that a failure also removes the file
         mode=mode, encoding=encoding, dir=Path(path).parent, suffix=".tmp", delete=False
     )
     temporary = Path(stream.name)
@@ -44,7 +44,9 @@ def _replacing(path: str | Path, mode: str, encoding: str | None = None) -> Iter
 def private_file_writer(path: str | Path) -> Iterator[TextIO]:
     """Publish the complete UTF-8 file only after the writer closes successfully."""
     with _replacing(path, "w", "utf-8") as stream:
-        yield stream
+        # tempfile's wrapper is not a TextIO by class, but in text mode it
+        # delegates every attribute to the TextIOWrapper it holds.
+        yield cast(TextIO, stream)
 
 
 def write_private_bytes(path: str | Path, content: bytes) -> None:
@@ -219,18 +221,14 @@ def write_private_json(
 
 def chmod_quietly(path: str | Path, mode: int = 0o600) -> None:
     """Best-effort chmod: some filesystems (FAT/NTFS mounts, Windows) refuse it."""
-    try:
+    with suppress(OSError):
         os.chmod(path, mode)
-    except OSError:
-        pass
 
 
 def create_owner_only(path: str | Path) -> None:
     """Create *path* owner-only (0o600) if it is missing; an existing file is kept."""
-    try:
+    with suppress(OSError):  # unsupported filesystem / Windows
         os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600))
-    except OSError:  # unsupported filesystem / Windows
-        pass
 
 
 def ensure_private_file(path: str | Path) -> None:

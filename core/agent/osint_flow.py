@@ -9,6 +9,7 @@ from core.agent.osint_email_flow import EmailOSINTMixin
 from core.agent.osint_entity_flow import EntityOSINTMixin
 from core.agent.osint_phone_flow import PhoneOSINTMixin
 from core.agent.osint_search_flow import SearchOSINTMixin
+from core.agent.session import AgentHost
 from core.memory_store import get_memory_store
 from core.robustness import safe_execute
 from utils.validators import sanitize_for_logging
@@ -42,7 +43,7 @@ OSINT_DISABLED = "OSINT lookups are disabled in the configuration (osint.enabled
 class OSINTFlow(EmailOSINTMixin, PhoneOSINTMixin, EntityOSINTMixin, SearchOSINTMixin):
     """OSINT query orchestration; per-entity processing lives in the mixins."""
 
-    def __init__(self, agent):
+    def __init__(self, agent: AgentHost):
         self.agent = agent
 
     def _enabled(self) -> bool:

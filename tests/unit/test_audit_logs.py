@@ -77,3 +77,67 @@ def test_latest_event_reads_only_one_block(tmp_path, monkeypatch):
         assert 0 < reads[0] < len(log_data)
     finally:
         audit.handler.close()
+
+
+def _count_parsed_lines(monkeypatch) -> list[bytes]:
+    parsed = []
+    parse = AuditLogger._parse_event
+
+    def counting(line):
+        parsed.append(line)
+        return parse(line)
+
+    monkeypatch.setattr(AuditLogger, "_parse_event", staticmethod(counting))
+    return parsed
+
+
+def test_audit_stats_parse_rotated_files_once(tmp_path, monkeypatch):
+    audit = AuditLogger(tmp_path, backup_count=2)
+    try:
+        audit.log_security_event("a", "u", "success")
+        audit.handler.doRollover()
+        audit.log_authentication("u", "success")
+        audit.handler.doRollover()
+        audit.log_authentication("u", "failure")
+        parsed = _count_parsed_lines(monkeypatch)
+        first = audit.get_stats()
+        assert len(parsed) == 3
+        assert first["total_events"] == 3
+        assert first["event_types"] == {"authentication": 2, "security": 1}
+        assert list(first["event_types"]) == ["authentication", "security"]  # newest file first
+        assert first["file_size_bytes"] == sum(path.stat().st_size for path in tmp_path.iterdir())
+
+        parsed.clear()
+        assert audit.get_stats() == first
+        assert len(parsed) == 1  # only the live file
+        first["event_types"]["authentication"] = 99  # the result is the caller's
+        assert audit.get_stats()["event_types"]["authentication"] == 2
+
+        # A rollover renames .1 to .2: still cached. The former live file is new.
+        audit.handler.doRollover()
+        audit.log_data_access("u", "read", "doc", "success")
+        parsed.clear()
+        after = audit.get_stats()
+        assert len(parsed) == 2
+        assert after["event_types"] == {"data_access": 1, "authentication": 2}
+        assert after["total_events"] == 3  # the oldest file was dropped by the rollover
+        assert len(audit._rotated_counts) == 2
+    finally:
+        audit.handler.close()
+
+
+def test_audit_stats_reread_a_replaced_or_removed_rotated_file(tmp_path, monkeypatch):
+    audit = AuditLogger(tmp_path)
+    rotated = audit.log_path.with_suffix(".json.1")
+    try:
+        rotated.write_text(json.dumps({"event_type": "old"}) + "\n")
+        assert audit.get_stats()["event_types"] == {"old": 1}
+        replacement = tmp_path / "replacement"
+        replacement.write_text(json.dumps({"event_type": "new"}) + "\n" + json.dumps({"event_type": "new"}) + "\n")
+        replacement.replace(rotated)
+        assert audit.get_stats()["event_types"] == {"new": 2}
+        rotated.unlink()
+        assert audit.get_stats()["event_types"] == {}
+        assert audit._rotated_counts == {}
+    finally:
+        audit.handler.close()

@@ -16,7 +16,7 @@ import shutil
 import subprocess  # nosec B404 - fixed argv, no shell
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import requests
@@ -24,6 +24,8 @@ import requests
 from arena.scoring.judge import JudgeBackendError, _extract_json, _parse_pointwise
 from core.ollama_http import OllamaSession, check_status
 from utils import tor_mode
+
+_Json = None | bool | int | float | str | Sequence["_Json"] | Mapping[str, "_Json"]
 
 DEFAULT_JUDGE_URL = "http://127.0.0.1:8081/v1"
 
@@ -43,7 +45,7 @@ def openai_compat_completion(
         raise ValueError("Judge URL must use HTTP or HTTPS")
 
     def complete(prompt: str) -> str:
-        body = {
+        body: dict[str, _Json] = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,

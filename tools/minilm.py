@@ -4,11 +4,16 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from filelock import FileLock
 
 from utils.http_response import NoRedirectSession, read_response_body
 from utils.private_files import open_private_regular, write_private_bytes
+
+if TYPE_CHECKING:
+    from onnxruntime import InferenceSession
+    from tokenizers import Tokenizer
 
 _MODEL = "all-MiniLM-L6-v2"
 _URL = f"https://chroma-onnx-models.s3.amazonaws.com/{_MODEL}/onnx.tar.gz"
@@ -57,7 +62,10 @@ def _model_files(directory: Path) -> tuple[bytes, bytes]:
                 member = archive.getmember(f"onnx/{name}")
                 if not member.isfile() or member.size != size:
                     raise ValueError("Unexpected MiniLM archive member")
-                with archive.extractfile(member) as source:
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    raise ValueError("Unexpected MiniLM archive member")
+                with extracted as source:
                     write_private_bytes(directory / name, _verify(source.read(size + 1), size, digest))
         return _load_files(directory)
 
@@ -70,7 +78,7 @@ class MiniLMEncoder:
     def __init__(self, directory: Path):
         self.directory = directory
         self._lock = Lock()
-        self._model = None
+        self._model: tuple[Tokenizer, InferenceSession] | None = None
 
     def _load(self):
         with self._lock:

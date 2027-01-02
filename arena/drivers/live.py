@@ -42,8 +42,8 @@ from typing import Any
 from arena.config import config_hash
 from arena.drivers._fakes import isolated_paths
 from arena.drivers.base import Driver, DriverContext, DriverResult
+from arena.events import emit_event
 from arena.schema import Profile
-from core import telemetry
 from utils.tor_mode import verified_tor_scope
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -206,18 +206,16 @@ def _answer_result(
     attempts: int = 1,
     context_window: int | None = None,
     extra_structured: dict[str, Any] | None = None,
-    checks_input: dict[str, Any] | None = None,
 ) -> DriverResult:
     """Fold one final answer into a DriverResult with keyword/forbidden checks."""
     from core.agent.constants import is_failure_answer
 
     strategy = strategy or {}
-    src = checks_input if checks_input is not None else scenario_input
-    checks = answer_checks(answer, src.get("keywords"), src.get("forbidden"))
+    checks = answer_checks(answer, scenario_input.get("keywords"), scenario_input.get("forbidden"))
     structured = {
         "query": query,
         "answer": answer,
-        "reference": src.get("reference", scenario_input.get("reference")),
+        "reference": scenario_input.get("reference"),
         "complexity": strategy.get("complexity"),
         "agent_type": strategy.get("agent_type"),
         "missed_keywords": checks["missed_keywords"],
@@ -279,11 +277,11 @@ class LiveAgentDriver(_LiveDriver):
 
         config, behaviour_hash = build_live_config(context)
 
-        telemetry.emit("agent.started", **{"arena.driver": self.name})
+        emit_event("agent.started", {"arena.driver": self.name})
         app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         _seed_rag(agent, scenario_input.get("rag_documents"))
         answer, strategy, attempts = _route(app, agent, processor, query)
-        telemetry.emit("agent.completed", **{"arena.driver": self.name})
+        emit_event("agent.completed", {"arena.driver": self.name})
         return _answer_result(answer, query, scenario_input, behaviour_hash, strategy=strategy, attempts=attempts,
                               context_window=_context_window(config))
 
@@ -321,9 +319,10 @@ class LiveSessionDriver(_LiveDriver):
         config, behaviour_hash = build_live_config(context)
         app, agent, _multihop, processor = _build_agents(config, _web_enabled(scenario_input))
         history: list[str] = []
-        answer, strategy, attempts = "", {}, 1
+        answer, attempts = "", 1
+        strategy: dict[str, Any] = {}
         for n, query in enumerate(turns, 1):
-            telemetry.emit("session.turn", **{"arena.turn": n})
+            emit_event("session.turn", {"arena.turn": n})
             answer, strategy, attempts = _route(app, agent, processor, query)
             if n < len(turns):
                 history.append(f"User: {query}\nAssistant: {answer[:_HISTORY_ANSWER_CHARS]}")

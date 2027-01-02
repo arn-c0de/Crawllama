@@ -15,7 +15,7 @@ from __future__ import annotations
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from arena.config import content_hash
@@ -95,7 +95,7 @@ class ArenaRunner:
             seed=seed,
         )
 
-        routing = nullcontext()
+        routing: AbstractContextManager[None] = nullcontext()
         if any(scenario.fixture_mode == "live" for scenario in scenarios):
             from arena.drivers.live import live_network_config
             from utils.tor_mode import verified_tor_scope
@@ -188,20 +188,10 @@ class ArenaRunner:
         if trace or scenario.expect.tools is not None or scenario.driver.startswith("live_"):
             result.structured_output.setdefault("tool_trace", trace)
         score = score_scenario(scenario, metrics, result.raw_output, result.structured_output)
-        if 0 < scenario.timeout_s * 1000.0 <= latency_ms:
-            # its own gate: a scenario that expects a failure must not pass by timing out
+        failed = _run_failures(scenario, result, metrics.error, latency_ms, blocked)
+        if failed:
             score.passed = False
-            score.gates.append(GateResult(
-                name="timeout", passed=False, detail=f"{latency_ms / 1000.0:.1f} s, limit {scenario.timeout_s} s"))
-        if result.error and not result.success and scenario.expect.hard.success is None:
-            # without a success expectation no other gate would notice the error
-            score.passed = False
-            score.gates.append(GateResult(name="driver_error", passed=False, detail=metrics.error or ""))
-        if blocked:
-            # also when the code under test swallowed the exception
-            score.passed = False
-            score.gates.append(GateResult(
-                name="network", passed=False, detail="blocked access to " + ", ".join(sorted(set(blocked)))))
+            score.gates.extend(failed)
         return RunResult(
             run_id=run_id,
             scenario_id=scenario.id,
@@ -213,6 +203,25 @@ class ArenaRunner:
             score=score,
             events=list(collector.events),
         )
+
+
+def _run_failures(
+    scenario: Scenario, result: DriverResult, error: str | None, latency_ms: float, blocked: list[str]
+) -> list[GateResult]:
+    """Failed gates for what no scenario expectation covers: timeout, driver error, network use."""
+    failed = []
+    if 0 < scenario.timeout_s * 1000.0 <= latency_ms:
+        # its own gate: a scenario that expects a failure must not pass by timing out
+        failed.append(GateResult(
+            name="timeout", passed=False, detail=f"{latency_ms / 1000.0:.1f} s, limit {scenario.timeout_s} s"))
+    if result.error and not result.success and scenario.expect.hard.success is None:
+        # without a success expectation no other gate would notice the error
+        failed.append(GateResult(name="driver_error", passed=False, detail=error or ""))
+    if blocked:
+        # also when the code under test swallowed the exception
+        failed.append(GateResult(
+            name="network", passed=False, detail="blocked access to " + ", ".join(sorted(set(blocked)))))
+    return failed
 
 
 def _crash_output(scenario_input: dict) -> dict:
@@ -254,9 +263,10 @@ def _cost_usd(metrics: MetricBundle, profile: Profile | None) -> float | None:
     """Model cost from the profile's own prices (USD per million tokens); None without them."""
     params = profile.params if profile else {}
     price_in, price_out = params.get("usd_per_mtok_in"), params.get("usd_per_mtok_out")
-    if None in (price_in, price_out, metrics.tokens_in, metrics.tokens_out):
+    tokens_in, tokens_out = metrics.tokens_in, metrics.tokens_out
+    if price_in is None or price_out is None or tokens_in is None or tokens_out is None:
         return None
-    return (metrics.tokens_in * float(price_in) + metrics.tokens_out * float(price_out)) / 1_000_000
+    return (tokens_in * float(price_in) + tokens_out * float(price_out)) / 1_000_000
 
 
 def _enrich_from_events(

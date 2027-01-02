@@ -1,9 +1,14 @@
 """Answer validation and multi-hop handoff to the conversation session."""
-from typing import Any, TypeGuard
+from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from core.agent.constants import is_failure_answer
 from core.agent.session import SessionManager
 from core.agent.session_restore import empty_last_content
+
+
+def stream_enabled(config: dict[str, Any]) -> bool:
+    """Return whether LLM answers are streamed (``llm.stream``)."""
+    return config.get("llm", {}).get("stream", False)
 
 
 def is_usable_answer(value: object) -> TypeGuard[str]:
@@ -35,13 +40,21 @@ def checked_multihop_result(result: object, *, allow_empty: bool = False) -> dic
     return result
 
 
+@runtime_checkable
+class _ConversationAgent(Protocol):
+    """An agent that has a session and can tell whether a question builds on it."""
+
+    session: SessionManager
+
+    def depends_on_conversation(self, user_query: str) -> bool: ...
+
+
 def conversation_args(agent: object, query: str) -> dict[str, Any]:
     """Extra arguments for the multi-hop agent, which has no session of its own.
 
     Only a question that depends on the conversation carries the previous turn.
     """
-    depends = getattr(agent, "_depends_on_conversation", None)
-    if depends is None or depends(query) is not True:
+    if not isinstance(agent, _ConversationAgent) or agent.depends_on_conversation(query) is not True:
         return {}
     return {"previous_turn": agent.session.conversation_history[-1]}
 

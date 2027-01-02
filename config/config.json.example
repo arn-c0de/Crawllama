@@ -94,15 +94,10 @@
   },
   "hallucination_detection": {
     "enabled": false,
-    "detection_level": "medium",
     "hallucination_threshold": 0.7,
     "context_alignment_threshold": 0.4,
-    "fact_confidence_threshold": 0.6,
     "fact_checking_enabled": true,
     "context_analysis_enabled": true,
-    "max_processing_time": 10.0,
-    "cache_enabled": true,
-    "batch_size": 5,
     "warning_mode": "flag_response",
     "fact_checker": {
       "wikipedia_check": true,
@@ -111,11 +106,7 @@
       "wikipedia_timeout": 5.0,
       "max_cache_size": 100
     },
-    "context_analyzer": {
-      "min_context_overlap": 0.3,
-      "contradiction_threshold": 0.7
-    },
-    "comment": "Hallucination Detection: enabled=false (default off for performance), detection_level: low/medium/high, warning_mode: silent/log/flag_response/block"
+    "comment": "Hallucination Detection: enabled=false (default off for performance), warning_mode: silent/log/flag_response/block"
   },
   "logging": {
     "level": "INFO",

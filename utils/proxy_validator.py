@@ -134,7 +134,7 @@ class ProxyValidator:
         self.validated = True
         return results
 
-    def get_proxies(self) -> dict[str, str | None]:
+    def get_proxies(self) -> dict[str, str]:
         """
         Get proxy configuration for requests.
 

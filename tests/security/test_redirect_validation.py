@@ -682,3 +682,24 @@ def test_redirect_preserves_body_only_on_same_origin(monkeypatch, status):
         )
     assert transport.call_count == 2
     assert transport.call_args.kwargs["json"] == {"field": "sample"}
+
+
+@pytest.mark.parametrize("status, method, expected", [
+    (303, "POST", "GET"), (303, "HEAD", "HEAD"), (301, "POST", "GET"), (302, "PUT", "PUT"), (307, "POST", "POST"),
+])
+def test_redirected_request_keeps_the_body_only_with_its_method(status, method, expected):
+    kwargs = {"data": b"payload", "auth": ("user", "secret"), "timeout_hint": 1}
+    headers = {"Content-Type": "text/plain", "Accept": "text/plain", "X-Api-Key": "secret"}
+    next_method, next_headers = SafeFetcher._redirected_request(status, method, headers, kwargs, cross_origin=False)
+    assert next_method == expected
+    assert ("data" in kwargs) == (expected == method)
+    assert ("Content-Type" in next_headers) == (expected == method)
+    assert next_headers["X-Api-Key"] == "secret" and kwargs["auth"] == ("user", "secret")
+
+
+def test_redirected_request_strips_credentials_for_another_origin():
+    kwargs = {"auth": ("user", "secret"), "cert": "client.pem", "cookies": {"sid": "1"}, "verify": True}
+    headers = {"Authorization": "Bearer secret", "X-Api-Key": "secret", "Accept": "text/html", "User-Agent": "test"}
+    method, forwarded = SafeFetcher._redirected_request(302, "GET", headers, kwargs, cross_origin=True)
+    assert (method, forwarded, kwargs) == ("GET", {"Accept": "text/html", "User-Agent": "test"}, {"verify": True})
+    assert "Authorization" in headers  # the caller's mapping is not modified

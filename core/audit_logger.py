@@ -28,11 +28,12 @@ import logging
 import os
 import re
 import secrets
+import threading
 from collections.abc import Iterator
 from datetime import datetime
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from utils.datetime_utils import ensure_aware, utcnow
 from utils.logger import Logger, SecureRotatingFileHandler
@@ -184,6 +185,11 @@ class AuditEvent:
         return json.dumps(self.to_dict(), default=str)
 
 
+# Device, inode, size and mtime_ns of an opened file. A rollover only renames a
+# rotated file, so its identity, unlike its path, stays valid until it changes.
+_FileIdentity = tuple[int, int, int, int]
+
+
 class AuditLogger:
     """Audit logging manager with structured JSON output."""
 
@@ -217,11 +223,16 @@ class AuditLogger:
             encoding='utf-8'
         )
 
-        # Create logger
-        self.logger = logging.Logger("audit")
+        # A logger of its own, deliberately outside the registry: getLogger("audit")
+        # would be shared, so every further AuditLogger would add its handler to it.
+        self.logger = logging.Logger("audit")  # noqa: LOG001
         self.logger.setLevel(logging.INFO)
         self.logger.addHandler(self.handler)
         self.logger.propagate = False  # Don't propagate to root logger
+
+        # Event counts of rotated files for get_stats(), keyed by file identity.
+        self._rotated_counts: dict[_FileIdentity, dict[str, int]] = {}
+        self._rotated_counts_lock = threading.Lock()
 
         logger.info(f"Audit logger initialized: {self.log_path}")
 
@@ -469,12 +480,9 @@ class AuditLogger:
 
     def _log_files_newest_first(self) -> list[Path]:
         """Return the current log file followed by existing rotated files."""
-        log_files = [self.log_path]
-        for i in range(1, self.handler.backupCount + 1):
-            rotated = Path(f"{self.log_path}.{i}")
-            if rotated.exists():
-                log_files.append(rotated)
-        return [path for path in log_files if path.exists()]
+        candidates = [self.log_path]
+        candidates.extend(Path(f"{self.log_path}.{i}") for i in range(1, self.handler.backupCount + 1))
+        return [path for path in candidates if path.exists()]
 
     @staticmethod
     def _event_matches(
@@ -494,9 +502,10 @@ class AuditLogger:
             return False
         if start_time or end_time:
             event_time = ensure_aware(datetime.fromisoformat(event.get("timestamp", "")))
-            if start_time and event_time < ensure_aware(start_time):
+            earliest, latest = ensure_aware(start_time), ensure_aware(end_time)
+            if earliest is not None and event_time < earliest:
                 return False
-            if end_time and event_time > ensure_aware(end_time):
+            if latest is not None and event_time > latest:
                 return False
         return True
 
@@ -506,32 +515,74 @@ class AuditLogger:
         Returns:
             Dictionary with log statistics
         """
-        stats = {
-            "log_file": str(self.log_path),
-            "file_size_bytes": 0,
-            "total_events": 0,
-            "event_types": {}
-        }
+        file_size_bytes = 0
+        total_events = 0
+        event_types: dict[str, int] = {}
 
+        seen: set[_FileIdentity] = set()
         for log_file in self._log_files_newest_first():
+            counts: dict[str, int] = {}
             try:
                 with open(log_file, "rb", opener=open_private_regular) as f:
-                    stats["file_size_bytes"] += os.fstat(f.fileno()).st_size
-                    for line in f:
-                        event = self._parse_event(line)
-                        if event is None:
-                            continue
-                        event_type = event.get("event_type", "unknown")
-                        if not isinstance(event_type, str):
-                            continue
-                        stats["total_events"] += 1
-                        stats["event_types"][event_type] = stats["event_types"].get(event_type, 0) + 1
+                    info = os.fstat(f.fileno())
+                    file_size_bytes += info.st_size
+                    # Only the live file is appended to; parsing up to ~10 MB
+                    # per rotated file on every call is avoidable.
+                    if log_file == self.log_path:
+                        self._count_event_types(f, counts)
+                    else:
+                        identity = self._file_identity(info)
+                        seen.add(identity)
+                        counts = self._rotated_event_types(f, identity, counts)
             except FileNotFoundError:
-                continue  # The file may have rotated since listing it.
+                pass  # The file may have rotated since listing it.
             except Exception as e:
                 logger.error("Failed to get audit stats (%s)", type(e).__name__)
+            # Merged even after a read error, which keeps the lines counted so far.
+            for event_type, number in counts.items():
+                total_events += number
+                event_types[event_type] = event_types.get(event_type, 0) + number
 
-        return stats
+        with self._rotated_counts_lock:
+            # Forget files that a rollover has deleted since.
+            for identity in self._rotated_counts.keys() - seen:
+                del self._rotated_counts[identity]
+        return {
+            "log_file": str(self.log_path),
+            "file_size_bytes": file_size_bytes,
+            "total_events": total_events,
+            "event_types": event_types,
+        }
+
+    @staticmethod
+    def _file_identity(info: os.stat_result) -> _FileIdentity:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def _count_event_types(self, stream: IO[bytes], counts: dict[str, int]) -> None:
+        """Add the events per type in ``stream`` to ``counts``, in order of appearance."""
+        for line in stream:
+            event = self._parse_event(line)
+            if event is None:
+                continue
+            event_type = event.get("event_type", "unknown")
+            if isinstance(event_type, str):
+                counts[event_type] = counts.get(event_type, 0) + 1
+
+    def _rotated_event_types(
+        self, stream: IO[bytes], identity: _FileIdentity, counts: dict[str, int]
+    ) -> dict[str, int]:
+        """Event counts of an opened rotated file, parsed only when it is new or changed."""
+        with self._rotated_counts_lock:
+            cached = self._rotated_counts.get(identity)
+        if cached is not None:
+            return cached
+        self._count_event_types(stream, counts)
+        # Another process may still hold the file open and append after the
+        # rename; such a read is not a stable result.
+        if self._file_identity(os.fstat(stream.fileno())) == identity:
+            with self._rotated_counts_lock:
+                self._rotated_counts[identity] = dict(counts)
+        return counts
 
 
 @lazy_singleton

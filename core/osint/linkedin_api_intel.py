@@ -55,7 +55,7 @@ def is_ready() -> bool:
     return is_available() and has_credentials()
 
 
-def _get_client() -> object | None:
+def _get_client() -> "Linkedin | None":
     """Create and return an authenticated LinkedIn API client.
 
     Returns None if the package is not installed or credentials are missing.
@@ -66,12 +66,10 @@ def _get_client() -> object | None:
     try:
         proxy_validator = ProxyValidator.load_from_env()
         proxies = tor_mode.requests_proxies() or proxy_validator.proxies_for_url("https://www.linkedin.com/")
-        client = Linkedin(
-            os.environ["LINKEDIN_EMAIL"],
-            os.environ["LINKEDIN_PASSWORD"],
-            **({"proxies": proxies} if proxies else {}),
-        )
-        return client
+        email, password = os.environ["LINKEDIN_EMAIL"], os.environ["LINKEDIN_PASSWORD"]
+        if proxies:
+            return Linkedin(email, password, proxies=proxies)
+        return Linkedin(email, password)
     except Exception as e:
         logger.warning("LinkedIn API authentication failed (%s)", type(e).__name__)
         return None

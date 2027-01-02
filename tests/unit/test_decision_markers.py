@@ -34,7 +34,7 @@ def test_malformed_completion_stops_analysis_and_critique():
     agent.llm = SimpleNamespace(generate=Mock(return_value="COMPLETE: unsure\nQUALITY: 3/0"))
     agent._truncate_context = Mock(return_value="")
     agent.confidence_threshold = .7
-    state = dict(query="Q", context=[], answer="A", current_step=1, max_steps=3, reasoning_path=[])
+    state = {"query": "Q", "context": [], "answer": "A", "current_step": 1, "max_steps": 3, "reasoning_path": []}
     agent._analyze_node(state)
     assert agent._should_continue_search(state) == "synthesize"
     agent._critique_node(state)

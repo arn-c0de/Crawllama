@@ -44,16 +44,10 @@ EMOJI_SUPPORT = True
 if sys.platform == 'win32':
     try:
         # Try to set UTF-8 encoding for Windows console
-        if hasattr(sys.stdout, 'reconfigure'):
-            sys.stdout.reconfigure(encoding='utf-8')
-            sys.stderr.reconfigure(encoding='utf-8')
-        else:
-            # Fallback for older Python versions
-            import codecs
-            sys.stdout = codecs.getwriter('utf-8')(sys.stdout.buffer, 'strict')
-            sys.stderr = codecs.getwriter('utf-8')(sys.stderr.buffer, 'strict')
+        sys.stdout.reconfigure(encoding='utf-8')
+        sys.stderr.reconfigure(encoding='utf-8')
     except Exception:
-        # If encoding fix fails, disable emojis
+        # A replaced or detached stream cannot be reconfigured: disable emojis
         EMOJI_SUPPORT = False
 
 # ASCII replacements for Windows systems without UTF-8 support
@@ -233,12 +227,11 @@ def show_menu():
             if choice in _DASHBOARDS:
                 return _check_and_launch(choice, announce_failure=True)
 
-            elif choice == "3":
+            if choice == "3":
                 safe_print("\n👋 Goodbye!")
                 return 0
 
-            else:
-                safe_print("⚠️  Invalid choice. Please enter 1, 2, or 3.")
+            safe_print("⚠️  Invalid choice. Please enter 1, 2, or 3.")
 
         except (KeyboardInterrupt, EOFError):
             safe_print("\n\n👋 Goodbye!")

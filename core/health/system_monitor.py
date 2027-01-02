@@ -169,8 +169,11 @@ class SystemMonitor:
         current_time = time.monotonic()
 
         # CPU
-        cpu_percent = psutil.cpu_percent(interval=0.1)
+        # One blocking sample: a second call for the overall value doubled the
+        # time spent under the collect lock. psutil's overall figure is the
+        # mean of the cores, rounded to one decimal like its own result.
         cpu_per_core = psutil.cpu_percent(interval=0.1, percpu=True)
+        cpu_percent = round(sum(cpu_per_core) / len(cpu_per_core), 1) if cpu_per_core else 0.0
 
         # Memory
         mem = psutil.virtual_memory()

@@ -41,6 +41,20 @@ def _clean(value: object) -> str:
     return strip_control_chars(str(value))
 
 
+def command_arguments(command, text: str) -> list[str]:
+    """Split *text* shell-style into the arguments of a plugin command.
+
+    Raises ``ValueError`` for unbalanced quotes and ``TypeError`` when the
+    arguments do not fit the command's signature.
+    """
+    arguments = shlex.split(text)
+    try:
+        inspect.signature(command).bind(*arguments)
+    except ValueError:
+        pass  # no introspectable signature (builtins): just try the call
+    return arguments
+
+
 def show_plugins() -> None:
     """``/plugins``: loaded plugins, their commands and the last load errors."""
     manager = get_plugin_manager()
@@ -92,18 +106,13 @@ def run_plugin_command(query: str) -> bool:
         return False
 
     try:
-        args = shlex.split(words[1]) if len(words) > 1 else []
+        args = command_arguments(command, words[1] if len(words) > 1 else "")
     except ValueError as exc:
         console.print(_clean(f"Invalid arguments for /{name}: {exc}"), style="red", markup=False)
         return True
-
-    try:
-        inspect.signature(command).bind(*args)
     except TypeError:
         console.print(_clean(f"Wrong arguments for /{name}"), style="red", markup=False)
         return True
-    except ValueError:
-        pass  # no introspectable signature (builtins): just try the call
 
     try:
         result = command(*args)

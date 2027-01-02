@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from arena.drivers.base import Driver, DriverContext, DriverResult
+from arena.events import emit_event
 from core import telemetry
 
 
@@ -29,7 +30,7 @@ class MemoryDriver(Driver):
         path = str(context.memory_file)
 
         store = MemoryStore(memory_file=path)
-        telemetry.emit("osint.module.started", **{"arena.module": "memory"})
+        emit_event("osint.module.started", {"arena.module": "memory"})
 
         added = store.remember_email(email)
         if note:
