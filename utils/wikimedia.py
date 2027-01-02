@@ -37,6 +37,8 @@ def _query(origin: str, timeout: float, **params) -> dict:
         result = _request(origin, timeout, params)
     if code := _error_code(result):
         raise ValueError(f"Wikipedia API error: {code}")
+    if "generator" in params and isinstance(result, dict) and "query" not in result:
+        return {}  # a search without hits
     if not isinstance(result, dict) or not isinstance(query := result.get("query"), dict):
         raise ValueError("Invalid Wikipedia response")
     return query
@@ -88,8 +90,21 @@ def wiki_page(
         params.update(prop="extracts|pageprops|links", pllimit=5, plnamespace=0)
         if sentences > 0:
             params["exsentences"] = min(sentences, 10)
-    pages = _query(origin, timeout, **params).get("pages", [])
-    page = next(iter(pages), None)
+    return _first_page(_query(origin, timeout, **params), origin)
+
+
+def wiki_best_match(subject: str, *, lang: str = "en", characters: int = 300, timeout: float = 5) -> WikiPage | None:
+    """Introduction of the first search hit, with one request instead of a search and a page lookup."""
+    origin = _origin(lang)
+    return _first_page(_query(
+        origin, timeout, generator="search", gsrlimit=1,
+        gsrsearch=redact_urls_in_text(subject, for_sharing=True),
+        prop="extracts|pageprops", ppprop="disambiguation", exintro=1, explaintext=1, exchars=characters,
+    ), origin)
+
+
+def _first_page(query: dict, origin: str) -> WikiPage | None:
+    page = next(iter(query.get("pages", [])), None)
     if not isinstance(page, dict) or "missing" in page or not isinstance(canonical := page.get("title"), str):
         return None
     content = page.get("extract")

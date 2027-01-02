@@ -604,7 +604,7 @@ def test_unreachable_fact_source_is_not_a_hallucination(monkeypatch):
     from core.hallu import fact_checker
     from core.hallu.detector import HallucinationDetector
 
-    monkeypatch.setattr(fact_checker, "wiki_search", lambda *args, **kwargs: [])
+    monkeypatch.setattr(fact_checker, "wiki_best_match", lambda *args, **kwargs: None)
     detector = HallucinationDetector({"context_analysis_enabled": False})
     result = detector.detect("Albert Einstein was born in 1879 in Ulm and developed relativity.")
     assert all(v["type"] != "unverified_facts" for v in result.violations)

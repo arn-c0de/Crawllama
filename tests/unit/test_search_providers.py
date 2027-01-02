@@ -1,5 +1,7 @@
 """Provider fallback and the shared options for web searches."""
 import logging
+import time
+from threading import Event, Timer
 from unittest.mock import MagicMock, Mock
 
 import httpx
@@ -207,3 +209,50 @@ def test_httpx_request_log_keeps_origin_and_hides_search_details(caplog):
         client.get("https://user:sample-password@example.com/private-path?q=private-query")
     assert 'GET https://example.com "HTTP/1.1 200 OK"' in caplog.text
     assert all(value not in caplog.text for value in ("sample-password", "private-path", "private-query"))
+
+
+def _engine(rows=(), error=None, wait_for=None):
+    from ddgs.results import TextResult
+
+    def search(query, **_):
+        if wait_for is not None:
+            wait_for.wait(10)
+        if error is not None:
+            raise error
+        return [TextResult(href=f"https://example.com/{row}", title=f"sample {row}", body="sample") for row in rows]
+
+    return Mock(search=Mock(side_effect=search))
+
+
+def _ddgs_text(monkeypatch, engines, **kwargs):
+    monkeypatch.setattr(web.DDGS, "_get_engines", lambda *_args: engines)
+    return web.DDGS(timeout=5).text("sample", **kwargs)
+
+
+def test_stalled_engine_does_not_delay_enough_hits(monkeypatch):
+    monkeypatch.setattr(web, "_ENGINE_GRACE_SECONDS", 0.05)
+    never = Event()
+    started = time.monotonic()
+    try:
+        hits = _ddgs_text(monkeypatch, [_engine(wait_for=never), _engine(range(10))], max_results=25)
+    finally:
+        never.set()
+    assert len(hits) == 10
+    assert time.monotonic() - started < 3
+
+
+def test_a_single_early_hit_waits_for_the_other_engines(monkeypatch):
+    monkeypatch.setattr(web, "_ENGINE_GRACE_SECONDS", 0)
+    late = Event()
+    Timer(0.2, late.set).start()
+    hits = _ddgs_text(monkeypatch, [_engine([1]), _engine(range(2, 6), wait_for=late)], max_results=25)
+    assert len(hits) == 5
+
+
+def test_failed_engines_are_ignored_unless_all_fail(monkeypatch):
+    from ddgs.exceptions import DDGSException
+
+    refused = _engine(error=DDGSException("refused"))
+    assert len(_ddgs_text(monkeypatch, [refused, _engine([1, 2, 3])], max_results=2)) == 2
+    with pytest.raises(DDGSException, match="refused"):
+        _ddgs_text(monkeypatch, [refused, _engine()], max_results=2)

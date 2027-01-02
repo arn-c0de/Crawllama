@@ -6,9 +6,14 @@ from typing import Any
 
 from core.hallu.cache import LRUCache
 from core.hallu.constants import FACT_CHECK_STOP_WORDS, WIKIPEDIA_SIMILARITY_THRESHOLD
-from utils.wikimedia import wiki_page, wiki_search
+from utils.parallel_search import parallel_map
+from utils.wikimedia import wiki_best_match
 
 logger = logging.getLogger("crawllama")
+
+# Article lookups per claim, and lookups sent to Wikipedia at the same time
+_TERMS_PER_CLAIM = 2
+_PARALLEL_LOOKUPS = 5
 
 
 class FactChecker:
@@ -34,11 +39,10 @@ class FactChecker:
             List of fact-check results
         """
         results = []
-        
-        for claim in claims:
-            if len(claim.strip()) < 10:  # Skip very short claims
-                continue
-                
+        claims = [claim for claim in claims if len(claim.strip()) >= 10]  # Skip very short claims
+        wikipedia = self._check_wikipedia(claims) if self.wikipedia_enabled else []
+
+        for index, claim in enumerate(claims):
             result = {
                 "claim": claim,
                 "verified": False,
@@ -52,7 +56,7 @@ class FactChecker:
             
             # Wikipedia fact check
             if self.wikipedia_enabled:
-                self._merge_source_result(result, self._check_wikipedia(claim))
+                self._merge_source_result(result, wikipedia[index])
 
             # Web search fact check (if enabled)
             if self.web_search_enabled:
@@ -71,20 +75,31 @@ class FactChecker:
             result["verified"] = True
             result["confidence"] = max(result["confidence"], source_result["confidence"])
     
-    def _check_wikipedia(self, claim: str) -> dict[str, Any]:
-        """Check claim against Wikipedia with timeout protection."""
-        compared = False
-        for term in self._extract_key_terms(claim)[:2]:
-            entry = self.cache.get(term)
-            if entry is None:
-                entry = self._fetch_wikipedia_entry(term)
-                if entry is None:
-                    continue
-                self.cache.set(term, entry)
-            compared = True
-            if result := self._match_cached_entry(claim, entry):
-                return result
-        return {**self._unverified_result(), "checked": compared}
+    def _check_wikipedia(self, claims: list[str]) -> list[dict[str, Any]]:
+        """Check all claims against Wikipedia, one result per claim.
+
+        The articles for all terms of all claims are fetched together.
+        """
+        terms = [self._extract_key_terms(claim)[:_TERMS_PER_CLAIM] for claim in claims]
+        entries = self._wikipedia_entries(list(dict.fromkeys(term for found in terms for term in found)))
+        results = []
+        for claim, found in zip(claims, terms, strict=True):
+            articles = [entry for term in found if (entry := entries[term]) is not None]
+            match = next((hit for entry in articles if (hit := self._match_cached_entry(claim, entry))), None)
+            results.append(match or {**self._unverified_result(), "checked": bool(articles)})
+        return results
+
+    def _wikipedia_entries(self, terms: list[str]) -> dict[str, dict[str, Any] | None]:
+        """Cached entries of *terms*; missing ones are fetched in parallel."""
+        entries = {term: self.cache.get(term) for term in terms}
+        missing = [term for term, entry in entries.items() if entry is None]
+        if missing:
+            fetched = parallel_map(self._fetch_wikipedia_entry, missing, max_workers=_PARALLEL_LOOKUPS)
+            for term, entry in zip(missing, fetched, strict=True):
+                entries[term] = entry
+                if entry is not None:
+                    self.cache.set(term, entry)
+        return entries
 
     def _match_cached_entry(self, claim: str, cached: dict[str, Any]) -> dict[str, Any] | None:
         """Verify claim against a cached Wikipedia entry, if similar enough."""
@@ -95,11 +110,9 @@ class FactChecker:
 
     def _fetch_wikipedia_entry(self, term: str) -> dict[str, Any] | None:
         try:
-            titles = wiki_search(term, results=1, timeout=self.wikipedia_timeout)
-            if titles:
-                page = wiki_page(titles[0], characters=300, timeout=self.wikipedia_timeout)
-                if page and page.content and not page.disambiguation:
-                    return {"content": page.content[:300], "url": page.url, "title": page.title}
+            page = wiki_best_match(term, characters=300, timeout=self.wikipedia_timeout)
+            if page and page.content and not page.disambiguation:
+                return {"content": page.content[:300], "url": page.url, "title": page.title}
         except Exception as e:
             logger.debug("Wikipedia fact check failed (%s)", type(e).__name__)
         return None

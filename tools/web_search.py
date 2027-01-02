@@ -9,11 +9,16 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import chain
-from typing import NamedTuple
+from queue import Empty, SimpleQueue
+from threading import Thread
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import requests
 from ddgs.ddgs import DDGS as _DDGS
+from ddgs.exceptions import DDGSException, TimeoutException
+from ddgs.results import ResultsAggregator
+from ddgs.similarity import SimpleFilterRanker
 
 from core import live_sources
 from tools.search_options import DEFAULT_PROVIDERS, DEFAULT_TIMEOUT
@@ -64,8 +69,58 @@ class _HttpxRequestLogFilter(logging.Filter):
 logging.getLogger("httpx").addFilter(_HttpxRequestLogFilter())
 
 
+# With this many hits the remaining engines only get a short grace period. A
+# single Wikipedia hit, usually the first to arrive, is not enough.
+_ENOUGH_HITS = 8
+# Working engines answer within about two seconds, also over Tor.
+_ENGINE_GRACE_SECONDS = 1.5
+
+
 class DDGS(_DDGS):
-    """Keep CrawlLama queries out of DDGS's process-wide network cache."""
+    """Keep CrawlLama queries out of DDGS's process-wide network cache and don't wait for stalled engines."""
+
+    def text(self, query: str, **kwargs: Any) -> list[dict[str, Any]]:
+        """Ask all engines at once and return once there are enough hits.
+
+        Upstream waits for every engine it started. A single one that never
+        answers then costs the whole timeout on every search.
+        """
+        max_results = kwargs.pop("max_results", 10)
+        engines = self._get_engines("text", kwargs.pop("backend", "auto"))
+        replies: SimpleQueue[tuple[list | None, Exception | None]] = SimpleQueue()
+
+        def ask(engine: Any) -> None:
+            try:
+                replies.put((engine.search(query, **kwargs), None))
+            except Exception as exc:  # noqa: BLE001 - one failed engine must not end the search
+                replies.put((None, exc))
+
+        # Daemon threads: an abandoned request must not delay the process exit.
+        for engine in engines:
+            Thread(target=ask, args=(engine,), name="ddgs-engine", daemon=True).start()
+
+        found: ResultsAggregator = ResultsAggregator({"href", "image", "url", "embed_url"})
+        error: Exception | None = None
+        deadline = time.monotonic() + (self._timeout or DEFAULT_TIMEOUT)
+        for _ in engines:
+            try:
+                hits, failure = replies.get(timeout=max(0.0, deadline - time.monotonic()))
+            except Empty:
+                error = error or TimeoutException("timed out")
+                break
+            error = failure or error
+            if hits:
+                had_enough = len(found) >= _ENOUGH_HITS
+                found.extend(hits)
+                if not had_enough and len(found) >= _ENOUGH_HITS:
+                    deadline = min(deadline, time.monotonic() + _ENGINE_GRACE_SECONDS)
+            if max_results and len(found) >= max_results:
+                break
+
+        if not len(found):
+            raise error or DDGSException("No results found.")
+        ranked = SimpleFilterRanker().rank(found.extract_dicts(), query)
+        return ranked[:max_results] if max_results else ranked
 
     def _get_network_client(self) -> None:
         # Another DDGS instance may have enabled DHT. Its client is shared

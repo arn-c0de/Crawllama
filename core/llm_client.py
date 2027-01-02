@@ -42,6 +42,9 @@ _MODEL_ENDPOINTS = frozenset({"generate", "chat"})
 DEFAULT_KEEP_ALIVE = "10m"
 #: how often a live listener may abort a call that has not been answered yet
 _LISTENER_INTERVAL = 0.2
+#: calls that may start back to back before max_requests_per_minute spaces them:
+#: one question needs up to three (tool choice, search query, answer)
+_REQUEST_BURST = 4
 # A cancelled chat may leave a provider call waiting for response headers.
 _header_wait_slots = BoundedSemaphore(4)
 
@@ -211,14 +214,18 @@ class OllamaClient:
         return options
 
     def _wait_for_rate_limit(self) -> None:
-        """Reserve evenly spaced start times without blocking other callers on sleep."""
+        """Reserve start times without blocking other callers on sleep.
+
+        A short burst starts at once; sustained load is evenly spaced.
+        """
         if self.max_requests_per_minute <= 0:
             return
 
         with self._rate_lock:
             now = time.monotonic()
-            slot = max(now, self._next_request_at)
-            self._next_request_at = slot + self.min_request_interval
+            reserved = max(now, self._next_request_at)
+            self._next_request_at = reserved + self.min_request_interval
+            slot = reserved - (_REQUEST_BURST - 1) * self.min_request_interval
 
         if slot > now:
             time.sleep(slot - now)

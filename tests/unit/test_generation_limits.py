@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from core.cloud_llm_client import AnthropicClient, GroqClient, OpenAIClient
-from core.llm_client import OllamaClient
+from core.llm_client import _REQUEST_BURST, OllamaClient
 from utils.tokens import CHARS_PER_TOKEN
 
 
@@ -63,7 +63,9 @@ def test_parallel_requests_reserve_distinct_intervals(monkeypatch):
 
     clock = SimpleNamespace(monotonic=lambda: 100.0, time=lambda: 100.0, sleep=sleep)
     monkeypatch.setattr("core.llm_client.time", clock)
-    client._wait_for_rate_limit()
+    for _ in range(_REQUEST_BURST):  # one question's calls start back to back
+        client._wait_for_rate_limit()
+    assert delays == []
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(client._wait_for_rate_limit) for _ in range(2)]
         for future in futures:
