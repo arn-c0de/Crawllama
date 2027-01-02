@@ -17,6 +17,7 @@ from utils.domain_blacklist import is_url_not_blacklisted
 from utils.http_response import response_text
 from utils.parallel_search import parallel_map
 from utils.patterns import digits_only
+from utils.pdf_text import PDF_MIME, PdfError, is_pdf, pdf_text
 from utils.safe_fetch import safe_get
 from utils.sanitize import redact_urls_in_text, sanitize_url_for_reference
 from utils.text_cleaner import get_text_cleaner, parse_html
@@ -26,6 +27,7 @@ logger = logging.getLogger("crawllama")
 # Fetch limits (seconds / MB) per kind of page
 _FETCH_TIMEOUT_SECONDS = 10
 _MAX_PAGE_SIZE_MB = 20
+_PDF_TIMEOUT_SECONDS = 20
 _MAX_CONTACT_PAGE_SIZE_MB = 10
 
 # Caps on what read_page appends to the page text
@@ -242,8 +244,16 @@ def _is_plain_text(response: requests.Response) -> bool:
     return response.headers.get("Content-Type", "").lower().startswith(("text/plain", "text/markdown"))
 
 
-def _fetch_html_page(url: str) -> requests.Response | None:
-    """Fetch a URL via safe_get and return the response only if it is HTML or plain text."""
+def _is_pdf(response: requests.Response) -> bool:
+    """True for a PDF, also if the server only calls it a download."""
+    content_type = response.headers.get("Content-Type", "").lower()
+    return content_type.startswith((PDF_MIME, "application/octet-stream", "application/x-pdf")) and is_pdf(
+        response.content
+    )
+
+
+def _fetch_html_page(url: str, *, allow_pdf: bool = False) -> requests.Response | None:
+    """Fetch a URL via safe_get and return the response only if it is HTML or plain text (or PDF, if allowed)."""
     # Fetch with safe_get (includes retry, rate limiting, robots.txt, size limit)
     response = safe_get(url, timeout=_FETCH_TIMEOUT_SECONDS, max_size_mb=_MAX_PAGE_SIZE_MB)
 
@@ -252,7 +262,7 @@ def _fetch_html_page(url: str) -> requests.Response | None:
         return None
 
     # Check content type
-    if not _is_html(response) and not _is_plain_text(response):
+    if not _is_html(response) and not _is_plain_text(response) and not (allow_pdf and _is_pdf(response)):
         # lgtm[py/clear-text-logging-sensitive-data] - Not logging content type to avoid false positive
         logger.warning("Unsupported content type detected")
         return None
@@ -379,13 +389,14 @@ def read_page(
         return None
 
     try:
-        response = _fetch_html_page(url)
+        response = _fetch_html_page(url, allow_pdf=True)
         if response is None:
             return None
 
-        if _is_plain_text(response):
+        if (pdf := _is_pdf(response)) or _is_plain_text(response):
+            content = pdf_text(response.content, max_length + 1, _PDF_TIMEOUT_SECONDS) if pdf else response_text(response)
             # Cut before the injection patterns run, as for HTML: they are slow on megabytes of text.
-            text = redact_urls_in_text(response_text(response), for_sharing=True)
+            text = redact_urls_in_text(content, for_sharing=True)
             return sanitize_crawled_content_for_llm(text[:max_length + 1], max_length=max_length)
 
         # One parsed document for links, contacts and text
@@ -423,6 +434,9 @@ def read_page(
         logger.info(f"Extracted {len(text)} characters from page")  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
         return text
 
+    except PdfError as e:
+        logger.warning("PDF not readable: %s", e)
+        return None
     except requests.RequestException as e:
         logger.error("Failed to read page (%s)", type(e).__name__)  # lgtm[py/clear-text-logging-sensitive-data] - URL omitted
         return None

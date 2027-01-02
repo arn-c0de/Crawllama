@@ -6,7 +6,15 @@ from urllib.parse import urlsplit
 from cli.errors import CrawllamaException
 from cli.providers import configured_provider, ollama_base_url, valid_model_name
 from cli.ui import console
-from core.ollama_http import OllamaSession, check_status, failure_message, json_object, unload_model
+from core.ollama_http import (
+    OllamaSession,
+    check_status,
+    failure_message,
+    json_object,
+    model_context_limit,
+    unload_model,
+)
+from utils.parallel_search import parallel_map
 from utils.tor_mode import TorError, is_local_bypass_host, verified_tor_scope
 
 # Timeouts (seconds) for requests to the local Ollama server
@@ -79,6 +87,17 @@ def ollama_catalog(config: dict) -> tuple[dict[str, dict], str]:
             "capabilities": [c for c in capabilities if isinstance(c, str)] if isinstance(capabilities, list) else [],
         }
     return catalog, ""
+
+
+#: Below this, search results, pages and the conversation hardly fit into one request.
+SMALL_CONTEXT_WINDOW = 8192
+
+
+def context_limits(config: dict, models: list[str]) -> dict[str, int]:
+    """Largest context window of each installed model; models Ollama does not describe are left out."""
+    base_url = ollama_base_url(config.get("llm", {}))
+    limits = parallel_map(lambda model: model_context_limit(base_url, model), models)
+    return {model: limit for model, limit in zip(models, limits, strict=True) if limit}
 
 
 def with_default_tag(model: str) -> str:

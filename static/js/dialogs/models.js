@@ -1,7 +1,7 @@
 // Choosing the model.
 import {api} from '../api.js';
 import {h, icon, toast} from '../dom.js';
-import {t} from '../i18n.js';
+import {formatNumber, t} from '../i18n.js';
 import {FILTERS, labelBadges, modelLabels, modelSize} from '../model-labels.js';
 import {openDialog} from '../overlays.js';
 import {submitButton} from '../widgets.js';
@@ -107,10 +107,16 @@ export function modelPicker(info, pick, {full = false} = {}) {
         filters.length > 1 && h('div', {class: 'model-filters', role: 'group', 'aria-label': t('Show only')}, filters), groups.map(group => group.node), nothing);
 }
 
+/** Below this, search results, pages and the chat hardly fit into one request. */
+const SMALL_CONTEXT = 8192;
+
 export async function switchModel(app, model, provider) {
     try {
-        await busy(t('Switching to {model}', {model}), () => api.post('/webui/model', {model, provider}));
+        const {context_limit: limit} = await busy(t('Switching to {model}', {model}), () => api.post('/webui/model', {model, provider}));
         toast(t('Now using {model}', {model}));
+        if (limit && limit < SMALL_CONTEXT) {
+            toast(t('This model reads at most {n} tokens at once. Long pages and many sources do not fit.', {n: formatNumber(limit)}), 'error');
+        }
         return true;
     } catch (error) {
         toast(error.message, 'error');

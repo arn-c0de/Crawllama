@@ -247,7 +247,7 @@ It unloads the model set in `config.json` (or the one given with `--model`). Oll
 
 Web search and RAG **need no separate setup**. Both use the model from the `llm` section to write answers.
 
-- **Web search** (`search` section): uses DuckDuckGo by default, no API key needed. Brave and Serper are optional fallbacks configured with `BRAVE_API_KEY` / `SERPER_API_KEY` in `.env`. The default region is `de-de`; change it with `search.region` (e.g. `us-en`, or `wt-wt` for worldwide).
+- **Web search** (`search` section): uses DuckDuckGo by default, no API key needed. Brave and Serper are optional fallbacks configured with `BRAVE_API_KEY` / `SERPER_API_KEY` in `.env`. Your own [SearXNG instance](../guides/SEARCH_LIMITATIONS.md#searxng) works as well. The default region is `de-de`; change it with `search.region` (e.g. `us-en`, or `wt-wt` for worldwide).
 - **RAG** (`rag` section): enabled by default and stored in a local SQLite index in `data/embeddings/`. Embeddings are computed by the local embedding model (`all-MiniLM-L6-v2`, ONNX), **not** by Ollama, so you do not need to pull an embedding model. The `rag.embedding_model` setting is currently not used.
 
 > **First RAG use:** The verified embedding model is downloaded on first use (about 80 MB) under `data/embeddings/.models/`. CrawlLama can also reuse verified files from the legacy MiniLM cache. See the [RAG guide](../guides/RAG_ANALYSIS.md) for migration and offline setup.

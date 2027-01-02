@@ -56,6 +56,7 @@ The pairs in the header are `llm.max_tokens` and `security.max_context_length`. 
 | `unload_on_exit` | `bool` | `false` | Unload the model, and the one in `rag.ollama_embedding_model`, when CrawlLama exits, if it used them (ignored for a negative keep_alive). Off by default because another process, such as the API server, may use the same model |
 | `max_requests_per_minute` | `int` | `60` | Client-side rate limit for Ollama requests (`0` = unlimited) |
 
+- **The window never exceeds what an Ollama model supports.** CrawlLama asks Ollama for the limit when an agent starts and reduces a larger `context_window` with a warning in the log. Without this, Ollama would cut the prompt silently. `/model` shows the limit of each installed model.
 - **Unknown Ollama models get a context window of 4096 tokens.** Together with a high `max_tokens`, this leaves little room for the question and its context, so set `context_window` for such models. `qwen3:4b` and `phi3:14b` are known with 32768; set a smaller window if memory runs out.
 - `base_url` can include an HTTP(S) reverse proxy prefix or an IPv6 host such as `http://[::1]:11434`. Omit query parameters and fragments.
 - The CLI treats a model name without a tag as `:latest`, including registry names that contain a port.
@@ -65,7 +66,7 @@ The pairs in the header are `llm.max_tokens` and `security.max_context_length`. 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `provider` | `string` | `"duckduckgo"` | Primary search provider (`"duckduckgo"`, `"brave"`, `"serper"`) |
+| `provider` | `string` | `"duckduckgo"` | Primary search provider (`"duckduckgo"`, `"brave"`, `"serper"`, `"searxng"`) |
 | `max_results` | `int` | `25` | Requested max search results per query (DuckDuckGo often caps at ~10) |
 | `session_max_results` | `int` | `8` | Max search results stored in session history |
 | `context_max_results` | `int` | `6` | Max search results injected into LLM context |
@@ -212,6 +213,8 @@ Variables set in the process environment take precedence over `.env`.
 | Group | Variable | Description |
 |-------|----------|-------------|
 | **Search** | `BRAVE_API_KEY`, `SERPER_API_KEY` | Keys for the fallback search providers. While one is set, searches run sequentially |
+| **Search** | `SEARXNG_URL` | Address of a SearXNG instance: HTTPS, or HTTP in the local network |
+| **Search** | `SEARXNG_USES_TOR` | `true` confirms that the local instance itself sends its requests through Tor. Needed in Tor mode |
 | **OSINT** | `HIBP_API_KEY`, `LEAKCHECK_API_KEY`, `DEHASHED_USERNAME`, `DEHASHED_API_KEY`, `SNUSBASE_API_KEY`, `GITHUB_TOKEN` | Credentials for breach and leak sources. HIBP, Snusbase and GitHub are skipped without them |
 | **LinkedIn** | `LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD` | Optional LinkedIn API login (`uv sync --extra linkedin`, Python 3.12+) |
 | **Cloud LLMs** | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY` | Key of the selected cloud provider |

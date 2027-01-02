@@ -77,7 +77,7 @@ PAGE = """<html><body>
 def test_read_page_parses_once_and_keeps_navigation_links(monkeypatch):
     response = SimpleNamespace(text=PAGE, url="https://example.com/", headers={"Content-Type": "text/html"})
     fetched = []
-    monkeypatch.setattr(page_reader, "_fetch_html_page", lambda url: response)
+    monkeypatch.setattr(page_reader, "_fetch_html_page", lambda url, **_: response)
     monkeypatch.setattr(page_reader, "safe_get", lambda url, **kwargs: fetched.append(url))
     with patch.object(text_cleaner, "BeautifulSoup", wraps=text_cleaner.BeautifulSoup) as parser:
         # isinstance() needs the real class, so only count constructor calls

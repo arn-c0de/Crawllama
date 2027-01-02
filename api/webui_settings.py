@@ -11,7 +11,7 @@ from typing import Any
 
 from cli.providers import PROVIDER_NAMES, configured_provider, valid_model_name
 from tools.rag_search import DEFAULT_TOP_K, MAX_TOP_K
-from tools.search_options import DEFAULT_PROVIDERS
+from tools.search_options import DEFAULT_PROVIDERS, KNOWN_PROVIDERS
 
 _LIMIT_MAX = 100_000
 
@@ -36,7 +36,8 @@ SECTIONS: tuple[dict[str, Any], ...] = (
         _field("stream", "Stream model output", "bool", False),
     )},
     {"key": "search", "label": "Web search", "fields": (
-        _field("provider", "Search provider", "choice", DEFAULT_PROVIDERS[0], choices=list(DEFAULT_PROVIDERS)),
+        _field("provider", "Search provider", "choice", DEFAULT_PROVIDERS[0], choices=list(KNOWN_PROVIDERS),
+               hint="Brave and Serper need an API key, SearXNG the address of an instance (SEARXNG_URL) in the .env file."),
         _field("max_results", "Max results", "int", 10, min=1, max=100),
         _field("region", "Region", "choice", "de-de", choices=["de-de", "us-en", "wt-wt", "gb-en", "fr-fr"]),
     )},

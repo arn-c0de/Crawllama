@@ -20,6 +20,7 @@ license = { file = "LICENSE" }
 dependencies = [
     "requests>=2.33.1",
     "beautifulsoup4>=4.14.3",
+    "pypdf>=6.0.0",            # text of PDF files; runs in a limited subprocess (utils/pdf_text.py)
     "html5lib>=1.1",
     "urllib3>=2.8.0",          # fix streaming and HTTPS proxy TLS vulnerabilities (#106-#108)
     "ddgs>=9.14.1",
@@ -57,6 +58,9 @@ api = [
     "uvicorn>=0.45.0",
 ]
 
+# ===== MCP (tools for Claude Code and other MCP clients, mcp_server.py) =====
+mcp = ["mcp>=1.20.0"]
+
 # ===== OSINT (OSINT & Social Media Intelligence) =====
 osint = [
     "phonenumbers>=9.0.28",
@@ -92,7 +96,7 @@ testing = [
 
 # Common runtime features. The credential-based LinkedIn API is opt-in.
 all = [
-    "crawllama[api,osint,ollama,openai,anthropic,groq]",
+    "crawllama[api,mcp,osint,ollama,openai,anthropic,groq]",
 ]
 
 [tool.uv]

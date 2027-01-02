@@ -185,6 +185,7 @@ export const DE = {
     'No documents yet.': 'Noch keine Dokumente.', '{n} characters': '{n} Zeichen', 'Passages: {n}': 'Abschnitte: {n}', '{text} (in my documents)': '{text} (in meinen Dokumenten)', 'Delete document?': 'Dokument löschen?', 'Document not found': 'Dokument nicht gefunden',
     'Adding {name}': 'Füge {name} hinzu', 'Documents added: {n}': 'Dokumente hinzugefügt: {n}', 'Choose files or drop them here': 'Dateien auswählen oder hier ablegen',
     'Text, PDF and Word (.docx). They stay on this server. The same name replaces the earlier version.': 'Text, PDF und Word (.docx). Sie bleiben auf diesem Server. Derselbe Name ersetzt die frühere Fassung.',
+    'This model reads at most {n} tokens at once. Long pages and many sources do not fit.': 'Dieses Modell liest höchstens {n} Tokens auf einmal. Lange Seiten und viele Quellen passen nicht hinein.',
     'Ask about them with + and "My documents", or mention "my documents" in a question. Everyone who uses this installation can do so.': 'Frage danach über + und „Meine Dokumente“, oder schreibe „in meinen Dokumenten“ in deine Frage. Das können alle, die diese Installation verwenden.',
     'Only text, PDF and Word files (.docx) can be added. Save other files as text first.': 'Es gehen nur Text-, PDF- und Word-Dateien (.docx). Speichere andere Dateien vorher als Text.',
     'The file is empty': 'Die Datei ist leer', 'The file is too long. Split it into files of up to 3 MB.': 'Die Datei ist zu lang. Teile sie in Dateien bis 3 MB auf.',

@@ -39,8 +39,33 @@ DuckDuckGo (through the `ddgs` library) often returns only about **10 results**,
 | DuckDuckGo | none | about 10 |
 | Brave | `BRAVE_API_KEY` from https://brave.com/search/api/ | about 20 |
 | Serper | `SERPER_API_KEY` from https://serper.dev/ | up to about 100 |
+| SearXNG | none, needs your own instance | one result page, depends on its engines |
 
 Set the key as an environment variable or in `.env`. Free quotas and prices change; check the provider's current plan.
+
+### SearXNG
+
+[SearXNG](https://docs.searxng.org/) is a metasearch engine you can run yourself. CrawlLama needs its JSON format, which is off by default. In the `settings.yml` of the instance:
+
+```yaml
+search:
+  formats: [html, json]
+```
+
+Set the address in `.env` and the provider in `config.json`:
+
+```bash
+SEARXNG_URL=http://127.0.0.1:8888
+```
+
+```json
+{
+  "search": { "provider": "searxng", "fallback_providers": ["duckduckgo"] }
+}
+```
+
+- Plain HTTP works only for `localhost` and literal private IP addresses; anything else needs HTTPS.
+- **Tor mode:** a local instance asks the search engines over its own connection, which CrawlLama cannot route through Tor. It is therefore skipped until `SEARXNG_USES_TOR=true` confirms that the instance uses Tor itself (`outgoing.proxies` in its `settings.yml`). A remote instance is reached through Tor.
 
 **Or split the search** into several specific queries:
 

@@ -506,7 +506,7 @@ query();
 | `CRAWLLAMA_DEV_MODE` | `false` | See [Development Mode](#development-mode) |
 | `SECURITY_STRICT_MODE` | `false` | Refuse to start on security configuration issues |
 | `REDIS_URL` | `redis://localhost:6379/0` | Shared rate limits, roles, CSRF tokens and keys; local fallback if Redis is unreachable at startup (not for managed keys once they have been moved to Redis) |
-| `BRAVE_API_KEY`, `SERPER_API_KEY` | - | Optional search providers |
+| `BRAVE_API_KEY`, `SERPER_API_KEY`, `SEARXNG_URL` | - | Optional search providers |
 
 See [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) for all settings.
 
