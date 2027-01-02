@@ -11,6 +11,7 @@ from typing import Protocol
 from urllib.parse import urlencode
 
 from utils.safe_fetch import SafeFetcher
+from utils.tor_mode import is_tor_enabled
 
 logger = logging.getLogger("crawllama")
 
@@ -23,6 +24,8 @@ _DOMAIN_RE = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.
 _MAX_COVERAGE_ROWS = 15_000
 _MAX_YEAR_ROWS = 100
 _TIMEOUT_SECONDS = 30
+_NO_ACCESS = "The Wayback Machine did not answer or does not allow this request. Try again later."
+_TOR_HINT = " Tor mode is on, and the archive may not answer requests from Tor."
 
 
 class ArchiveError(Exception):
@@ -147,9 +150,10 @@ class WaybackProvider:
         try:
             response = self._fetcher.get(f"{_CDX_URL}?{urlencode(parameters)}", timeout=_TIMEOUT_SECONDS, max_size_mb=5)
         except (ValueError, OSError) as error:
-            raise ArchiveError("The Wayback Machine refused the request.") from error
+            # Also raised if robots.txt could not be loaded, so this need not be a refusal
+            raise ArchiveError(_NO_ACCESS + (_TOR_HINT if is_tor_enabled() else "")) from error
         if response is None:
-            raise ArchiveError("The Wayback Machine cannot be reached. Try again later.")
+            raise ArchiveError("The Wayback Machine cannot be reached. Try again later." + (_TOR_HINT if is_tor_enabled() else ""))
         try:
             # An unknown page is an empty reply, not an empty list
             rows = json.loads(response.text) if response.text.strip() else []

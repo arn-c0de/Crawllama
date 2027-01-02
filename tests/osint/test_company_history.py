@@ -118,6 +118,16 @@ def test_archive_failures_are_reported(fetcher):
     assert "Wayback Machine" in result["error"]
 
 
+@pytest.mark.parametrize("fetcher", [FakeFetcher(missing=True), FakeFetcher(error=ValueError("robots"))])
+@pytest.mark.parametrize("tor", [True, False])
+def test_failures_name_tor_only_if_it_is_on(monkeypatch, fetcher, tor):
+    monkeypatch.setattr("core.osint.archive_provider.is_tor_enabled", lambda: tor)
+    with pytest.raises(ArchiveError) as caught:
+        WaybackProvider(fetcher).coverage("example.com")
+    assert ("Tor mode" in str(caught.value)) is tor
+    assert "refused" not in str(caught.value)
+
+
 def test_only_html_pages_are_read():
     snapshot = Snapshot("20050102030405", HOME)
     assert WaybackProvider(FakeFetcher("%PDF", content_type="application/pdf")).fetch_snapshot(snapshot) is None

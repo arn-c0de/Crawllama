@@ -47,6 +47,7 @@ Requests to the archive go only to `web.archive.org`, one per second, and respec
 
 ## Limits
 
+- With Tor mode on, the archive may not answer. There is no fallback to a direct connection.
 - Only the home page and one linked page are compared. A change elsewhere on the website is not found.
 - "No longer shown" means exactly that. A removed menu entry can also be a redesign.
 - Names and roles are recognized by fixed patterns in English and German text.
