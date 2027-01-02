@@ -8,4 +8,13 @@
         if (values.includes(value)) document.documentElement.dataset[name] = value;
     }
     if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+
+    // The browser's own bar follows a chosen theme, not only the system's.
+    const bars = [...document.querySelectorAll('meta[name="theme-color"]')].map(meta => [meta, meta.content]);
+    const colourBar = () => {
+        const chosen = {light: bars[0], dark: bars[1]}[document.documentElement.dataset.theme];
+        for (const [meta, own] of bars) meta.content = chosen ? chosen[1] : own;
+    };
+    colourBar();
+    new MutationObserver(colourBar).observe(document.documentElement, {attributeFilter: ['data-theme']});
 })();

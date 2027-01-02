@@ -149,7 +149,7 @@ export const DE = {
     // settings
     'Applying settings': 'Einstellungen werden übernommen', 'Settings saved': 'Einstellungen gespeichert', 'Saved to config.json. The agent restarts with the new values.': 'Wird in config.json gespeichert. Der Agent startet mit den neuen Werten neu.',
     'This installation only allows changes on the server itself.': 'Diese Installation erlaubt Änderungen nur direkt auf dem Server.', 'Cloud providers read their API key from the .env file on the server.': 'Cloud-Anbieter lesen ihren API-Schlüssel aus der .env-Datei auf dem Server.',
-    'Choose from the installed models': 'Aus den installierten Modellen wählen', 'Appearance': 'Darstellung', 'Data': 'Daten', 'About': 'Über', 'Theme': 'Design', 'System': 'System', 'Light': 'Hell', 'Dark': 'Dunkel', 'Language': 'Sprache',
+    'Choose from the installed models': 'Aus den installierten Modellen wählen', 'Appearance': 'Darstellung', 'Data': 'Daten', 'About': 'Über', 'Theme': 'Design', 'System': 'System', 'Light': 'Hell', 'Dark': 'Dunkel', 'Day mode': 'Tagmodus', 'Night mode': 'Nachtmodus', 'Switch day and night mode': 'Tag- und Nachtmodus wechseln', 'Language': 'Sprache',
     'Version': 'Version', 'Your role': 'Deine Rolle', 'Provider': 'Anbieter', 'REST API documentation': 'Dokumentation der REST-API', 'admin': 'Administrator', 'user': 'Benutzer', 'read_only': 'Nur lesen',
     'Local documents': 'Lokale Dokumente', 'Cache': 'Cache', 'OSINT': 'OSINT', 'Answer check': 'Antwortprüfung', 'Display': 'Anzeige',
     'Temperature': 'Temperatur', 'Lower is more factual, higher is more varied.': 'Niedriger ist sachlicher, höher ist abwechslungsreicher.', 'Max tokens': 'Maximale Tokens',

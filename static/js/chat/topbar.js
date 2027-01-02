@@ -10,6 +10,19 @@ import {toggleSources} from './source-panel.js';
 import {$, app} from './state.js';
 
 
+// One node for good, so that it keeps the focus when it is pressed.
+let themeButton = null;
+
+/** The button shows the theme it switches to. */
+export function drawThemeButton() {
+    const label = app.isDark() ? t('Day mode') : t('Night mode');
+    themeButton ??= iconButton('moon', label, app.toggleTheme);
+    themeButton.replaceChildren(icon(app.isDark() ? 'sun' : 'moon'));
+    themeButton.title = label;
+    themeButton.setAttribute('aria-label', label);
+    return themeButton;
+}
+
 export function drawTopbar() {
     const {state, chat} = app;
     document.title = `${app.unseen ? `(${app.unseen}) ` : ''}${chat?.title ? `${chat.title} – ` : ''}CrawlLama`;
@@ -29,6 +42,7 @@ export function drawTopbar() {
         chat?.title ? chatTitle(chat) : state.can_write ? '' : modelButton(),
         h('div', {class: 'spacer'}),
         iconButton('search', `${t('Search actions and chats')} (Ctrl+K)`, () => palette(app)),
+        drawThemeButton(),
         iconButton('sources', t('Show or hide sources'), () => toggleSources(), {class: 'show-sources', 'aria-controls': 'sources'}),
         chat?.id ? more : '');
 }

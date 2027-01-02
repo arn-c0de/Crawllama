@@ -7,7 +7,7 @@ import {closeDrawer} from './chat/sidebar.js';
 import {closeSources, sourcesBeside} from './chat/source-panel.js';
 import {$, app} from './chat/state.js';
 import {fromEnd} from './chat/thread.js';
-import {drawTopbar} from './chat/topbar.js';
+import {drawThemeButton, drawTopbar} from './chat/topbar.js';
 import {signIn} from './dialogs/sign-in.js';
 import {attempt, button, h, toast} from './dom.js';
 import {t} from './i18n.js';
@@ -85,6 +85,9 @@ addEventListener('paste', event => {
     event.preventDefault();
     takeFiles(files);
 });
+
+app.themeChanged = drawThemeButton;
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawThemeButton);
 
 addEventListener('focus', syncChats);
 

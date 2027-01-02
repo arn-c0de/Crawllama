@@ -1,20 +1,10 @@
 /* ---------- layout ---------- */
 #app { display: grid; grid-template-columns: 272px minmax(0, 1fr); height: 100dvh; }
-/* Navy parts of the page, the same in both themes. */
-.sidebar, .dialog-head, .tabs, .palette-input, .toast {
-    color-scheme: dark;
-    --bg: #041729;
-    --side: var(--navy);
-    --raised: #0d2f50;
-    --hover: #164063;
-    --line: #1f486c;
-    --text: #e8edf3;
-    --muted: #a5bacd;
-    --accent: #3bd3db;
-    --primary: #f8a83d;
-    background: var(--side);
-    color: var(--text);
-}
+.sidebar, .tabs, .palette-input { background: var(--side); }
+/* The colour of the logo's speech bubble, with what stands on it. */
+.dialog-head { --text: var(--on-head); --muted: var(--on-head); --accent: var(--on-head); --hover: var(--head-hover); background: var(--head); color: var(--text); }
+/* Navy in both themes, to stand out from the page. */
+.toast { --line: #1f486c; background: #06203a; color: #e8edf3; }
 .sidebar { display: flex; flex-direction: column; gap: .5rem; min-height: 0; padding: .6rem; }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; }
 .brand { display: flex; align-items: center; gap: .5rem; padding: .25rem; color: inherit; font-size: 1.1875rem; font-weight: 750; letter-spacing: -.02em; text-decoration: none; }
@@ -40,12 +30,12 @@
 .chat-list .folder { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 28px; color: var(--text); font-size: .8125rem; font-weight: 600; }
 .chat-list .folder span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-list .folder small { color: var(--muted); font-weight: 400; }
-.chat-list .folder .icon { width: 17px; height: 17px; color: var(--cyan); }
+.chat-list .folder .icon { width: 17px; height: 17px; color: var(--accent); }
 .chat-list .folder .icon:last-child { width: 15px; height: 15px; margin-left: auto; color: var(--muted); transform: rotate(-90deg); transition: transform .12s; }
 .chat-list .folder[aria-expanded="true"] .icon:last-child { transform: none; }
 .sidebar-foot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; border-top: 1px solid var(--line); padding-top: .4rem; font-size: .75rem; }
 .sidebar-foot button { display: grid; justify-items: center; align-content: center; gap: .2rem; min-height: 52px; border-radius: var(--radius); text-align: center; }
-.sidebar-foot .icon { color: var(--cyan); }
+.sidebar-foot .icon { color: var(--accent); }
 .main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .topbar { display: flex; align-items: center; gap: .25rem; min-height: 56px; padding: .5rem .75rem; }
 .model-button { display: flex; align-items: center; gap: .35rem; min-width: 0; min-height: 36px; padding: 0 .6rem; border-radius: var(--radius); font-weight: 600; }
