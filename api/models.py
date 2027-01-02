@@ -170,6 +170,40 @@ class OSINTRequest(BaseModel):
     query: SanitizedQuery = Field(..., description="OSINT query with operators (email:, phone:, ip:, etc.)", min_length=1, max_length=MAX_QUERY_LENGTH)
 
 
+def _company_name(value: str) -> str:
+    """Sanitized company name, never empty or too long."""
+    if not value or not value.strip():
+        raise ValueError("Company name cannot be empty")
+    sanitized = sanitize_query(value)
+    if len(sanitized) > MAX_COMPANY_NAME_LENGTH:
+        raise ValueError(f"Company name too long (max {MAX_COMPANY_NAME_LENGTH} characters)")
+    return sanitized
+
+
+class ArchiveCoverageRequest(BaseModel):
+    """Which website the archive is asked about."""
+    company_name: str = Field(..., description="Company name or its domain", min_length=1, max_length=MAX_COMPANY_NAME_LENGTH)
+    domain: str | None = Field(None, description="Website of the company, e.g. example.com; searched for if missing", max_length=253)
+
+    @field_validator('company_name')
+    @classmethod
+    def sanitize_company_name(cls, v):
+        """Sanitize company name input."""
+        return _company_name(v)
+
+
+class CompanyHistoryRequest(ArchiveCoverageRequest):
+    """Company history request model."""
+    from_year: int | None = Field(None, description="First year to compare", ge=1996, le=9999)
+    to_year: int | None = Field(None, description="Last year to compare", ge=1996, le=9999)
+
+    @model_validator(mode="after")
+    def validate_years(self):
+        if self.from_year and self.to_year and self.from_year > self.to_year:
+            raise ValueError("from_year must not be after to_year")
+        return self
+
+
 class CompanyOSINTRequest(BaseModel):
     """Company OSINT request model."""
     company_name: str = Field(..., description="Company name to investigate", min_length=1, max_length=MAX_COMPANY_NAME_LENGTH)
@@ -181,12 +215,7 @@ class CompanyOSINTRequest(BaseModel):
     @classmethod
     def sanitize_company_name(cls, v):
         """Sanitize company name input."""
-        if not v or not v.strip():
-            raise ValueError("Company name cannot be empty")
-        sanitized = sanitize_query(v)
-        if len(sanitized) > MAX_COMPANY_NAME_LENGTH:
-            raise ValueError(f"Company name too long (max {MAX_COMPANY_NAME_LENGTH} characters)")
-        return sanitized
+        return _company_name(v)
 
     @field_validator('country')
     @classmethod

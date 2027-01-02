@@ -40,7 +40,7 @@ export const RESEARCH = [
 
 export const researchTool = id => RESEARCH.find(tool => tool.id === id);
 
-const OPERATOR = /^analyze company\b|(?:^|\s)(?:email|phone|ip|domain|username|site|inurl|intext|intitle|filetype):\S/i;
+const OPERATOR = /^analyze company\b|(?:^|\s)(?:email|phone|ip|domain|username|site|inurl|intext|intitle|filetype|company-history|archive-coverage):\S/i;
 
 /** Would this query run an OSINT lookup? */
 export const needsTerms = text => OPERATOR.test(text) && !/^(?:remember|forget|recall)\b/i.test(text);

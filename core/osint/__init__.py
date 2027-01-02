@@ -27,6 +27,7 @@ _EXPORTS = {
     "DomainIntelligence": ".domain_intel",
     "IPIntelligence": ".ip_intel",
     "CompanyIntelligence": ".company_intel",
+    "CompanyHistoryIntelligence": ".company_history",
     "BreachManager": ".sources",
 }
 __all__ = list(_EXPORTS)

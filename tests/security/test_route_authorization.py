@@ -16,7 +16,8 @@ PUBLIC = {"GET /", "GET /api", "GET /health", "GET /dev/api-key", "GET /docs", "
 # queries change no stored state of their own (memory writes have their own
 # policy dependency), and the token endpoint is where the CSRF token comes from.
 KEY_ONLY_WRITES = {
-    "POST /query", "POST /query-adaptive", "POST /osint/query", "POST /osint/company", "POST /csrf-token",
+    "POST /query", "POST /query-adaptive", "POST /osint/query", "POST /osint/company",
+    "POST /osint/company/history", "POST /csrf-token",
 }
 
 # A principal manages its own keys without a role. The handlers check ownership,

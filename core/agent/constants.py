@@ -31,6 +31,7 @@ PHONE_PATTERN = re.compile(r'(?:\+\d{1,3}[\s.-]?)?\(?\d{1,4}\)?[\s.-]?\d{1,4}[\s
 OSINT_OPERATORS = [
     "email:", "phone:", "phonenumber:", "domain:", "ip:", "username:",
     "site:", "inurl:", "intext:", "intitle:", "filetype:",
+    "company-history:", "archive-coverage:",
 ]
 
 # Same rules as OSINTQueryParser: the operator starts a word ("zip:", "ship:",

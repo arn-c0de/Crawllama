@@ -26,6 +26,8 @@ ip:8.8.8.8                         # geolocation, network, reverse DNS, VPN/clou
 domain:example.com                 # DNS records, hosting location, port 443 check
 username:octocat                   # 12 social platforms
 analyse company Acme Corp          # company report, no operator needed
+company-history:"Acme Corp" from:2015  # website changes from archived versions
+archive-coverage:example.com       # years with archived versions
 site:github.com python             # advanced search
 ```
 

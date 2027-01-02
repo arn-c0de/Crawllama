@@ -178,6 +178,8 @@ def _print_help() -> None:
         "  [cyan]ip:8.8.8.8[/cyan]              - IP Intelligence\n"
         "  [cyan]domain:example.com[/cyan]      - Domain Intelligence\n"
         "  [cyan]username:johndoe[/cyan]        - Social Media Check\n"
+        "  [cyan]company-history:\"Example Corp\" from:2015 to:2026[/cyan] - Changes of a company website\n"
+        "  [cyan]archive-coverage:example.com[/cyan] - Years with archived versions\n"
         "  [cyan]site:github.com python[/cyan]  - Search on domain\n"
         "  [cyan]inurl:admin[/cyan]             - URL contains term\n"
         "  [cyan]filetype:pdf[/cyan]            - Filter by file type\n\n"

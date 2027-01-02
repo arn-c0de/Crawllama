@@ -2,7 +2,7 @@
 
 > **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [History Plan](COMPANY_HISTORY_PLAN.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [OSINT Guide](OSINT_USAGE.md) | [Context Usage](OSINT_CONTEXT_USAGE.md) | [Company History](COMPANY_HISTORY.md)
 
 `core/osint/company_intel.py` builds a company report from a plain-language request: business, leadership, structure and risk signals, the likely official domain and numbered sources.
 

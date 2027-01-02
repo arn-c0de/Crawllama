@@ -39,6 +39,7 @@ For local testing, `CRAWLLAMA_DEV_MODE=true` disables these checks for direct lo
 | `POST /query-adaptive` | `query`; optional `use_tools`, `force_complexity` (`low`, `mid`, `high`), `enable_escalation` (default `true`) |
 | `POST /osint/query` | `query` with operators such as `email:test@example.com`, `ip:8.8.8.8`, `phone:+123456789`, `domain:` or `username:` |
 | `POST /osint/company` | `company_name`; optional `country` (`DE`), `region` (`de-de`), `language` (`de`) |
+| `POST /osint/company/history` | `company_name`; optional `domain`, `from_year`, `to_year` |
 
 Queries can have up to 5000 characters.
 
