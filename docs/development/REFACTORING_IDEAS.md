@@ -25,7 +25,6 @@ Format: **Ort** · **Problem** · **Vorschlag** · **Aufwand** (S/M/L) · **Impa
 
 | Thema | Aufwand | Impact | Warum noch offen |
 |---|---|---|---|
-| `SearchAgent`: Rückrufe der Flows | S | low | Verbleibende Rückrufe sind echte Agent-Logik |
 | Component-State als `Services` | M | med | rund 80 Test-Stellen setzen `api.runtime` direkt |
 
 ---
@@ -54,11 +53,16 @@ Entschieden (2027-01-02): Die zwei Rate-Limiter je Request bleiben. Das Limit je
 
 ## 2. Agent-Core
 
-### `SearchAgent`: verbleibende Rückrufe der Flows
-- **Ort:** `core/agent/agent.py` (568 Zeilen, ursprünglich rund 1960), `core/agent/answers.py`
-- **Problem:** Die Weiterleitungen sind entfernt, die Flows rufen einander direkt über öffentliche Methoden. Es bleiben zwei Rückrufe in den Agenten: `agent.query_direct` (`ToolsFlow`, wenn kein Tool passt) und `depends_on_conversation` (inzwischen öffentlich), das `conversation_args` per `getattr` liest. Beides ist Agent-Logik (Prompt, Retry, Follow-up-Erkennung), keine Weiterleitung. Zustand (`session`, `llm`, `config`, `context_manager`, Limits) lesen die Flows weiter über `self.agent`.
-- **Vorschlag:** Direktantwort und Follow-up-Erkennung in einen eigenen Kollaborator ziehen. Sechs Tests in drei Dateien setzen `depends_on_conversation`, auch auf Agent-Attrappen außerhalb von `core/agent`.
-- **Aufwand:** S · **Impact:** low
+### `SearchAgent`: Rückrufe der Flows — erledigt (2027-01-02)
+Direktantwort und Follow-up-Erkennung liegen jetzt in `core/agent/direct_flow.py`
+(`DirectFlow`, gleiches Muster wie `ToolsFlow` und `ContextBuilder`): `answer()`,
+`answer_with_context()`, `depends_on_conversation()` und `followup_context()`,
+dazu der System-Prompt der Direktantwort und die Namen aus der Historie
+(`recent_names()`). `SearchAgent` hält nur noch die öffentlichen Einstiege
+`query_direct` und `depends_on_conversation`, die dorthin weiterleiten; der
+Kollaborator entsteht beim ersten Zugriff (`cached_property`), damit auch
+Agent-Attrappen ohne `__init__` ihn nutzen können. Die Tests setzen weiter
+`query_direct`/`depends_on_conversation` und bleiben unverändert.
 
 Verworfen: `_web_search_tool` in `core/langgraph_agent.py` cachen. Die Auflösung kostet Mikrosekunden vor einer Websuche, ein Cache könnte nach einem Registry-Wechsel ein altes Tool halten.
 
@@ -98,6 +102,7 @@ Entfernt wurden auch `ENDPOINT_PERMISSIONS` samt `get_endpoint_required_role` (n
 
 ## Erledigt
 
+- **2027-01-02:** Direktantwort und Follow-up-Erkennung des `SearchAgent` als eigener Kollaborator (`DirectFlow` in `core/agent/direct_flow.py`, Abschnitt 2).
 - **2027-01-02:** Storage-Backends der Security-Manager (`core/security_storage.py`, C2); `IntelModule`-Protocol mit Registry und tabellengesteuertem `_collect_intelligence`; OSINT-Tool sammelt und formatiert über `analyze()`/`format()` (`OSINTTool._analyze`, Tabellenzeilen nur noch Daten; der kurze Social-Abschnitt und `region` bei Telefonnummern bleiben Tool-eigen); Settings-Editor als Schema (`SETTINGS`); `LLMClient`-Protocol (`core/llm_protocol.py`); `/query-adaptive` nutzt `route_query` (`core/agent/routing.py`), Unterschiede zur CLI sind Parameter; Circuit-Breaker-Schlüssel normalisiert (C6); Redis-Limiter trennt Ausfälle von Programmierfehlern; Query-Muster in `utils/sanitize.py` bauen aufeinander auf; Social-Report als Zeilenliste; 14 Weiterleitungen im `SearchAgent` entfernt, Flows rufen einander über öffentliche Methoden (`handle_result_reference`, `memory_store_context`, …), `is_connection_analysis` und `stream_enabled(config)` sind Funktionen. Bereits vorher erledigt und nur noch als offen geführt: Cloud-Erkennung über AS-Nummern, `get_stats` über rotierte Audit-Logs, `wiki_lookup` mit einem Request je Treffer.
 - **2027-01-02, Durchsicht je Bereich:** gemeinsames `_collect_reply` für gestreamte Ollama-Antworten; `command_arguments` für Plugin-Befehle in CLI und Web-UI; `compare_runs`, `_run_one`, `_cmd_judge_calibrate`, `_cmd_model` und die Redirect-Schleife in `safe_fetch` zerlegt; vorkompilierte Muster in `content_sanitizer`, `text_cleaner`, `api/validation.py` und im Health-`TestRunner`; ungenutzte Parameter entfernt; ungenutzte API entfernt (OSINT-Platzhalter und Reports ohne Aufrufer, `health_check` der Breach-Quellen, `stream_generate`, `get_embeddings`, wirkungslose Hallucination-Schlüssel samt Editor-Einträgen, `detect(metadata=)`, `performance_tracker` des Adaptive-Systems, `chat(stream=)`).
 - **Entry-Points:** `app.py` ist in das Package `api/` aufgeteilt (110 statt 2734 Zeilen); `http_errors` und `require_available` ersetzen die Fehler-Boilerplate; Memory-Kategorien kommen aus einer Registry; `build_adaptive_system`, atomarer Config-Write (`utils/config_file.py`), Provider-Registry (`cli/providers.py`) und `derive_key_identity` sind geteilt; `validate_url`-Duplikat und `refresh_session`-Stub sind entfernt.
