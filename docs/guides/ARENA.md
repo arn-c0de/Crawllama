@@ -14,7 +14,7 @@ testing, benchmarking and A/B-comparison subsystem.
 
 Related: [scenario and suite format](../../arena/scenarios/README.md) ·
 [external scheduling](../../arena/scenarios/SCHEDULING.md) ·
-[design decisions and open items](../../MODEL_ARENA_PLAN.md)
+[design decisions and open items](../development/MODEL_ARENA_PLAN.md)
 
 ---
 
@@ -347,7 +347,7 @@ has limits: review the data before using it for training.
   no scenario, so a new tool needs one.
 - The arena has no scheduler; use cron, systemd or GitHub Actions.
 
-`./full-screening.sh` runs everything in one gate and stops at the first failing
+`./scripts/full-screening.sh` runs everything in one gate and stops at the first failing
 stage: pytest, `validate`, `coverage --gate`, `smoke`, `capabilities`, then the
 optional stages.
 

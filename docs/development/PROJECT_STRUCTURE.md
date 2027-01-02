@@ -2,7 +2,7 @@
 
 > **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Contributing](../../CONTRIBUTING.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Contributing](../../.github/CONTRIBUTING.md)
 
 ---
 
@@ -14,18 +14,14 @@ This page lists the directories and the most important modules. Each module star
 Crawllama/
 ├── main.py                    # CLI entry point
 ├── app.py                     # FastAPI application entry point
-├── health-dashboard.py        # Health & test dashboard entry point
 ├── setup.sh / setup.bat       # Interactive setup (needs uv)
-├── run.*, run_api.*, health-dashboard.*  # Launchers (.sh / .bat)
-├── full-screening.sh          # Combined pytest + arena gate
+├── run.*, run_api.*          # Launchers for CLI and API (.sh / .bat)
 │
 ├── _version.py                # Source of __version__ (keep pyproject.toml in sync)
 ├── pyproject.toml / uv.lock   # Metadata, extras, constraints / locked versions
 ├── pytest.ini                 # Pytest configuration
 ├── .env.example               # Template for .env
 ├── config.json                # Local configuration (git-ignored)
-├── MODEL_ARENA_PLAN.md        # Model Arena design document
-├── REFACTORING_IDEAS.md       # Refactoring notes
 │
 ├── api/                       # FastAPI server
 ├── arena/                     # Model Arena & regression harness (python -m arena)
@@ -39,16 +35,16 @@ Crawllama/
 │   └── js/                    # app.js (start), shared modules (dom, widgets, overlays, storage, api, i18n, ...)
 │       ├── chat/              # Parts of the chat page; state.js holds the shared state
 │       └── dialogs/           # One module per dialog
-├── config/                    # config.json.example, CodeQL config, dependency review list
+├── config/                    # config.json.example, CodeQL and Bandit config, dependency review list
 ├── deployment/                # systemd unit (crawllama.service)
-├── scripts/                   # Setup, maintenance and check scripts
+├── scripts/                   # Setup, maintenance and check scripts, health dashboard
 ├── tests/                     # Test suite
 ├── docs/                      # Documentation
 ├── wiki/                      # GitHub Wiki pages
 ├── data/                      # Blacklist plus runtime data, caches, sessions, exports (mostly git-ignored)
 ├── logs/                      # Application and audit logs (git-ignored)
 ├── .git-hooks/                # Optional CodeQL pre-commit and pre-push hooks
-└── .github/                   # Workflows, issue and PR templates
+└── .github/                   # Workflows, templates, contributing guide, code of conduct, security policy
 ```
 
 ## `docs/` — Documentation
@@ -253,6 +249,8 @@ time out, remaining aspects are reported as timed out without starting them.
 
 | Script | Purpose |
 |--------|---------|
+| `health-dashboard.*` | Health monitor and test dashboard with launchers (.py / .sh / .bat) |
+| `full-screening.sh` | Combined pytest and arena gate |
 | `init_env.py` | Creates `.env` with generated secrets |
 | `uv-env.sh` | Virtual environment location on shared folders |
 | `check_docs.py`, `check_installed.py`, `check_packages.py` | Checks that also run in CI |

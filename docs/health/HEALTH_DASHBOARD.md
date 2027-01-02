@@ -7,7 +7,7 @@
 The Tkinter test dashboard finds, runs and reports the project's tests. For system metrics, use the [live monitor](HEALTH_MONITORING.md).
 
 ```bash
-uv run python health-dashboard.py --tests
+uv run python scripts/health-dashboard.py --tests
 ```
 
 Requirements, Tkinter installation and the starter scripts: [Quick Start](DASHBOARD_STARTER.md).

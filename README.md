@@ -1,5 +1,5 @@
 <div align="left">
-  <h1><img src="logo.ico" alt="CrawlLama Logo" width="56" height="56"> CrawlLama</h1>
+  <h1><img src="assets/logo.ico" alt="CrawlLama Logo" width="56" height="56"> CrawlLama</h1>
 </div>
 
 > **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
@@ -15,7 +15,7 @@
 
 > **Active development:** CrawlLama is under active development. Features, configuration options, APIs and defaults change regularly, and work from a private development repository is merged into this repository at regular intervals. Check the [Changelog](CHANGELOG.md) after updating, and pin a release or commit if you need a stable state.
 
-[Documentation](docs/README.md) · [Quickstart](docs/getting-started/QUICKSTART.md) · [API Guide](docs/guides/API_USAGE.md) · [Tor Mode](docs/guides/TOR_MODE.md) · [Config Reference](docs/guides/CONFIG_REFERENCE.md) · [Model Arena](docs/guides/ARENA.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Documentation](docs/README.md) · [Quickstart](docs/getting-started/QUICKSTART.md) · [API Guide](docs/guides/API_USAGE.md) · [Tor Mode](docs/guides/TOR_MODE.md) · [Config Reference](docs/guides/CONFIG_REFERENCE.md) · [Model Arena](docs/guides/ARENA.md) · [Security](.github/SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
 
@@ -183,16 +183,16 @@ curl -X POST http://localhost:8000/query-adaptive \
 ### Health Dashboard
 
 ```bash
-./health-dashboard.sh                       # Interactive launcher menu (Windows: health-dashboard.bat)
-uv run python health-dashboard.py --monitor # Live Rich terminal monitor (Ctrl+C to exit)
-uv run python health-dashboard.py --tests   # Tkinter GUI test dashboard
+./scripts/health-dashboard.sh                       # Interactive launcher menu (Windows: scripts\health-dashboard.bat)
+uv run python scripts/health-dashboard.py --monitor # Live Rich terminal monitor (Ctrl+C to exit)
+uv run python scripts/health-dashboard.py --tests   # Tkinter GUI test dashboard
 ```
 
 ### Testing & Model Arena
 
 ```bash
 # Combined screening gate: pytest first, then deterministic arena (validate -> coverage -> smoke -> capabilities)
-./full-screening.sh
+./scripts/full-screening.sh
 
 # Run pytest directly
 uv run pytest tests/ -q
@@ -244,13 +244,13 @@ uv run python -m arena judge --before <run_a> --after <run_b> --gate
 ## Legal, Privacy & License
 
 - **Ethical Scraping & OSINT:** Respects `robots.txt`, per-domain rate limits, and whole-word compliance blacklists. Users are solely responsible for complying with applicable laws and platform terms of service.
-- **License (Non-Commercial):** Free for personal use, education, research, and non-commercial modification/sharing. Commercial use, sale, or integration into paid products is prohibited — see [LICENSE](LICENSE) and [LICENSE_INFO.md](LICENSE_INFO.md).
+- **License (Non-Commercial):** Free for personal use, education, research, and non-commercial modification/sharing. Commercial use, sale, or integration into paid products is prohibited — see [LICENSE](LICENSE) and [LICENSE_INFO.md](docs/LICENSE_INFO.md).
 
 ---
 
 ## Contributing & Support
 
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **Contributing:** See [CONTRIBUTING.md](.github/CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md).
 - **Bugs & Features:** [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues)
-- **Security Disclosures:** [SECURITY.md](SECURITY.md) / [GitHub Security Advisories](https://github.com/arn-c0de/Crawllama/security/advisories)
+- **Security Disclosures:** [SECURITY.md](.github/SECURITY.md) / [GitHub Security Advisories](https://github.com/arn-c0de/Crawllama/security/advisories)
 - **Contact:** [arn-c0de@protonmail.com](mailto:arn-c0de@protonmail.com)

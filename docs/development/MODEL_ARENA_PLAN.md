@@ -4,9 +4,9 @@
 
 Design decisions behind the `arena/` package, written on 2026-07-23 before the
 code existed and condensed on 2027-01-01. For usage see
-[docs/guides/ARENA.md](docs/guides/ARENA.md); the answer-evaluation loop
+[docs/guides/ARENA.md](../guides/ARENA.md); the answer-evaluation loop
 (`arena eval`) has its own
-[plan](docs/development/1.4.12-autonomous-eval-loop-plan.md).
+[plan](1.4.12-autonomous-eval-loop-plan.md).
 
 Code comments cite the section numbers below ("plan §21"), so keep them stable.
 §17–§25 came from a later codebase audit and override §1–§16 where they conflict.
@@ -39,7 +39,7 @@ code lives in `arena/`, fixtures in `arena/scenarios/`, results in `data/arena/`
 
 Suite + profile → runner (isolated state) → driver → events and metrics → rules
 scoring → atomic run directory → compare, judge, tournament or coverage. The
-package map is in [ARENA.md §9](docs/guides/ARENA.md#9-where-things-live-package-map).
+package map is in [ARENA.md §9](../guides/ARENA.md#9-where-things-live-package-map).
 
 ## 4. Core data model
 
@@ -263,7 +263,7 @@ progress, and only admins can cancel. A tournament must never block a FastAPI wo
 ## 25. Initial file-by-file change map
 
 Done; the current map is in
-[ARENA.md §9](docs/guides/ARENA.md#9-where-things-live-package-map).
+[ARENA.md §9](../guides/ARENA.md#9-where-things-live-package-map).
 
 ## 26. Research basis
 

@@ -64,7 +64,7 @@ Terminal interface with Markdown output, slash commands with Tab completion, con
 See the [API Reference](API-Reference.md).
 
 ### Health Monitoring Dashboard
-`uv run python health-dashboard.py --monitor` shows CPU, RAM, disk, component status and latency percentiles in the terminal. `--tests` opens a graphical test dashboard.
+`uv run python scripts/health-dashboard.py --monitor` shows CPU, RAM, disk, component status and latency percentiles in the terminal. `--tests` opens a graphical test dashboard.
 
 ### Model Arena
 `uv run python -m arena` runs regression suites without a network (`smoke`, `capabilities`) and live comparisons of answers, scored by an LLM judge.

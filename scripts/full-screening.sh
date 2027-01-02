@@ -21,12 +21,12 @@
 # PASS/FAIL verdict, so this is usable as a CI gate.
 #
 # Usage:
-#   ./full-screening.sh                         # pytest + arena (deterministic)
-#   ./full-screening.sh --profile arena/scenarios/profiles/ollama-llama31-8b.json
-#   ./full-screening.sh --live                  # also run the live tool suite
-#   ./full-screening.sh --eval --profile arena/scenarios/profiles/ollama-qwen3-4b.json
-#   ./full-screening.sh --eval=answers-quick --profile ...   # faster eval suite
-#   ./full-screening.sh --no-store              # do not persist arena runs
+#   ./scripts/full-screening.sh                         # pytest + arena (deterministic)
+#   ./scripts/full-screening.sh --profile arena/scenarios/profiles/ollama-llama31-8b.json
+#   ./scripts/full-screening.sh --live                  # also run the live tool suite
+#   ./scripts/full-screening.sh --eval --profile arena/scenarios/profiles/ollama-qwen3-4b.json
+#   ./scripts/full-screening.sh --eval=answers-quick --profile ...   # faster eval suite
+#   ./scripts/full-screening.sh --no-store              # do not persist arena runs
 
 set -o pipefail
 
@@ -58,10 +58,10 @@ if ! command -v uv &> /dev/null; then
     exit 1
 fi
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-source "$SCRIPT_DIR/scripts/uv-env.sh"
-crawllama_setup_uv_env "$SCRIPT_DIR"
-cd "$SCRIPT_DIR" || exit 1
+PROJECT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
+source "$PROJECT_DIR/scripts/uv-env.sh"
+crawllama_setup_uv_env "$PROJECT_DIR"
+cd "$PROJECT_DIR" || exit 1
 
 FAILED_STAGE=""
 

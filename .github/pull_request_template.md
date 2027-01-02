@@ -38,7 +38,7 @@
 
 ## Checklist
 
-- [ ] Code follows the [contribution guidelines](https://github.com/arn-c0de/Crawllama/blob/main/CONTRIBUTING.md)
+- [ ] Code follows the [contribution guidelines](https://github.com/arn-c0de/Crawllama/blob/main/.github/CONTRIBUTING.md)
 - [ ] Self-review performed
 - [ ] Code commented (especially complex areas)
 - [ ] Documentation updated

@@ -5,9 +5,9 @@ This script provides access to both health monitoring dashboards:
 2. Test Dashboard - GUI for running and managing tests
 
 Usage:
-    python health-dashboard.py              # Interactive menu
-    python health-dashboard.py --monitor    # Live system monitoring
-    python health-dashboard.py --tests      # Test management GUI
+    python scripts/health-dashboard.py              # Interactive menu
+    python scripts/health-dashboard.py --monitor    # Live system monitoring
+    python scripts/health-dashboard.py --tests      # Test management GUI
 
 Live Monitor Features:
     📊 Live System Metrics - CPU, RAM, Disk, Network
@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 
 # Add project root to path
-project_root = Path(__file__).parent
+project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root))
 
 # Fix Windows console encoding for emoji support

@@ -1,4 +1,4 @@
- **Navigation:** [README](README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Docs](docs/README.md)
+ **Navigation:** [README](README.md) | [Contributing](.github/CONTRIBUTING.md) | [Security](.github/SECURITY.md) | [Docs](docs/README.md)
 
 ---
 
@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Questions about chosen sources** (CLI, API and web UI): `sources 1, 3: who runs the company?` answers the question from these pages. Before, the question was ignored and the pages were only summarized.
 
 ### Changed
+- **Fewer files in the project root**: the health dashboard and `full-screening.sh` are now in `scripts/` (`./scripts/health-dashboard.sh`, `./scripts/full-screening.sh`), the contributing guide, code of conduct and security policy in `.github/`, and the plans and license summary in `docs/`.
 - **Web UI look**: the logo's llama stands behind the message box of a new chat, navy, orange and cyan are the logo's exact colours in both themes, questions read as headings of their answers instead of chat bubbles, and search results are a ruled list. The start page shows the search syntax behind each entry (`domain:`, `email:`, `site:`). The llama shows what the agent does: it thinks, scans, writes or waits with visor, ears and head, and a badge next to it carries the symbol of the tool in use or chosen. The logo nods when an answer is ready and shakes its head when one failed. In a new chat it looks at the pointer or the text being typed, shows the symbol of a suggestion under the pointer and falls asleep after three minutes without input. With reduced motion it only changes its look. The logo itself (`llama.svg`, `logo.png`, `logo.ico`) now has a speech bubble instead of the circle, a transparent background and a simpler version for small icons. Finished steps line up on a wire. Dialogs carry the same navy, and the llama looks over the sign-in form. The API reference at `/docs` uses the same colours.
 - Questions about local documents find passages with the exact file name, setting or version in the question (`breach_index.db`, `TOR_MODE`, `3.14`).
 - **Document search in other languages**: `rag.ollama_embedding_model` uses an installed Ollama model such as `qwen3-embedding:0.6b` instead of the built-in English one. `/settings` asks for it and tests it before storing it. If the model does not answer, searches and uploads say so instead of blaming the index. `llm.unload_on_exit` also unloads this model. See the [RAG guide](docs/guides/RAG_ANALYSIS.md#search-in-other-languages).

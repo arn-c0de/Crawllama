@@ -2,7 +2,7 @@
 
 > **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Navigation:** [README](README.md) | [Contributing](CONTRIBUTING.md) | [Docs](docs/README.md) | [Changelog](CHANGELOG.md)
+**Navigation:** [README](../README.md) | [Contributing](CONTRIBUTING.md) | [Docs](../docs/README.md) | [Changelog](../CHANGELOG.md)
 
 ---
 
@@ -68,7 +68,7 @@ There is no bug bounty program. Reporters are credited in the release notes and 
 
 ### Local Operation
 
-CrawlLama is designed for **local operation**. Use an Ollama server on your machine with a locally running model to keep LLM processing on the machine. A remote Ollama server or a cloud model receives the prompts and context needed to answer. Web searches and page fetches always need internet access; use [Tor Mode](docs/guides/TOR_MODE.md) (`TOR_MODE=1`), a VPN or a proxy for more privacy.
+CrawlLama is designed for **local operation**. Use an Ollama server on your machine with a locally running model to keep LLM processing on the machine. A remote Ollama server or a cloud model receives the prompts and context needed to answer. Web searches and page fetches always need internet access; use [Tor Mode](../docs/guides/TOR_MODE.md) (`TOR_MODE=1`), a VPN or a proxy for more privacy.
 
 The API binds to `127.0.0.1` by default. If you expose it, follow [Production Deployment](#production-deployment).
 
@@ -86,8 +86,8 @@ Websites may contain harmful content, user-controlled URLs can be abused for ser
 
 Search results can contain prompt injections, the RAG database can contain false information, and the model can hallucinate. Mitigations:
 
-- Injection filtering and `[EXTERNAL_WEB_CONTENT_*]` trust markers around crawled pages. This reduces the risk but does not remove it: a hostile page can still influence the text of an answer (see finding 4 of the [security audit](docs/SECURITY_AUDIT_2026-07-23.md)).
-- Optional [hallucination detection](docs/guides/HALLUCINATION_DETECTION.md), disabled by default for performance
+- Injection filtering and `[EXTERNAL_WEB_CONTENT_*]` trust markers around crawled pages. This reduces the risk but does not remove it: a hostile page can still influence the text of an answer (see finding 4 of the [security audit](../docs/SECURITY_AUDIT_2026-07-23.md)).
+- Optional [hallucination detection](../docs/guides/HALLUCINATION_DETECTION.md), disabled by default for performance
 - Source attribution
 
 ### Dependency Vulnerabilities
@@ -118,7 +118,7 @@ ends on May 31, 2027.
 
 ## Security Features
 
-The [API Security Hardening Guide](docs/security/api-security-guide.md) describes the API features in detail, including endpoints and examples.
+The [API Security Hardening Guide](../docs/security/api-security-guide.md) describes the API features in detail, including endpoints and examples.
 
 | Feature | Summary |
 |---------|---------|
@@ -171,7 +171,7 @@ REDIS_URL=redis://localhost:6379/0  # for distributed deployments
 - Use Redis for shared rate limits, CSRF tokens, roles and API keys when several processes serve the API.
 - Review `/admin/audit/logs` weekly and set up log aggregation.
 - Store key backups securely and record who has which role.
-- Have an incident plan, see [Secret Leak Response](docs/security/SECRET_LEAK_RESPONSE.md), and subscribe to the security advisories.
+- Have an incident plan, see [Secret Leak Response](../docs/security/SECRET_LEAK_RESPONSE.md), and subscribe to the security advisories.
 
 ## Security Checklist Before Release
 

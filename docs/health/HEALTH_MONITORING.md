@@ -7,7 +7,7 @@
 The live monitor shows system load, component state, performance and alerts in the terminal. The same functions are available in Python.
 
 ```bash
-uv run python health-dashboard.py --monitor
+uv run python scripts/health-dashboard.py --monitor
 ```
 
 Other ways to start and setup problems: [Quick Start](DASHBOARD_STARTER.md). For tests, see the [Test Dashboard](HEALTH_DASHBOARD.md).

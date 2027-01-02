@@ -6,9 +6,9 @@ echo "  🦙 CrawlLama Health Dashboard Starter"
 echo "============================================================"
 echo ""
 
-# Get script directory
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-cd "$SCRIPT_DIR" || exit 1
+# Run from the project directory, one level above this script
+PROJECT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
+cd "$PROJECT_DIR" || exit 1
 
 # uv manages the environment from pyproject.toml + uv.lock.
 if ! command -v uv &> /dev/null; then
@@ -22,14 +22,14 @@ if ! command -v uv &> /dev/null; then
 fi
 
 # Relocate the venv off symlink-incapable shared folders (vboxsf/vmhgfs).
-source "$SCRIPT_DIR/scripts/uv-env.sh"
-crawllama_setup_uv_env "$SCRIPT_DIR"
+source "$PROJECT_DIR/scripts/uv-env.sh"
+crawllama_setup_uv_env "$PROJECT_DIR"
 
 echo "🚀 Starting Health Dashboard..."
 echo ""
 
 # `uv run` ensures the venv exists and matches uv.lock before launching.
-uv run python health-dashboard.py
+uv run python scripts/health-dashboard.py
 
 # Capture exit code
 EXIT_CODE=$?

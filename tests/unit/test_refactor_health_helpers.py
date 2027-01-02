@@ -169,7 +169,7 @@ def test_rich_dashboard_icon_tables(tmp_path):
 
 
 def test_entry_point_missing_modules():
-    spec = importlib.util.spec_from_file_location("health_dashboard_entry", REPO_ROOT / "health-dashboard.py")
+    spec = importlib.util.spec_from_file_location("health_dashboard_entry", REPO_ROOT / "scripts" / "health-dashboard.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module._missing_modules("json", "definitely_not_a_module_xyz") == ["definitely_not_a_module_xyz"]

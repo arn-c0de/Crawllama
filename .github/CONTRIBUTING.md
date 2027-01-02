@@ -2,7 +2,7 @@
 
 > **Status:** Current | **Version:** v1.4.12 | **Last Updated:** 2027-01-01 | **Last Reviewed:** 2027-01-01
 
-**Navigation:** [README](README.md) | [Docs](docs/README.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md) | [Code of Conduct](CODE_OF_CONDUCT.md)
+**Navigation:** [README](../README.md) | [Docs](../docs/README.md) | [Security](SECURITY.md) | [Changelog](../CHANGELOG.md) | [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ---
 
@@ -16,7 +16,7 @@ Thank you for your interest in contributing. You don't need to code: documentati
 | Development | Review pull requests, refactor, fix bugs or add features ([open issues](https://github.com/arn-c0de/Crawllama/issues)) |
 | Community | Answer questions on GitHub, share use cases and tutorials |
 
-This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). Contributions are published under the project's [non-commercial license](LICENSE_INFO.md).
+This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). Contributions are published under the project's [non-commercial license](../docs/LICENSE_INFO.md).
 
 ## How to Contribute
 
@@ -54,7 +54,7 @@ uv run --no-sync python scripts/init_env.py
 cp config/config.json.example config.json
 ```
 
-Alternatively, run the interactive setup: `./setup.sh` (Linux/macOS) or `setup.bat` (Windows). It requires `uv` on your PATH, installs the features you select, creates `.env` and `config.json`, installs the `crawllama` launcher and checks Ollama. See [INSTALLATION.md](docs/getting-started/INSTALLATION.md) for details and troubleshooting.
+Alternatively, run the interactive setup: `./setup.sh` (Linux/macOS) or `setup.bat` (Windows). It requires `uv` on your PATH, installs the features you select, creates `.env` and `config.json`, installs the `crawllama` launcher and checks Ollama. See [INSTALLATION.md](../docs/getting-started/INSTALLATION.md) for details and troubleshooting.
 
 ### Checks
 
@@ -66,7 +66,7 @@ uv run python scripts/check_docs.py      # documentation headers, links and CLI 
 uv run python -m pytest tests/ -q        # test suite
 ```
 
-After changing dependencies, also run `uv lock` and refresh the review list with `python scripts/check_packages.py --output config/packages_to_check.txt`. `./full-screening.sh` runs pytest plus the deterministic [Model Arena](docs/guides/ARENA.md) checks.
+After changing dependencies, also run `uv lock` and refresh the review list with `python scripts/check_packages.py --output config/packages_to_check.txt`. `./scripts/full-screening.sh` runs pytest plus the deterministic [Model Arena](../docs/guides/ARENA.md) checks.
 
 ### Running the API
 

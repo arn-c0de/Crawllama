@@ -4,7 +4,7 @@ A reproducible testing / benchmarking subsystem that drives the CrawlLama agent
 and its tools through fixed scenarios, captures structured events + metrics, and
 stores immutable, comparable run records under ``data/arena/``.
 
-Design: see ``MODEL_ARENA_PLAN.md`` (§17-§25 are the implementation-ready
+Design: see ``docs/development/MODEL_ARENA_PLAN.md`` (§17-§25 are the implementation-ready
 revision). It contains the schema, atomic run
 store, worker protocol, a handful of deterministic drivers, rules scoring and a
 CLI — all runnable without a live LLM or network.

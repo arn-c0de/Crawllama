@@ -27,10 +27,10 @@ If Tkinter is still missing afterwards, delete `.venv` and run the setup script 
 
 | Command | Opens |
 |---------|-------|
-| `./health-dashboard.sh` or `health-dashboard.bat` | Menu: live monitor, test dashboard, exit |
-| `uv run python health-dashboard.py` | The same menu |
-| `uv run python health-dashboard.py --monitor` (`-m`) | [Live monitor](HEALTH_MONITORING.md) in the terminal |
-| `uv run python health-dashboard.py --tests` (`-t`) | [Test dashboard](HEALTH_DASHBOARD.md) window |
+| `./scripts/health-dashboard.sh` or `scripts\health-dashboard.bat` | Menu: live monitor, test dashboard, exit |
+| `uv run python scripts/health-dashboard.py` | The same menu |
+| `uv run python scripts/health-dashboard.py --monitor` (`-m`) | [Live monitor](HEALTH_MONITORING.md) in the terminal |
+| `uv run python scripts/health-dashboard.py --tests` (`-t`) | [Test dashboard](HEALTH_DASHBOARD.md) window |
 
 The starter scripts check that `uv` is installed and then start the menu. They do not accept the flags. `uv run` also updates the environment after a `git pull`. Press Ctrl+C in the terminal to close either dashboard.
 
@@ -39,7 +39,7 @@ The starter scripts check that `uv` is installed and then start the menu. They d
 | Problem | Solution |
 |---------|----------|
 | `uv is not installed` | Run `./setup.sh` or `setup.bat`, or install [uv](https://docs.astral.sh/uv/) |
-| Permission denied | `chmod +x health-dashboard.sh` |
+| Permission denied | `chmod +x scripts/health-dashboard.sh` |
 | `tkinter` missing | See [Setup](#setup); check with `uv run python -c "import tkinter"` |
 | `pytest` missing | `uv sync --extra testing`; check with `uv run pytest --version` |
 | No tests found | See [Test Dashboard](HEALTH_DASHBOARD.md#troubleshooting) |

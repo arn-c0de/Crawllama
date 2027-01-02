@@ -2,7 +2,7 @@
 
 ---
 
- **Navigation:** [README](README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Docs](docs/README.md)
+ **Navigation:** [README](../README.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Docs](../docs/README.md)
 
 ---
 

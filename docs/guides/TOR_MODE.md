@@ -4,7 +4,7 @@
 
 ---
 
-**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Config Reference](CONFIG_REFERENCE.md) | [Security](../../SECURITY.md)
+**Navigation:** [Home](../../README.md) | [Docs](../README.md) | [Config Reference](CONFIG_REFERENCE.md) | [Security](../../.github/SECURITY.md)
 
 ---
 

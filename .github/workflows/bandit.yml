@@ -50,5 +50,5 @@ jobs:
           # comma-separated list of test IDs to skip
           skips: B101 # Skip assert_used in test files
           # path to a .bandit file that supplies command line arguments
-          ini_path: .bandit # Use custom bandit configuration
+          ini_path: config/.bandit # Use custom bandit configuration
 

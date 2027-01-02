@@ -137,7 +137,7 @@ def test_cache_locate_reports_memory_hit_and_missing_file(tmp_path):
 
 
 def test_health_dashboard_script_dashboard_table():
-    spec = importlib.util.spec_from_file_location("health_dashboard_script", PROJECT_ROOT / "health-dashboard.py")
+    spec = importlib.util.spec_from_file_location("health_dashboard_script", PROJECT_ROOT / "scripts" / "health-dashboard.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 

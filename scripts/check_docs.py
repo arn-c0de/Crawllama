@@ -23,9 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXTRA_DOCS = (
     "README.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "REFACTORING_IDEAS.md",
+    ".github/CONTRIBUTING.md",
+    ".github/SECURITY.md",
     "core/osint/README.md",
     "arena/scenarios/README.md",
     "arena/scenarios/SCHEDULING.md",

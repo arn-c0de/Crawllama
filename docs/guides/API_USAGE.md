@@ -518,4 +518,4 @@ See [CONFIG_REFERENCE.md](CONFIG_REFERENCE.md) for all settings.
 | `429` | Wait, or raise `RATE_LIMIT`. Per-endpoint Redis limits are fixed in `utils/redis_rate_limiter.py` |
 | `503` | `GET /health` shows which component is unavailable; see the startup log |
 
-Report problems through [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues), vulnerabilities as described in [SECURITY.md](../../SECURITY.md).
+Report problems through [GitHub Issues](https://github.com/arn-c0de/Crawllama/issues), vulnerabilities as described in [SECURITY.md](../../.github/SECURITY.md).

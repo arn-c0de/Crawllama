@@ -20,11 +20,14 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 
 | Document | Status | Version | Last Reviewed |
 |----------|--------|---------|---------------|
+| [LICENSE_INFO.md](LICENSE_INFO.md) | Current | v1.4.12 | 2027-01-02 |
 | [SECURITY_AUDIT_2026-07-23.md](SECURITY_AUDIT_2026-07-23.md) | Historical (Partially Resolved) | v1.4.11 (reviewed on v1.4.12) | 2027-01-01 |
 | [development/1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md) | Historical (All Resolved) | v1.4.11 (all resolved in v1.4.12) | 2027-01-01 |
 | [development/1.4.12-autonomous-eval-loop-plan.md](development/1.4.12-autonomous-eval-loop-plan.md) | Umgesetzt (Reste unter „Offen") | v1.4.12 | 2027-01-01 |
 | [development/1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md) | Historical (Implemented) | v1.4.7 (reviewed on v1.4.12) | 2027-01-01 |
+| [development/MODEL_ARENA_PLAN.md](development/MODEL_ARENA_PLAN.md) | Implemented in part (open items in §24) | v1.4.12 | 2027-01-01 |
 | [development/PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) | Current | v1.4.12 | 2027-01-01 |
+| [development/REFACTORING_IDEAS.md](development/REFACTORING_IDEAS.md) | Teilweise umgesetzt | v1.4.12 | 2027-01-02 |
 | [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.4.12 | 2027-01-01 |
 | [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.4.12 | 2027-01-01 |
 | [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.4.12 | 2027-01-01 |
@@ -123,11 +126,11 @@ Hardening, incident response & audit reports:
 ## Community & Project Root
 
 - **[README.md](../README.md)** – Main project documentation
-- **[CONTRIBUTING.md](../CONTRIBUTING.md)** – How to contribute
-- **[CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)** – Community code of conduct
-- **[SECURITY.md](../SECURITY.md)** – Vulnerability reporting policy
+- **[CONTRIBUTING.md](../.github/CONTRIBUTING.md)** – How to contribute
+- **[CODE_OF_CONDUCT.md](../.github/CODE_OF_CONDUCT.md)** – Community code of conduct
+- **[SECURITY.md](../.github/SECURITY.md)** – Vulnerability reporting policy
 - **[CHANGELOG.md](../CHANGELOG.md)** – Release history
-- **[MODEL_ARENA_PLAN.md](../MODEL_ARENA_PLAN.md)** – Model Arena design decisions and open items
+- **[MODEL_ARENA_PLAN.md](development/MODEL_ARENA_PLAN.md)** – Model Arena design decisions and open items
 - **[config/config.json.example](../config/config.json.example)** – Configuration template
 - **[.env.example](../.env.example)** – Environment variables template
 - **[pytest.ini](../pytest.ini)** – Test configuration

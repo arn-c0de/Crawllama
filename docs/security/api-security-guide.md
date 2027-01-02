@@ -286,6 +286,6 @@ curl "$API/admin/audit/logs?event_type=api_request&status=failure&limit=50" -H "
 
 ## Related Documentation
 
-- [SECURITY.md](../../SECURITY.md): security policy and vulnerability reporting
+- [SECURITY.md](../../.github/SECURITY.md): security policy and vulnerability reporting
 - [Security audit of 2026-07-23](../SECURITY_AUDIT_2026-07-23.md)
 - [SECRET_LEAK_RESPONSE.md](SECRET_LEAK_RESPONSE.md): runbook for leaked secrets

@@ -23,6 +23,6 @@ config.json @arn-c0de
 /.github/ @arn-c0de
 
 # Security-relevant files
-SECURITY.md @arn-c0de
+/.github/SECURITY.md @arn-c0de
 /utils/secure_config.py @arn-c0de
 /utils/validators.py @arn-c0de
