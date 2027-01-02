@@ -100,8 +100,16 @@ For full platform instructions, disk space estimates, and troubleshooting, see [
 | **Monitoring & Model Arena** | Rich live system monitor (`--monitor`), Tkinter GUI test dashboard (`--tests`), deterministic CI regression suites (`smoke`, `capabilities`), and live answer A/B evaluation (`answers` suite + `arena judge`) | [HEALTH_MONITORING.md](docs/health/HEALTH_MONITORING.md), [ARENA.md](docs/guides/ARENA.md) |
 | **Multi-Provider LLMs** | Local Ollama (`qwen3:8b`, `qwen3:4b`, `deepseek-r1:8b`, `llama3.1:8b`) plus optional OpenAI, Anthropic, and Groq switchable live via `/settings` | [CLOUD_LLM_INTEGRATION.md](docs/guides/CLOUD_LLM_INTEGRATION.md), [CLI_PROVIDER_SELECTION.md](docs/guides/CLI_PROVIDER_SELECTION.md) |
 
+#### Web UI
+![CrawlLama web UI: an answer with numbered citations and the sources panel](images/screenshots/web-ui.png)
+
+Start it with `./run_api.sh` (Windows: `run_api.bat`) and open the address it prints, `http://localhost:8000` by default.
+
 <details>
-<summary><strong>Screenshots (CLI, Live Health Monitor & Test Dashboard GUI)</strong></summary>
+<summary><strong>More screenshots (Web UI start page, CLI, Live Health Monitor & Test Dashboard GUI)</strong></summary>
+
+#### Web UI: Start Page
+![Web UI start page](images/screenshots/web-ui-start.png)
 
 #### Interactive CLI
 ![CLI Interface](images/screenshots/main.png)
