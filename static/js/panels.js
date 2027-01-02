@@ -2,7 +2,7 @@
 import {actions} from './actions.js';
 import {api, setApiKey} from './api.js';
 import {addDocument} from './documents.js';
-import {append, button, closeMenu, confirmDialog, download, h, icon, iconButton, openDialog, toast} from './dom.js';
+import {append, attempt, button, confirmDialog, download, h, icon, iconButton, openDialog, toast} from './dom.js';
 import {formatNumber, language, setLanguage, t} from './i18n.js';
 import {RESEARCH} from './research.js';
 
@@ -18,7 +18,7 @@ const problem = error => h('p', {class: 'notice error'}, error.message);
 async function fill(target, render) {
     target.replaceChildren(loading());
     try {
-        target.replaceChildren(...append(document.createDocumentFragment(), [await render()]).childNodes);
+        target.replaceChildren(append(document.createDocumentFragment(), [await render()]));
     } catch (error) {
         target.replaceChildren(problem(error));
     }
@@ -40,12 +40,12 @@ export async function busy(message, operation) {
 // ---------- sign-in ----------
 
 /** Ask for the API key until the server accepts it. */
-export async function signIn(check, reason = '') {
+export async function signIn(check) {
     const dialog = openDialog(t('Sign in to CrawlLama'), {size: 'small', dismissible: false});
     const input = h('input', {
         type: 'password', name: 'password', autocomplete: 'current-password', required: true, spellcheck: 'false',
     });
-    const message = h('p', {class: 'notice error', hidden: !reason}, reason);
+    const message = h('p', {class: 'notice error', hidden: true});
     const submit = h('button', {type: 'submit', class: 'button primary'}, t('Sign in'));
     dialog.body.append(h('form', {
         class: 'stack',
@@ -86,13 +86,11 @@ export async function osintTerms(app) {
         h('p', {class: 'muted'}, t('Typical uses: security research, journalism, due diligence, academic work and authorized legal investigations.')));
     if (app.state.is_admin) {
         footer.append(button(t('Decline'), () => dialog.close(false)),
-            button(t('Accept terms'), async () => {
-                try {
-                    await api.post('/webui/osint-terms/accept');
-                    app.state.osint_accepted = true;
-                    dialog.close(true);
-                } catch (error) { toast(error.message, 'error'); }
-            }, {kind: 'primary'}));
+            button(t('Accept terms'), () => attempt(async () => {
+                await api.post('/webui/osint-terms/accept');
+                app.state.osint_accepted = true;
+                dialog.close(true);
+            }), {kind: 'primary'}));
     } else {
         dialog.body.append(h('p', {class: 'notice'}, t('An administrator has to accept these terms first.')));
         footer.append(button(t('Close'), () => dialog.close(false)));
@@ -166,7 +164,7 @@ export async function settings(app, start = 'appearance') {
         const message = h('p', {class: 'notice error', hidden: true});
         const changed = () => Object.fromEntries(section.fields
             .map(field => [field.key, readField(field, inputs.get(field.key))])
-            .filter(([key, value]) => value !== section.fields.find(field => field.key === key).value));
+            .filter(([, value], index) => value !== section.fields[index].value));
         const rows = section.fields.map(field => {
             const id = `setting-${section.key}-${field.key}`;
             const input = fieldInput(field, id);
@@ -310,7 +308,7 @@ export async function modelDialog(app, wanted = '') {
 // ---------- memory ----------
 
 export async function exportMemory() {
-    try {
+    await attempt(async () => {
         const {data} = await api.get('/memory');
         const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_');
         const text = CATEGORIES.map(([plural, , label]) => {
@@ -320,7 +318,7 @@ export async function exportMemory() {
         download(`memory_export_${stamp}.json`, JSON.stringify(data, null, 2), 'application/json');
         download(`memory_export_${stamp}.txt`, `CrawlLama Memory Export\n\n${text}\n`);
         toast(t('Memory exported as JSON and text'));
-    } catch (error) { toast(error.message, 'error'); }
+    });
 }
 
 /** Delete the entries of a *category*, or only *value*. The server reports a refusal in its reply. */
@@ -331,14 +329,10 @@ export async function forgetMemory(category, value) {
 
 export async function clearMemory() {
     if (!await confirmDialog(t('Clear memory?'), t('All saved emails, numbers, domains and notes are deleted. This cannot be undone.'), t('Clear memory'))) return false;
-    try {
+    return attempt(async () => {
         await forgetMemory('all');
         toast(t('Memory cleared'));
-        return true;
-    } catch (error) {
-        toast(error.message, 'error');
-        return false;
-    }
+    });
 }
 
 export async function memory(app) {
@@ -373,9 +367,7 @@ export async function memory(app) {
 
     async function forget(singular, entry, label) {
         if (!entry && !await confirmDialog(t('Delete all entries?'), label, t('Delete all'))) return;
-        try {
-            await forgetMemory(singular, entry);
-        } catch (error) { toast(error.message, 'error'); }
+        await attempt(() => forgetMemory(singular, entry));
         await load();
     }
 
@@ -511,7 +503,7 @@ export async function documents(app, files = []) {
             ].filter(Boolean).join(' · '))),
             iconButton('trash', t('Delete {entry}', {entry: entry.name}), async () => {
                 if (!await confirmDialog(t('Delete document?'), entry.name, t('Delete'))) return;
-                try { await api.delete('/documents', {name: entry.name}); } catch (error) { toast(error.message, 'error'); }
+                await attempt(() => api.delete('/documents', {name: entry.name}));
                 await load();
             }))))];
     });
@@ -555,10 +547,7 @@ export async function plugins(app) {
     const load = () => fill(dialog.body, async () => {
         const {available, loaded, plugins: info} = await api.get('/plugins');
         const act = (name, action) => async () => {
-            try {
-                const result = await api.post(`/plugins/${encodeURIComponent(name)}/${action}`);
-                toast(t(result.message));
-            } catch (error) { toast(error.message, 'error'); }
+            await attempt(async () => toast(t((await api.post(`/plugins/${encodeURIComponent(name)}/${action}`)).message)));
             await app.refreshState();
             await load();
         };
@@ -587,7 +576,6 @@ export async function plugins(app) {
 // ---------- help ----------
 
 export function help(app) {
-    closeMenu();
     const dialog = openDialog(t('Help'), {size: 'wide'});
     const row = (name, text, run) => h('tr', {}, h('td', {}, run
         ? h('button', {type: 'button', class: 'link-button', onclick: () => { dialog.close(); run(); }}, name) : name), h('td', {}, text));

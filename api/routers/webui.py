@@ -18,11 +18,11 @@ from api.app_config import config
 from api.dependencies import ADMIN_READ, ADMIN_WRITE, check_rate_limit, get_principal_id, rbac_manager
 from api.errors import http_errors, require_available
 from api.routers.plugins import _PLUGIN_QUEUE
-from api.routers.system import _collect_resource_stats, _uptime
+from api.routers.system import _uptime, system_metrics
 from api.security_config import _dev_bypass_allowed, env_true
 from api.webui_settings import describe, validated
 from api.worker_queue import run_serialized
-from cli.ollama import fetch_local_ollama_models, with_default_tag
+from cli.ollama import fetch_local_ollama_models, is_installed
 from cli.plugin_commands import command_arguments
 from cli.providers import PROVIDERS, SUGGESTED_OLLAMA_MODELS, configured_provider
 from core.osint.compliance import OSINTCompliance
@@ -88,8 +88,7 @@ async def webui_state(request: Request, principal_id: str = Depends(get_principa
 async def system_load(request: Request):
     """Load of the computer. Unlike ``/stats`` this does not wait for an answer in progress."""
     with http_errors("Failed to read the system load"):
-        resources = await asyncio.to_thread(_collect_resource_stats)
-        return {"system": resources.get("system"), "uptime": _uptime(request)}
+        return {"system": await asyncio.to_thread(system_metrics), "uptime": _uptime(request)}
 
 
 # ---------- OSINT terms ----------
@@ -188,7 +187,7 @@ async def switch_model(request: ModelSwitch):
             installed, error = fetch_local_ollama_models(config)
             if error:
                 raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, error)
-            if with_default_tag(model) not in {with_default_tag(name) for name in installed}:
+            if not is_installed(model, installed):
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "This model is not installed")
         changes: dict[str, Any] = {"model": model}
         if provider != current_provider:

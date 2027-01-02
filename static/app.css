@@ -248,7 +248,7 @@ kbd { padding: .1rem .4rem; border: 1px solid var(--line); border-radius: 6px; f
 .prose blockquote { margin-inline: 0; padding: .1rem 1rem; border-left: 3px solid var(--line); color: var(--muted); }
 .prose hr { width: 100%; border: 0; border-top: 1px solid var(--line); }
 code, pre { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace; font-size: .875em; }
-.prose :not(pre) > code, .menu code, .help-table code { padding: .12em .38em; border-radius: 6px; background: var(--soft); }
+.prose :not(pre) > code, .help-table code { padding: .12em .38em; border-radius: 6px; background: var(--soft); }
 .code-block { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .code-head { display: flex; align-items: center; justify-content: space-between; padding: .15rem .35rem .15rem .85rem; background: var(--soft); color: var(--muted); font-size: .8125rem; }
 .code-block pre { margin: 0; padding: .85rem; overflow-x: auto; line-height: 1.5; }
@@ -269,8 +269,7 @@ table { border-collapse: collapse; }
 .sources ol { display: grid; gap: .8rem; max-height: 24rem; overflow-y: auto; padding: 0; list-style: none; }
 .sources li { display: flex; gap: .6rem; align-items: flex-start; }
 .sources li > div { min-width: 0; overflow-wrap: anywhere; }
-.sources li small { display: block; color: var(--muted); }
-.sources li p { margin-top: .15rem; font-size: .875rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sources li p { margin-top: .15rem; font-size: .875rem; color: var(--muted); white-space: pre-wrap; }
 .source-number { min-width: 1.5rem; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; }
 .facts { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); gap: .4rem 1.25rem; }
 .facts dt { color: var(--muted); }
@@ -383,7 +382,6 @@ footer.dialog-foot { padding: 0 1.3rem 1.2rem; }
 .memory-list li span { padding: .35rem 0; overflow-wrap: anywhere; }
 .plugin-list li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .7rem 0; border-top: 1px solid var(--line); }
 body.dropping::after { content: ''; position: fixed; inset: .5rem; z-index: 50; border: 3px dashed var(--accent); border-radius: 16px; pointer-events: none; }
-.sources.passages p { display: block; white-space: pre-wrap; }
 .drop-zone { display: flex; align-items: center; gap: .9rem; width: 100%; margin: 1rem 0; padding: 1.1rem; border: 2px dashed var(--line); border-radius: 12px; }
 .drop-zone:hover, .drop-zone.over { border-color: var(--accent); background: var(--soft); }
 .drop-zone small { display: block; color: var(--muted); }

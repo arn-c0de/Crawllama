@@ -1,4 +1,5 @@
 """Ollama model discovery, tag comparison and explicit unload for the CLI."""
+from collections.abc import Iterable
 from contextlib import closing, nullcontext
 from urllib.parse import urlsplit
 
@@ -60,6 +61,11 @@ def fetch_local_ollama_models(config: dict) -> tuple[list[str], str]:
 def with_default_tag(model: str) -> str:
     """Ollama lists "llama3.1" as "llama3.1:latest"."""
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
+
+
+def is_installed(model: str, installed: Iterable[str]) -> bool:
+    """Whether Ollama's list of *installed* models names *model*, with or without the default tag."""
+    return with_default_tag(model) in {with_default_tag(name) for name in installed}
 
 
 def stop_ollama_model(config: dict) -> None:

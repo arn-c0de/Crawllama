@@ -17,7 +17,7 @@ from cli.config import (
     set_session_config,
 )
 from cli.errors import CrawllamaException
-from cli.ollama import fetch_local_ollama_models, stop_ollama_model, with_default_tag
+from cli.ollama import fetch_local_ollama_models, is_installed, stop_ollama_model
 from cli.providers import (
     DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL,
@@ -295,8 +295,7 @@ def _verify_ollama_model_installed(config: dict, config_path: str, models: list[
         local_models = models
 
     # Ollama lists "llama3.1" as "llama3.1:latest": compare with the default tag
-    installed_tags = {with_default_tag(m) for m in local_models}
-    if local_models and with_default_tag(selected_model) not in installed_tags:
+    if local_models and not is_installed(selected_model, local_models):
         console.print("\n" + _PANEL_RULE)
         console.print(Panel.fit(
             "[bold yellow]⚠️  Selected Ollama model not installed[/bold yellow]\n\n"

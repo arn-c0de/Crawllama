@@ -53,7 +53,6 @@ class Setting:
     choices: tuple[str, ...] = ()
     # Name in the change message, if it differs from the label
     name: str = ""
-    unit: str = ""
     # Explanation printed before the prompt
     hint: tuple[str, ...] = ()
     # Advice printed after a change
@@ -105,16 +104,6 @@ class InputValidator:
         return number
 
     @staticmethod
-    def validate_float(value: str, min_val: float | None = None, max_val: float | None = None) -> float | None:
-        """Validate and convert string to float within bounds."""
-        return InputValidator._validate_number(value, float, min_val, max_val)
-
-    @staticmethod
-    def validate_int(value: str, min_val: int | None = None, max_val: int | None = None) -> int | None:
-        """Validate and convert string to int within bounds."""
-        return InputValidator._validate_number(value, int, min_val, max_val)
-
-    @staticmethod
     def validate_model_name(value: str) -> bool:
         """Validate LLM model name format."""
         if not value or len(value) < _MIN_MODEL_NAME_LENGTH:
@@ -156,7 +145,7 @@ def _edit_limit(section: dict, setting: Setting) -> None:
     if too_low or too_high or value == current:
         return
     section[setting.key] = value
-    console.print(f"[green][OK] {setting.change_name} changed: {value}{setting.unit}[/green]")
+    console.print(f"[green][OK] {setting.change_name} changed: {value}[/green]")
 
 
 def _edit_choice(section: dict, setting: Setting) -> None:
@@ -297,9 +286,7 @@ SETTINGS = (
     )),
     Category(name="rag", section="rag", label="RAG", title="RAG", seed=True, settings=(
         Setting("enabled", "Enabled", _edit_toggle, prompt="Enable RAG? (y/n)", default=True, name="RAG"),
-        # The prompt stores rag.ollama_embedding_model; the default only seeds the unused key.
-        Setting("embedding_model", "Embedding Model", custom=_edit_embedding_model,
-                default="nomic-embed-text", show=_embedding_model_label),
+        Setting("embedding_model", "Embedding Model", custom=_edit_embedding_model, show=_embedding_model_label),
         Setting("top_k", "Top K", _edit_number, prompt=f"Top K (Number of RAG documents, 1-{MAX_TOP_K})",
                 default=DEFAULT_TOP_K, low=1, high=MAX_TOP_K),
     )),
@@ -311,11 +298,11 @@ SETTINGS = (
         Setting("max_results", "Max Results", _edit_limit, prompt="OSINT Max Results (1-50)",
                 default=20, low=1, high=50, name="OSINT Max Results"),
         Setting("email_search_limit", "Email Search Limit", _edit_limit,
-                prompt="Email Search Limit per hour", default=50),
+                prompt="Email Search Limit per hour", default=50, low=0),
         Setting("phone_search_limit", "Phone Search Limit", _edit_limit,
-                prompt="Phone Search Limit per hour", default=50),
+                prompt="Phone Search Limit per hour", default=50, low=0),
         Setting("general_osint_limit", "General OSINT Limit", _edit_limit,
-                prompt="General OSINT Limit per hour", default=100),
+                prompt="General OSINT Limit per hour", default=100, low=0),
         Setting("safesearch", "Safesearch", _edit_choice, prompt="Safesearch Mode",
                 default="strict", choices=("off", "moderate", "strict"), name="Safesearch Mode", seeded=False,
                 hint=(
@@ -326,8 +313,6 @@ SETTINGS = (
                 )),
     )),
     Category(name="memory", section="memory", label="Memory", title="Memory Store", seed=True, settings=(
-        Setting("enabled", "Enabled", _edit_choice, prompt="Memory Store Enabled (true/false)",
-                default=True, name="Memory Store Enabled"),
         Setting("auto_clear_on_clear", "Auto Clear on Clear", _edit_choice,
                 prompt="Auto Clear on Clear (true/false)", default=False,
                 hint=(
@@ -335,11 +320,6 @@ SETTINGS = (
                     "  • false: Memory persists (recommended for persistent data)",
                     "  • true: Memory is cleared",
                 )),
-        Setting("max_entries", "Max Entries", _edit_limit, prompt="Max Entries (100-10000)",
-                default=1000, low=100, high=10000),
-        Setting("max_file_size_mb", "Max File Size (MB)", _edit_limit, prompt="Max File Size in MB (1-100)",
-                default=10, low=1, high=100, name="Max File Size", unit=" MB"),
-        Setting("file_path", "File Path", default="data/memory.json"),
     )),
     Category(
         name="hallucination", section="hallucination_detection", label="Hallucination",

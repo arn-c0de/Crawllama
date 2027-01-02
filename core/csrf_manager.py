@@ -62,7 +62,6 @@ class CSRFManager:
         self.redis_client = connect_redis(
             "CSRF Manager", redis_url, max_connections, allow_fallback=fallback_to_memory
         )
-        self.using_redis = self.redis_client is not None
 
     @property
     def _memory_store(self) -> MemoryTokenStore:
@@ -105,12 +104,12 @@ class CSRFManager:
             Dictionary with token counts and configuration
         """
         stats = {
-            "backend": "redis" if self.using_redis else "memory",
+            "backend": "redis" if self.redis_client is not None else "memory",
             "token_expiry_seconds": self.token_expiry,
             "memory_token_count": len(self.memory_tokens),
         }
 
-        if self.redis_client and self.using_redis:
+        if self.redis_client is not None:
             try:
                 stats["redis_token_count"] = RedisTokenStore(self.redis_client, _TOKEN_STORE_DOWN).count()
             except Exception as e:

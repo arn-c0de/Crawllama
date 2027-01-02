@@ -222,25 +222,6 @@ class RobotsChecker:
         delay = self._current_parser(robots_url).crawl_delay(self.user_agent)
         return float(delay) if delay else None
 
-    def clear_cache(self, domain: str | None = None):
-        """
-        Clear robots.txt cache.
-
-        Args:
-            domain: Domain to clear (or None for all)
-        """
-        with self.lock:
-            if domain:
-                for url in list(self.parsers):
-                    if urlparse(url).netloc == domain:
-                        self.parsers.pop(url)
-                        self.last_fetch.pop(url)
-                logger.debug(f"Cleared robots.txt cache for {domain}")
-            else:
-                self.parsers.clear()
-                self.last_fetch.clear()
-                logger.debug("Cleared all robots.txt cache")
-
 
 class RequestThrottler:
     """Combined rate limiting and robots.txt checking."""

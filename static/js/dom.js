@@ -69,7 +69,6 @@ const ICONS = {
     link: 'M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.700L12 7M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.700L12 17',
     chat: 'M4 5h16v11H10l-5 4v-4H4z',
     restart: 'M12 4v8M7 6.500a8 8 0 1 0 10 0',
-    alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
     note: 'M5 4h14v11l-5 5H5zM14 20v-5h5M8.5 9h7M8.5 13h3',
 };
 
@@ -101,6 +100,17 @@ export function toast(message, kind = '') {
     document.getElementById('toasts').append(node);
     setTimeout(() => node.remove(), kind === 'error' ? 7000 : 3500);
     return node;
+}
+
+/** Run *operation* and report a failure as a toast. Tells whether it succeeded. */
+export async function attempt(operation) {
+    try {
+        await operation();
+        return true;
+    } catch (error) {
+        toast(error.message, 'error');
+        return false;
+    }
 }
 
 // ---------- menus ----------

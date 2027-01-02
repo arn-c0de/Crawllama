@@ -350,27 +350,3 @@ class SystemMonitor:
         """
         return (psutil.cpu_count(logical=False) or 0,
                 psutil.cpu_count(logical=True) or 0)
-
-    @staticmethod
-    def get_system_info() -> dict[str, str]:
-        """Get static system information.
-
-        Returns:
-            Dictionary with system info
-        """
-        import platform
-
-        phys_cores, log_cores = SystemMonitor.get_cpu_count()
-        mem = psutil.virtual_memory()
-
-        return {
-            'platform': platform.system(),
-            'platform_release': platform.release(),
-            'platform_version': platform.version(),
-            'architecture': platform.machine(),
-            'processor': platform.processor(),
-            'physical_cores': str(phys_cores),
-            'logical_cores': str(log_cores),
-            'total_memory': f"{mem.total / BYTES_PER_GB:.2f} GB",
-            'python_version': platform.python_version()
-        }

@@ -3,7 +3,6 @@ import os
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from io import BytesIO
-from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -14,18 +13,10 @@ from utils import tor_mode
 from utils.http_response import NoRedirectSession, read_response_body
 from utils.sanitize import redact_urls_in_text
 from utils.units import BYTES_PER_MB
+from utils.validators import is_loopback_host
 
 _REPLY_LIMIT = 16 * BYTES_PER_MB
 _READ_CHUNK_SIZE = 8192
-
-
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _require_verified_transport(url: str, verify: bool | str | None) -> None:
@@ -36,7 +27,7 @@ def _require_verified_transport(url: str, verify: bool | str | None) -> None:
         if not verify:
             raise requests.exceptions.SSLError("Ollama HTTPS requires certificate verification in strict mode")
         return
-    if target.scheme == "http" and _is_loopback(target.hostname or ""):
+    if target.scheme == "http" and is_loopback_host(target.hostname or ""):
         return
     raise requests.exceptions.SSLError("Remote Ollama requires verified HTTPS in strict mode")
 
@@ -61,7 +52,7 @@ class OllamaSession(NoRedirectSession):
     def request(self, method, url, *args, **kwargs):
         payload = kwargs.get("json")
         if isinstance(payload, dict) and (
-            not _is_loopback(urlsplit(url).hostname or "")
+            not is_loopback_host(urlsplit(url).hostname or "")
             or str(payload.get("model", "")).lower().endswith((":cloud", "-cloud"))
         ):
             kwargs["json"] = _redact_ollama_payload(payload)

@@ -56,10 +56,7 @@ SECTIONS: tuple[dict[str, Any], ...] = (
         _field("safesearch", "Safe search", "choice", "strict", choices=["off", "moderate", "strict"]),
     )},
     {"key": "memory", "label": "Memory", "fields": (
-        _field("enabled", "Use memory", "bool", True),
         _field("auto_clear_on_clear", "Clear memory together with a chat", "bool", False),
-        _field("max_entries", "Max entries", "int", 1000, min=100, max=10000),
-        _field("max_file_size_mb", "Max file size (MB)", "int", 10, min=1, max=100),
     )},
     {"key": "hallucination_detection", "label": "Answer check", "fields": (
         _field("enabled", "Check answers for hallucinations", "bool", False),

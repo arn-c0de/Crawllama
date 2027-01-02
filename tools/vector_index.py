@@ -161,8 +161,7 @@ class VectorIndex:
         if vectors.ndim != 2 or vectors.shape[0] != len(texts) or not vectors.shape[1] or not np.isfinite(vectors).all():
             raise ValueError("Invalid document embeddings")
         norms = np.linalg.norm(vectors.astype(np.float64), axis=1, keepdims=True)
-        vectors = vectors / np.where(norms > 0, norms, 1)
-        return vectors.astype("<f4")
+        return (vectors / np.where(norms > 0, norms, 1)).astype("<f4")
 
     def _encoder_changed(self, db: sqlite3.Connection) -> bool:
         """True if the stored vectors come from another model. Unnamed encoders are not checked."""
@@ -185,7 +184,7 @@ class VectorIndex:
         db.execute("DELETE FROM document_uploads WHERE collection=? AND next_part < parts", (self.name,))
         db.execute("UPDATE documents SET vector=NULL WHERE collection=?", (self.name,))
         db.execute(
-            "UPDATE collections SET dimension=NULL, encoder=? WHERE name=?", (self._encoder.name, self.name)
+            "UPDATE collections SET dimension=NULL, encoder=? WHERE name=?", (getattr(self._encoder, "name", None), self.name)
         )
 
     def _passages(self, text: str) -> list[str]:

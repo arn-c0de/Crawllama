@@ -82,15 +82,9 @@ def test_accepting_every_default_writes_only_seeded_and_silent_sections(monkeypa
     answer_with(monkeypatch)
     config = settings_editor.edit_settings({})
     assert config == {
-        "rag": {"enabled": True, "embedding_model": "nomic-embed-text", "top_k": settings_editor.DEFAULT_TOP_K},
+        "rag": {"enabled": True, "top_k": settings_editor.DEFAULT_TOP_K},
         "osint": {"max_results": 20, "email_search_limit": 50, "phone_search_limit": 50, "general_osint_limit": 100},
-        "memory": {
-            "enabled": True,
-            "auto_clear_on_clear": False,
-            "max_entries": 1000,
-            "max_file_size_mb": 10,
-            "file_path": "data/memory.json",
-        },
+        "memory": {"auto_clear_on_clear": False},
         "hallucination_detection": {
             "enabled": False,
             "warning_mode": "flag_response",

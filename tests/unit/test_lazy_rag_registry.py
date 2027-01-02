@@ -57,7 +57,7 @@ def test_concurrent_first_access_and_all_operations_share_one_manager(monkeypatc
     assert tools["rag_search"].func("query") == "hit"
     manager.search.assert_called_once_with("query", top_k=5, raise_on_error=True)
     assert registry.get_rag_stats() == {"enabled": True, "document_count": 1}
-    factory.assert_called_once_with(persist_dir="local-index")
+    factory.assert_called_once_with(persist_dir="local-index", embedding_function=None)
 
 
 def test_initialization_failure_disables_only_rag_and_is_not_retried(monkeypatch):
@@ -69,7 +69,7 @@ def test_initialization_failure_disables_only_rag_and_is_not_retried(monkeypatch
     assert registry.get_rag_stats() == {"enabled": False}
     assert not registry.add_documents_to_rag(["text"])
     assert {tool.name for tool in registry.get_tools()} == {"web_search", "read_page", "wiki_lookup"}
-    factory.assert_called_once_with(persist_dir="data/embeddings")
+    factory.assert_called_once_with(persist_dir="data/embeddings", embedding_function=None)
 
 
 def test_explicit_manager_can_be_injected_before_first_use(monkeypatch):

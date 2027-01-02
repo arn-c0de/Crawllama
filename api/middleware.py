@@ -260,7 +260,6 @@ _CSP_UPGRADE = "upgrade-insecure-requests;"
 
 # Headers set on every response
 _SECURITY_HEADERS = {
-    "Content-Security-Policy": _CONTENT_SECURITY_POLICY,
     # Prevent MIME type sniffing
     "X-Content-Type-Options": "nosniff",
     # Prevent clickjacking

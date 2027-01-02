@@ -59,10 +59,6 @@ class BreachManager:
             requests_per_second = 1000.0
         self._rate_limiters[source.name] = RateLimiter(requests_per_second=requests_per_second)
 
-    def unregister_source(self, name: str) -> None:
-        self._sources.pop(name, None)
-        self._rate_limiters.pop(name, None)
-
     def get_enabled_sources(self) -> list[BreachSource]:
         enabled_sources: list[BreachSource] = []
         for name, source in self._sources.items():

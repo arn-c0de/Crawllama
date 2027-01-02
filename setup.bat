@@ -2,15 +2,15 @@
 REM Setup script for CrawlLama on Windows (uv-based).
 setlocal enabledelayedexpansion
 
-REM Cleanup problematic NUL file if it exists (Windows filesystem bug)
-if exist "nul" del /F /Q "\\?\%CD%\nul" 2>NUL
-
 REM Absolute path to this project (used for the generated crawllama launcher).
 set "PROJECT_DIR=%~dp0"
 if "%PROJECT_DIR:~-1%"=="\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
 REM Everything below (uv sync, data\, .env, config.json) belongs into the project,
 REM not into the directory the script happened to be called from.
 cd /d "%~dp0" || exit /b 1
+
+REM Cleanup problematic NUL file if it exists (Windows filesystem bug)
+if exist "nul" del /F /Q "\\?\%CD%\nul" 2>NUL
 
 echo ================================
 echo CrawlLama Setup for Windows
@@ -127,7 +127,10 @@ if not exist .env (
 REM Setup config.json
 if not exist config.json (
     if exist config\config.json.example (
-        copy config\config.json.example config.json
+        copy config\config.json.example config.json >NUL || (
+            echo [ERROR] Could not create config.json
+            exit /b 1
+        )
         echo [OK] Created config.json from template
     ) else (
         echo [WARNING] No config\config.json.example found

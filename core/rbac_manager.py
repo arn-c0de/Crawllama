@@ -112,7 +112,6 @@ class RBACManager:
         self.redis_client = connect_redis(
             "RBAC Manager", redis_url, max_connections, allow_fallback=fallback_to_memory
         )
-        self.using_redis = self.redis_client is not None
 
     @property
     def _redis_store(self) -> RedisRoleStore:
@@ -162,6 +161,10 @@ class RBACManager:
         Returns:
             True if user has sufficient permissions, False otherwise
         """
+        if not isinstance(required_role, Role):
+            # An unknown requirement ranks lowest in the comparison, which would let everyone in
+            logger.error("Invalid required role type: %s", type(required_role))
+            return False
         user_role = self.get_role(api_key_hash)
         has_permission = user_role >= required_role
 
@@ -200,12 +203,12 @@ class RBACManager:
         with self._memory_lock:
             memory_role_count = len(self.memory_roles)
         stats: dict[str, Any] = {
-            "backend": "redis" if self.using_redis else "memory",
+            "backend": "redis" if self.redis_client is not None else "memory",
             "default_role": DEFAULT_ROLE.value,
             "memory_role_count": memory_role_count,
         }
 
-        if self.redis_client and self.using_redis:
+        if self.redis_client is not None:
             try:
                 roles = self._redis_store.scan()
                 counts = Counter(roles.values())

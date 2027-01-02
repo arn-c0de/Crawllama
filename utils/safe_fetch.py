@@ -396,7 +396,7 @@ class SafeFetcher:
         initial_pinned_ip: str | None = None,
         redirect_allowed: Callable[[str], bool] | None = None,
         **kwargs
-    ) -> requests.Response | None:
+    ) -> requests.Response:
         """
         Manually follow redirects with SSRF validation on each hop.
 
@@ -438,10 +438,6 @@ class SafeFetcher:
                 pinned_ip=current_pinned_ip,
                 **kwargs
             )
-
-            # If response is None (failed), return None
-            if response is None:
-                return None
 
             # Not a redirect, return the response
             if response.status_code not in REDIRECT_STATUS_CODES:
@@ -572,7 +568,7 @@ class SafeFetcher:
         pinned_ip: str | None = None,
         redirect_allowed: Callable[[str], bool] | None = None,
         **kwargs
-    ) -> requests.Response | None:
+    ) -> requests.Response:
         """Send the request, with manual redirect validation when redirects are allowed."""
         if allow_redirects:
             # Use manual redirect validation to prevent SSRF via open redirects
@@ -769,10 +765,6 @@ class SafeFetcher:
                 url, method, timeout, headers, allow_redirects, max_redirects,
                 pinned_ip=pinned_ip, **kwargs
             )
-            if response is None:
-                logger.error("✗ No response received from fetch")
-                return None
-
             if method.upper() == "HEAD" or response.status_code in (204, 205, 304):
                 response._content = b""
                 downloaded_mb = 0.0

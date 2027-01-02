@@ -220,15 +220,6 @@ class PerformanceTracker:
             history = self._metrics.get(operation)
             return list(islice(reversed(history), limit)) if history else []
 
-    def get_operation_types(self) -> list[str]:
-        """Get list of all tracked operation types.
-        
-        Returns:
-            List of operation type names
-        """
-        with self._lock:
-            return list(self._metrics.keys())
-
 
 class PerformanceTimer:
     """Context manager for timing operations."""

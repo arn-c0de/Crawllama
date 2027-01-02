@@ -1,13 +1,13 @@
 """Transport policy for prompts and credentials sent through cloud SDKs."""
 from collections.abc import Callable, Iterator
 from functools import partial
-from ipaddress import ip_address
 from typing import TypeVar
 
 import httpx
 
 from utils import tor_mode
 from utils.units import BYTES_PER_MB
+from utils.validators import is_loopback_host
 
 _REPLY_LIMIT = 16 * BYTES_PER_MB
 T = TypeVar("T")
@@ -32,20 +32,11 @@ class _BoundedBody(httpx.SyncByteStream):
         self._stream.close()
 
 
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _prepare_request(request: httpx.Request, *, allow_loopback_http: bool) -> None:
     url = request.url
     if url.userinfo:
         raise ValueError("Cloud LLM credentials must be configured outside the endpoint URL")
-    if url.scheme != "https" and not (allow_loopback_http and url.scheme == "http" and _is_loopback(url.host)):
+    if url.scheme != "https" and not (allow_loopback_http and url.scheme == "http" and is_loopback_host(url.host)):
         raise ValueError("Cloud LLM endpoints require HTTPS")
     # With identity encoding the stream can be limited before HTTPX decodes it.
     request.headers["Accept-Encoding"] = "identity"

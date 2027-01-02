@@ -208,10 +208,7 @@ class RAGManager:
         self, query: str, top_k: int, filter_metadata: dict | None, min_relevance: float,
     ) -> list[dict]:
         index = self._index()
-        if filter_metadata:
-            results = index.query(query_texts=[query], n_results=top_k, where=filter_metadata)
-        else:
-            results = index.query(query_texts=[query], n_results=top_k)
+        results = index.query(query_texts=[query], n_results=top_k, where=filter_metadata or None)
 
         formatted_results = index_hits(results, min_relevance)
         logger.info(f"Found {len(formatted_results)} relevant documents (after filtering)")

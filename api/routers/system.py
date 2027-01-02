@@ -132,19 +132,26 @@ async def health_check():
     )
 
 
+def system_metrics() -> dict | None:
+    """Latest load of the computer, or None before the first measurement."""
+    metrics = runtime.system_monitor.get_latest_metrics() if runtime.system_monitor else None
+    if not metrics:
+        return None
+    return {
+        "cpu_percent": metrics.cpu_percent,
+        "memory_percent": metrics.memory_percent,
+        "memory_used_gb": metrics.memory_used_gb,
+        "memory_total_gb": metrics.memory_total_gb,
+        "disk_percent": metrics.disk_percent,
+    }
+
+
 def _collect_resource_stats() -> dict:
     """System metrics and per-operation performance stats from health monitoring."""
-    resource_stats = {}
-    if runtime.system_monitor:
-        metrics = runtime.system_monitor.get_latest_metrics()
-        if metrics:
-            resource_stats["system"] = {
-                "cpu_percent": metrics.cpu_percent,
-                "memory_percent": metrics.memory_percent,
-                "memory_used_gb": metrics.memory_used_gb,
-                "memory_total_gb": metrics.memory_total_gb,
-                "disk_percent": metrics.disk_percent,
-            }
+    resource_stats: dict = {}
+    system = system_metrics()
+    if system:
+        resource_stats["system"] = system
 
     if runtime.performance_tracker:
         perf_stats = runtime.performance_tracker.get_all_stats()

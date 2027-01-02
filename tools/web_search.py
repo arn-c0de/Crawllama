@@ -225,39 +225,21 @@ def _merge_unique_results(
     return list(unique_by_url(chain(primary, secondary), strip=True))
 
 
-def _promote_domain_matches(
-    results: list[dict[str, str]],
-    domains: list[str],
-    max_promoted_per_domain: int = 1,
-) -> list[dict[str, str]]:
-    """Move domain-matching results to the front so they appear in source references."""
-    if not results or not domains:
-        return results
-
-    promoted: list[dict[str, str]] = []
-    promoted_urls = set()
-
+def _promote_domain_matches(results: list[dict[str, str]], domains: list[str]) -> list[dict[str, str]]:
+    """Move the first result of each domain to the front so it appears in source references."""
+    promoted: dict[str, dict[str, str]] = {}
     for domain in domains:
-        promoted_count = 0
-        for result in results:
-            url = (result.get("url") or "").strip()
-            if not url or url in promoted_urls:
-                continue
-            if _host_matches_domain(url, domain):
-                promoted.append(result)
-                promoted_urls.add(url)
-                promoted_count += 1
-                if promoted_count >= max_promoted_per_domain:
-                    break
-
-    remaining = [
-        result for result in results
-        if (url := (result.get("url") or "").strip()) and url not in promoted_urls
-    ]
-    return promoted + remaining
+        match = next(
+            (result for result in results
+             if result["url"] not in promoted and _host_matches_domain(result["url"], domain)),
+            None,
+        )
+        if match is not None:
+            promoted[match["url"]] = match
+    return [*promoted.values(), *(result for result in results if result["url"] not in promoted)]
 
 
-def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float = 1.0):
+def _ddgs_with_retry(work, label: str, max_retries: int = 2):
     """Run a DDGS operation with exponential-backoff retries.
 
     ``work`` is a zero-arg callable that performs the search and returns a list
@@ -265,7 +247,7 @@ def _ddgs_with_retry(work, label: str, max_retries: int = 2, retry_delay: float 
     Empty searches are repeated too: ddgs raises "No results found." when the
     engines it asked refused the request (HTTP 202/403/429), and picks others next time.
     """
-    delay = retry_delay
+    delay = 1.0
     for attempt in range(max_retries + 1):
         try:
             return work()

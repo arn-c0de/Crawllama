@@ -54,18 +54,18 @@ async def test_failed_auth_tracking_remains_bounded(monkeypatch):
         finally:
             attempt.release()
 
-    assert await dependencies._auth_failure_budget_ok("unrecorded")
+    assert dependencies._auth_failure_budget_ok("unrecorded")
     assert not counts
     await fail("first")
     await fail("second")
-    assert not await dependencies._auth_failure_budget_ok("third")
+    assert not dependencies._auth_failure_budget_ok("third")
     with pytest.raises(HTTPException) as limited:
         await fail("third")
     assert limited.value.status_code == 429
     assert set(counts) == {"first", "second"}
 
     now += dependencies._WINDOW_SECONDS
-    assert await dependencies._auth_failure_budget_ok("third")
+    assert dependencies._auth_failure_budget_ok("third")
     await fail("third")
     assert set(counts) == {"third"}
 
@@ -105,7 +105,7 @@ async def test_cancelled_lookup_keeps_its_auth_budget_until_the_worker_finishes(
         from utils.workers import drain_workers
         await drain_workers()
     assert len(dependencies.auth_failure_counts[same.ip]) == 1
-    assert await dependencies._auth_failure_budget_ok(other.ip)
+    assert dependencies._auth_failure_budget_ok(other.ip)
 
 
 @pytest.mark.asyncio

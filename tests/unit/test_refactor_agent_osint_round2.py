@@ -161,6 +161,17 @@ def test_ip_report_sections():
     assert IPIntelligence()._classify_ip_security("10.0.0.1") == ["private"]
 
 
+def test_ip_report_names_the_network_without_an_isp_and_prints_no_empty_section():
+    network = IPIntelligence._format_network_lines({"organization": "Google LLC", "as_number": "AS15169"}, {})
+    assert network == ["\n🌐 Network Information:", "  Organization: Google LLC", "  AS Number: AS15169"]
+    private = IPIntelligence().format_results({
+        "valid": True, "ip": "10.0.0.1", "type": "IPv4_Private",
+        "geolocation": {"note": "Private/Reserved IP - no external geolocation available"},
+        "network_info": {"type": "Private/Reserved network"},
+    })
+    assert "Geolocation:" not in private and "Network Information:" not in private
+
+
 def test_phone_basic_country_prefixes():
     intel = PhoneIntelligence()
     assert intel._analyze_basic("+49 151 12345678")["country"] == "Germany"

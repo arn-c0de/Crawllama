@@ -31,22 +31,7 @@ test('t() fills placeholders and falls back to the English source', async () => 
     assert.equal(t('Unknown {a} and {b}', {a: '$&'}), 'Unknown $& and {b}');
 });
 
-/** Just enough DOM for markdown.js; text and elements stay distinguishable. */
-function fakeDocument(t) {
-    class Node {
-        constructor(tag) { this.tagName = tag.toUpperCase(); this.childNodes = []; this.attributes = {}; }
-        append(...nodes) { this.childNodes.push(...nodes); }
-        setAttribute(key, value) { this.attributes[key] = String(value); }
-        addEventListener() {}
-        get textContent() { return this.childNodes.map(node => node.textContent ?? node).join(''); }
-    }
-    const before = [globalThis.document, globalThis.Node];
-    globalThis.Node = Node;
-    globalThis.document = {createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag)};
-    t.after(() => { [globalThis.document, globalThis.Node] = before; });
-}
-const all = (nodes, tag) => nodes.flatMap(node => node.childNodes
-    ? [...(node.tagName === tag ? [node] : []), ...all(node.childNodes, tag)] : []);
+const {all, fakeDocument} = require('./fake-dom.cjs');
 
 test('markup and script links inside an answer stay text', async t => {
     fakeDocument(t);

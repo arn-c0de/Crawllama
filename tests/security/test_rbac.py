@@ -67,6 +67,9 @@ class TestRBACManager:
         # READ_ONLY should NOT have ADMIN permissions
         has_permission = manager.check_permission(user_id, Role.ADMIN)
         assert has_permission is False
+
+        # A requirement that is no role must not rank below every role
+        assert manager.check_permission(user_id, "bogus") is False
     
     def test_role_hierarchy(self):
         """Test role hierarchy: admin > user > read_only."""

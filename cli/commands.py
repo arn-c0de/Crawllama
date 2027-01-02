@@ -11,7 +11,7 @@ from rich.panel import Panel
 from _version import __version__ as VERSION
 from cli.config import active_config_path, save_config
 from cli.context_display import show_context_status  # noqa: F401 - dispatched by name via _AGENT_COMMANDS
-from cli.ollama import fetch_local_ollama_models, with_default_tag
+from cli.ollama import fetch_local_ollama_models, is_installed, with_default_tag
 from cli.plugin_commands import run_plugin_command, show_plugins
 from cli.providers import configured_provider, valid_model_name
 from cli.settings_editor import edit_settings, show_settings
@@ -419,7 +419,7 @@ def _cmd_model(agent: SearchAgent, query: str) -> str | None:
         return None
 
     installed, error = fetch_local_ollama_models(agent.config) if local else ([], "")
-    if local and not error and wanted_tag not in {with_default_tag(m) for m in installed}:
+    if local and not error and not is_installed(wanted, installed):
         console.print(
             f"[red]Model '{wanted}' is not installed.[/red] "
             f"[dim]Run: ollama pull {wanted}[/dim]"

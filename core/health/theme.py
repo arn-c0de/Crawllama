@@ -232,23 +232,6 @@ class DarkTheme:
             'relief': tk.FLAT,
         }
 
-    @classmethod
-    def create_text_widget(cls, parent, **kwargs) -> tk.Text:
-        """
-        Create a styled text widget.
-
-        Args:
-            parent: Parent widget
-            **kwargs: Additional text options
-
-        Returns:
-            Styled text widget
-        """
-        default_options = {**cls.text_colors(), 'borderwidth': 0}
-        default_options.update(kwargs)
-
-        return tk.Text(parent, **default_options)
-
 
 # Icon mappings with colors
 ICONS = {

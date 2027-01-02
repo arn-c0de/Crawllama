@@ -82,7 +82,7 @@ def test_unreadable_or_incompatible_config_is_never_overwritten(session, raw):
 @pytest.mark.parametrize("raw", ["nan", "inf", "-Infinity", "1e500"])
 def test_numeric_settings_require_finite_values(session, raw, monkeypatch):
     _, path = session
-    assert settings_editor.InputValidator.validate_float(raw) is None
+    assert settings_editor.InputValidator._validate_number(raw, float, None, None) is None
     monkeypatch.setattr(settings_editor.Prompt, "ask", lambda *args, **kwargs: raw)
     section = {"seconds": 2}
     settings_editor._edit_number(section, settings_editor.Setting("seconds", "Timeout", default=2.0, silent=True))

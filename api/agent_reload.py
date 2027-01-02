@@ -47,7 +47,9 @@ class SettingsRollbackFailed(RuntimeError):
 def _replace_live_config(new: dict[str, Any]) -> None:
     """Agents, routers and tools share this dict: keep the object, swap the content."""
     with config_lock:
-        config.clear()
+        # No clear(): routes that read without the lock must never see an empty config.
+        for key in config.keys() - new.keys():
+            del config[key]
         config.update(new)
 
 

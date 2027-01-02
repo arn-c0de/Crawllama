@@ -38,7 +38,7 @@ def _metadata_value(string, integer, floating, boolean):
 
 def _metadata(db: sqlite3.Connection, ids: list[int], array_table: bool) -> dict:
     parameters = (json.dumps(ids),)
-    values = defaultdict(dict)
+    values: defaultdict[int, dict] = defaultdict(dict)
     for record_id, key, *columns in db.execute(
         """SELECT id, key, string_value, int_value, float_value, bool_value
            FROM embedding_metadata WHERE id IN (SELECT value FROM json_each(?))""",

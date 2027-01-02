@@ -104,6 +104,8 @@ test('every translation says something and names what the page says in German', 
     const {sourceQuery} = await load('sources.js');
     setLanguage('de');
     assert.equal(document.documentElement.lang, 'de');
+    // server text is looked up too: a name every object inherits is no translation
+    assert.equal(translate('constructor'), 'constructor');
     assert.equal(translate('{n} selected', {n: 3}), '3 ausgewählt');
     assert.equal(translate('Delete {entry}', {entry: '{entry} {n} $& $1'}), '{entry} {n} $& $1 löschen');
     // Text without a translation, such as the message of a plugin, stays as it is.

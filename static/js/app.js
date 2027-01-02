@@ -3,7 +3,7 @@ import {actions, parseCommand, search} from './actions.js';
 import {answerText, errorText, hosts, limitsText, lookupLimits, passageList, report, stepLabel} from './answers.js';
 import {api, hasApiKey, setApiKey, stream} from './api.js';
 import {
-    button, closeMenu, confirmDialog, copyText, download, h, icon, iconButton, promptDialog, showMenu, toast,
+    attempt, button, closeMenu, confirmDialog, copyText, download, h, icon, iconButton, promptDialog, showMenu, toast,
 } from './dom.js';
 import {formatNumber, language, t} from './i18n.js';
 import {markdown} from './markdown.js';
@@ -60,13 +60,11 @@ const app = {
         }
     },
 
-    async refreshState() {
-        try {
-            app.state = await api.get('/webui/state');
-            drawTopbar();
-            drawSidebar();
-        } catch (error) { toast(error.message, 'error'); }
-    },
+    refreshState: () => attempt(async () => {
+        app.state = await api.get('/webui/state');
+        drawTopbar();
+        drawSidebar();
+    }),
     redraw() {
         drawSidebar();
         drawTopbar();
@@ -172,16 +170,6 @@ const app = {
         location.reload();
     },
 };
-
-async function attempt(operation) {
-    try {
-        await operation();
-        return true;
-    } catch (error) {
-        toast(error.message, 'error');
-        return false;
-    }
-}
 
 // ---------- sidebar ----------
 
@@ -772,7 +760,7 @@ async function openChat(id) {
     app.redraw();
     // Continue where reading stopped, unless something new was written since.
     const position = app.positions.get(id);
-    if (position?.updated === app.chat?.updated && position) $('thread').scrollTop = position.top;
+    if (position && position.updated === app.chat?.updated) $('thread').scrollTop = position.top;
 }
 
 /** Follow an answer until it is finished, whichever chat is open meanwhile. */
@@ -787,12 +775,12 @@ async function follow(id, method, url, body, started = Date.now()) {
             if (event.type === 'step') {
                 if (event.step === 'started' || run.steps.length) run.steps.push(event);
                 run.writing = false;
-                drawRun();
+                if (open) drawRun();
             } else if (event.type === 'draft') {
                 run.draft = event.reset ? event.text : run.draft + event.text;
                 if (event.text && !run.writing) {
                     run.writing = true;
-                    drawRun();
+                    if (open) drawRun();
                 } else if (open) scheduleDraft();
             } else if (event.type === 'user') {
                 run.saved = true;
@@ -828,7 +816,8 @@ async function follow(id, method, url, body, started = Date.now()) {
             if (app.chat?.id !== id && chat.messages.at(-1)?.role === 'assistant') toast(t('Answer ready: {title}', {title: chat.title}));
         }
     }
-    app.runs.delete(id);
+    // A question sent right after "done" already has a run of its own.
+    if (app.runs.get(id) === run) app.runs.delete(id);
     const summary = app.chats.find(chat => chat.id === id);
     if (summary) summary.running = false;
     drawSidebar();
@@ -971,7 +960,14 @@ function drawComposer({focus = true} = {}) {
         $('composer').replaceChildren();
         return;
     }
-    const current = input() && input().dataset.chat === (app.chat?.id ?? '') ? input().value : app.drafts.get(app.chat?.id ?? '') ?? '';
+    // A redraw must not cost what is being typed: text, tool field, caret and focus stay.
+    const old = input();
+    const oldField = $('tool-field');
+    const sameChat = old?.dataset.chat === (app.chat?.id ?? '');
+    const current = sameChat ? old.value : app.drafts.get(app.chat?.id ?? '') ?? '';
+    const fieldValue = sameChat && oldField?.dataset.tool === tool?.id ? oldField.value : '';
+    const active = sameChat && [old, oldField].includes(document.activeElement) ? document.activeElement : null;
+    const caret = active && {id: active.id, start: active.selectionStart, end: active.selectionEnd};
     const area = h('textarea', {
         id: 'input', rows: 1, maxlength: MAX_LENGTH, value: current, 'data-chat': app.chat?.id ?? '',
         placeholder: tool ? t(tool.placeholder) : chosen.length ? t('Ask about the chosen sources, or send to summarize') : t('Ask a question'), 'aria-label': t('Message'),
@@ -994,7 +990,7 @@ function drawComposer({focus = true} = {}) {
     }, {class: 'jump'}), h('form', {class: 'composer', onsubmit: event => { event.preventDefault(); submitInput(); }},
         h('div', {id: 'slash', class: 'slash-menu', role: 'listbox', hidden: true}),
         tool && h('div', {class: 'tool-chip'}, icon(tool.icon), h('span', {}, t(tool.label)),
-            tool.field && h('input', {type: 'text', id: 'tool-field', placeholder: tool.field, 'aria-label': t(tool.label), spellcheck: 'false', onkeydown: event => {
+            tool.field && h('input', {type: 'text', id: 'tool-field', 'data-tool': tool.id, value: fieldValue, placeholder: tool.field, 'aria-label': t(tool.label), spellcheck: 'false', onkeydown: event => {
                 if (event.key === 'Enter') { event.preventDefault(); input().focus(); }
             }}),
             iconButton('close', t('Remove'), () => { app.tool = null; drawComposer(); })),
@@ -1004,7 +1000,11 @@ function drawComposer({focus = true} = {}) {
         h('div', {class: 'composer-row'}, plus, modeButton, h('div', {class: 'spacer'}), submit)),
     h('p', {class: 'disclaimer'}, t('Answers can be wrong. Check the sources.')));
     resize();
-    if (focus && (!isNarrow() || tool)) focusInput();
+    const again = caret && $(caret.id);
+    if (again) {
+        again.focus();
+        again.setSelectionRange(caret.start, caret.end);
+    } else if (focus && (!isNarrow() || tool)) focusInput();
 }
 
 function resize() {

@@ -17,7 +17,7 @@ from typing import Any, TypeVar
 from api import runtime
 from api.chats import ChatNotFound, ChatStorageFull, ChatStore, ChatStoreBusy, new_message
 from api.worker_queue import WorkerQueueFull
-from cli.ollama import fetch_local_ollama_models, with_default_tag
+from cli.ollama import fetch_local_ollama_models, is_installed
 from cli.providers import configured_provider
 from core import live_draft, telemetry
 from core.agent.constants import DEFAULT_HISTORY_CHARS, is_failure_answer
@@ -108,6 +108,7 @@ class ChatRun:
 
     def on_telemetry(self, name: str, attributes: dict, _started: int, duration: int, status: str, _error) -> None:
         self.check()
+        event: dict[str, Any]
         if name == "tool.started":
             event = {"type": "step", "step": "tool", "name": str(attributes.get("gen_ai.tool.name", ""))[:120]}
         elif name == "adaptive.escalated":
@@ -289,7 +290,7 @@ async def drain_chat_runs() -> None:
     for run in runs:
         run.cancel()
     mutations = [task for task in _mutations.values() if task.get_loop() is loop]
-    await asyncio.gather(*(run.task for run in runs), *mutations, return_exceptions=True)
+    await asyncio.gather(*(run.task for run in runs if run.task), *mutations, return_exceptions=True)
 
 
 async def _execute(run: ChatRun, store: ChatStore, principal_id: str, chat_id: str, replace_from: str | None) -> None:
@@ -341,6 +342,8 @@ def _answer(run: ChatRun, store: ChatStore, chat_id: str) -> None:
 
 def _answer_current_turn(run: ChatRun, store: ChatStore, chat_id: str) -> None:
     agent = runtime.agent
+    if agent is None:
+        raise RuntimeError("Agent not available")
     default_session = agent.session
     try:
         agent.session = store.session(
@@ -452,6 +455,6 @@ def _diagnose(agent) -> str:
     if error:
         return "llm_unavailable"
     model = str(config.get("llm", {}).get("model") or "")
-    if with_default_tag(model) not in {with_default_tag(name) for name in models}:
+    if not is_installed(model, models):
         return "model_missing"
     return "failed"

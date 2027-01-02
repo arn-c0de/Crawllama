@@ -113,10 +113,25 @@ _SECRET_QUERY_PARTS = (
     "key", "token", "secret", "password", "pwd", "pass", "auth", "credential",
     "private", "session", "sid", "jwt", "signature",
 )
+# Also as the end of a run-together name: apikey, authtoken, phpsessid
+_SECRET_NAME_ENDINGS = ("key", "token", "secret", "password", "passwd", "credentials", "sessionid", "sessid")
 _SECRET_QUERY_NAMES = frozenset({"code", "sig", "state"})
+_NAME_WORD = re.compile(r"[a-z0-9]+")
 _MAX_SHARED_URL_CHARS = 8192
 _URL_PARAMETER_SEPARATOR = re.compile(r"([&;])")
 _FRAGMENT_PARAMETER_SEPARATOR = re.compile(r"([&;?])")
+
+
+def _is_secret_name(name: str) -> bool:
+    """Whether a parameter name says its value is a secret.
+
+    Whole words of the name count, not letters inside one: ``auth`` and
+    ``api_key`` are secrets, ``author``, ``keyword`` and ``sidebar`` are not,
+    or an ordinary link would no longer lead to its page.
+    """
+    return name in _SECRET_QUERY_NAMES or any(
+        word in _SECRET_QUERY_PARTS or word.endswith(_SECRET_NAME_ENDINGS) for word in _NAME_WORD.findall(name)
+    )
 
 
 def _redact_url_parameters(value: str, separator: re.Pattern[str]) -> str:
@@ -124,9 +139,7 @@ def _redact_url_parameters(value: str, separator: re.Pattern[str]) -> str:
     for index in range(0, len(fields), 2):
         name, equals, _ = fields[index].partition("=")
         decoded_name = unquote_plus(name).strip().lower()
-        if equals and (
-            decoded_name in _SECRET_QUERY_NAMES or any(part in decoded_name for part in _SECRET_QUERY_PARTS)
-        ):
+        if equals and _is_secret_name(decoded_name):
             fields[index] = name + "=***REDACTED***"
     return "".join(fields)
 

@@ -38,7 +38,7 @@ def test_registry_applies_limit_and_handles_missing_metadata(manager):
     registry.rag_manager = manager
     answer = registry._rag_search_wrapper("my files")
     assert "local text" in answer and "unknown" in answer
-    manager.collection.query.assert_called_once_with(query_texts=["my files"], n_results=12)
+    manager.collection.query.assert_called_once_with(query_texts=["my files"], n_results=12, where=None)
 
 
 @pytest.mark.parametrize(("error", "expected"), [

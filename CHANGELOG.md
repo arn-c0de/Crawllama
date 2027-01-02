@@ -128,9 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The circuit breaker counts failures per host regardless of spelling (upper case, trailing dot, credentials in the URL). Different ports of one host stay separate.
 - `AuditLogger.get_stats` reads a rotated log file once and parses it again only when it changes. The current file is read on every call.
 - The system monitor samples the CPU once per reading instead of twice.
-- `deployment/crawllama.service` sets more systemd restrictions (`ProtectKernelLogs`, `ProtectClock`, `ProtectHostname`, `RestrictRealtime`, `RestrictNamespaces`, `RestrictAddressFamilies`, `LockPersonality`, `SystemCallArchitectures=native`) and does not load the project's `.env`. Put all secrets into `/etc/crawllama/crawllama.env`.
+- `deployment/crawllama.service` sets more systemd restrictions (`ProtectKernelLogs`, `ProtectHostname`, `RestrictRealtime`, `RestrictNamespaces`, `RestrictAddressFamilies`, `LockPersonality`, `SystemCallArchitectures=native`) and does not load the project's `.env`. Put all secrets into `/etc/crawllama/crawllama.env`.
 - OSINT lookups write one kind of info line to the log (`Analyzing <type>: <redacted value>`).
-- The application code (`api`, `cli`, `core`, `tools`, `utils`, `arena`) is type-checked with mypy, including the bodies of functions without annotations (`check_untyped_defs`), against Python 3.11, the lowest supported version. All files pass except `api/chat_runs.py`, `tools/vector_index.py` and `tools/rag_legacy.py` (9 errors), which are still being reworked.
+- The application code (`api`, `cli`, `core`, `tools`, `utils`, `arena`) passes mypy with `check_untyped_defs` against Python 3.11, the lowest supported version.
+- Cached answers follow the hallucination check settings of the running Ollama client. The API launcher uses one worker so live chats can reconnect and stop reliably.
 - `ruff` also checks builtin shadowing, async pitfalls, comprehensions, logging, pytest style, returns and simplifications (rule families `A`, `ASYNC`, `C4`, `FLY`, `FURB`, `LOG`, `PERF`, `PGH`, `PIE`, `PT`, `RET`, `SIM`).
 
 ### Removed
@@ -144,6 +145,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/1.4.5_all_functions_complete.txt` and `scripts/check_issues.ps1`.
 
 ### Fixed
+- **Links keep ordinary parameters**: URLs shown to the model and the user had `author=`, `keyword=`, `passage=` or `sidebar=` replaced by `***REDACTED***`, because secret names were matched as letters inside a name. Whole words of the name count now (`auth`, `api_key`, `apikey`, `authToken`, `X-Amz-Signature`, `sid` are still redacted).
+- **IP report**: organization and AS number are shown when the lookup service reports no ISP, and a private address no longer prints empty "Geolocation" and "Network Information" headings.
+- **Web UI composer**: a redraw (answer finished, mode changed, chats synced) keeps the website or file type typed into a research tool, the caret and the focus. A question sent right as an answer ends keeps its spinner and stop button, and a second answer running in another chat no longer redraws the open one.
+- **Settings**: the CLI editor refuses negative OSINT limits per hour, like the web UI. Both editors no longer offer `memory.enabled`, `memory.max_entries` and `memory.max_file_size_mb`, which have no effect, and the CLI editor no longer writes `memory.file_path` and `rag.embedding_model` into a new `config.json`.
+- **Plain-text pages** are cut to the reading limit before the prompt-injection patterns run; a text file of several megabytes took seconds of CPU.
+- **Windows scripts**: `setup.bat` stops when `config.json` cannot be created and cleans up in the project directory, and `health-dashboard.bat` returns the dashboard's exit code.
+- `deployment/crawllama.service` no longer sets `ProtectClock`: it turns on the device allow-list, which hides `/dev/nvidia*` and with it the GPU figures of the system monitor. The unit cannot set the clock anyway (no capabilities).
+- A role check against a value that is no role is refused instead of passing for everyone (no caller did this).
 - Web pages whose server names no character set are decoded correctly: "Über München" became "Ãber MÃ¼nchen". Plain text and Markdown files can be read, and `<base href>` is respected for links.
 - Wikipedia: questions such as "Wann wurde die Berliner Mauer gebaut?" find the article about their subject instead of an unrelated one.
 - Wikipedia: a busy server is asked a second time after one second.

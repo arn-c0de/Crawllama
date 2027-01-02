@@ -384,7 +384,9 @@ def read_page(
             return None
 
         if _is_plain_text(response):
-            return sanitize_crawled_content_for_llm(response_text(response), max_length=max_length)
+            # Cut before the injection patterns run, as for HTML: they are slow on megabytes of text.
+            text = redact_urls_in_text(response_text(response), for_sharing=True)
+            return sanitize_crawled_content_for_llm(text[:max_length + 1], max_length=max_length)
 
         # One parsed document for links, contacts and text
         soup = parse_html(response_text(response))

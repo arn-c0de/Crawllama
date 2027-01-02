@@ -42,9 +42,6 @@ from utils.sanitize import redact_urls_in_text
 from utils.singleton import lazy_singleton
 from utils.units import BYTES_PER_MB
 
-# Kept under the old private name for existing imports.
-_SecureRotatingFileHandler = SecureRotatingFileHandler
-
 logger = Logger.get(__name__)
 
 _REDACTED = "***REDACTED***"
@@ -216,7 +213,7 @@ class AuditLogger:
         self.log_path = self.log_dir / log_file
 
         # Create rotating file handler that re-tightens perms on every rollover.
-        self.handler = _SecureRotatingFileHandler(
+        self.handler = SecureRotatingFileHandler(
             self.log_path,
             maxBytes=max_bytes,
             backupCount=backup_count,

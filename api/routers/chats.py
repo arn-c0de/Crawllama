@@ -203,7 +203,6 @@ async def clear_chat(chat_id: str, store: ChatStore = Depends(_store), principal
     def clear() -> dict:
         with store.activity():
             agent = require_available(runtime.agent, "Agent not available")
-            store.get(chat_id)
             with runtime.agent_session(agent, store.session(chat_id)):
                 counts = agent.clear_session()
             return {"chat": store.clear_messages(chat_id), "memory_entries": counts.get("memory_entries", 0)}
@@ -259,7 +258,6 @@ async def chat_context(chat_id: str, store: ChatStore = Depends(_store)):
     agent = require_available(runtime.agent, "Agent not available")
 
     def usage() -> dict:
-        store.get(chat_id)
         session = store.session(chat_id)
         conversation, results = _count_session_tokens(
             SimpleNamespace(session=session, context_manager=agent.context_manager)

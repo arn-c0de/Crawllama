@@ -152,9 +152,9 @@ export const DE = {
     'RTX 3080 or better: 10k-16k, RTX 3060/70: 6k-8k, CPU: 2k-4k': 'Ab RTX 3080: 10k-16k, RTX 3060/70: 6k-8k, CPU: 2k-4k', 'Stream model output': 'Modellausgabe streamen',
     'Search provider': 'Suchanbieter', 'Max results': 'Maximale Ergebnisse', 'Region': 'Region', 'Search local documents': 'Lokale Dokumente durchsuchen', 'Documents per answer': 'Dokumente pro Antwort',
     'Reuse earlier results': 'Frühere Ergebnisse wiederverwenden', 'Keep results for (hours)': 'Ergebnisse behalten (Stunden)', 'Email lookups per hour': 'E-Mail-Abfragen pro Stunde', 'Phone lookups per hour': 'Telefon-Abfragen pro Stunde',
-    'Other lookups per hour': 'Andere Abfragen pro Stunde', 'Safe search': 'SafeSearch', 'Use memory': 'Gedächtnis verwenden', 'Clear memory together with a chat': 'Gedächtnis beim Leeren eines Chats mit löschen', 'Max entries': 'Maximale Einträge',
-    'Max file size (MB)': 'Maximale Dateigröße (MB)', 'Check answers for hallucinations': 'Antworten auf Halluzinationen prüfen', 'Level': 'Stufe', 'On high risk': 'Bei hohem Risiko', 'Hallucination threshold': 'Schwelle für Halluzinationen',
-    'Context alignment threshold': 'Schwelle für Kontexttreue', 'Compare facts with Wikipedia': 'Fakten mit Wikipedia abgleichen', 'Max duration (seconds)': 'Maximale Dauer (Sekunden)', 'Show how each answer was made': 'Zeigen, wie jede Antwort entstanden ist',
+    'Other lookups per hour': 'Andere Abfragen pro Stunde', 'Safe search': 'SafeSearch', 'Clear memory together with a chat': 'Gedächtnis beim Leeren eines Chats mit löschen',
+    'Check answers for hallucinations': 'Antworten auf Halluzinationen prüfen', 'On high risk': 'Bei hohem Risiko', 'Hallucination threshold': 'Schwelle für Halluzinationen',
+    'Context alignment threshold': 'Schwelle für Kontexttreue', 'Compare facts with Wikipedia': 'Fakten mit Wikipedia abgleichen', 'Show how each answer was made': 'Zeigen, wie jede Antwort entstanden ist',
     'off': 'aus', 'moderate': 'mittel', 'strict': 'streng', 'low': 'niedrig', 'medium': 'mittel', 'high': 'hoch', 'silent': 'ignorieren', 'log': 'nur protokollieren', 'flag_response': 'Antwort markieren', 'block': 'Antwort zurückhalten',
     'Saved search results and answers of all users': 'Gespeicherte Suchergebnisse und Antworten aller Benutzer', 'Saved emails, numbers, domains and notes': 'Gespeicherte E-Mails, Nummern, Domains und Notizen', 'All chats in the sidebar': 'Alle Chats in der Seitenleiste',
     'Everything': 'Alles', 'All chats, cache and memory': 'Alle Chats, Cache und Gedächtnis', 'Loads config.json again and restarts all plugins': 'Lädt config.json neu und startet alle Plugins neu', 'All saved entries as JSON and text': 'Alle gespeicherten Einträge als JSON und Text',
@@ -222,7 +222,7 @@ export function setLanguage(value) {
 
 /** Translate *text* and fill in {placeholders}. */
 export function t(text, values = {}) {
-    const template = current === 'de' ? DE[text] ?? text : text;
+    const template = current === 'de' && Object.hasOwn(DE, text) ? DE[text] : text;
     return template.replace(/\{(\w+)\}/g, (match, key) => key in values ? String(values[key]) : match);
 }
 

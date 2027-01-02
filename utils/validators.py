@@ -102,6 +102,16 @@ def is_safe_url(url: str, allowed_domains: list[str] | None = None) -> bool:
     return is_safe
 
 
+def is_loopback_host(host: str) -> bool:
+    """Whether *host* is ``localhost`` or a loopback address (no DNS lookup)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def url_host(url: str) -> str:
     """Lower-cased host of *url* without port, userinfo or trailing dot ("" if none)."""
     try:

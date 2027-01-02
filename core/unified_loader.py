@@ -196,21 +196,6 @@ class UnifiedLoader:
         with self._cache_lock:
             return list(self._tool_cache)
 
-    def preload_heavy_tools(self):
-        """Preload heavy tools during startup."""
-        heavy_tools = [
-            name for name, config in self._tool_configs.items()
-            if config.get("heavy", False)
-        ]
-
-        logger.info(f"Preloading {len(heavy_tools)} heavy tools")
-
-        for tool_name in heavy_tools:
-            try:
-                self.get_tool(tool_name)
-            except Exception as e:
-                logger.warning(f"Failed to preload '{tool_name}': {e}")
-
     # ========== Plugin Loading ==========
 
     def discover_plugins(self) -> list[str]:
@@ -330,11 +315,6 @@ class UnifiedLoader:
 
             load = self._resource_loads.reserve(resource_name, loader_func, publish)
         return load()
-
-    def clear_module(self, module_path: str) -> None:
-        """Forget a single cached import without unloading unrelated modules."""
-        with self._lock:
-            self._module_cache.pop(module_path, None)
 
     # ========== Cache Management ==========
 

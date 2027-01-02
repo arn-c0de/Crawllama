@@ -204,3 +204,18 @@ def test_crawled_content_redacts_url_secrets_before_decoding_delimiters():
     assert "private-tail" not in cleaned
     assert "fragment-fixture" not in cleaned
     assert "https://example.org/?sig=***REDACTED***#access_token=***REDACTED***" in cleaned
+
+
+def test_ordinary_parameters_that_contain_a_secret_word_keep_their_value():
+    from utils.sanitize import sanitize_url_for_reference
+
+    plain = "https://example.com/search?author=king&keyword=python&passage=3&sidebar=1"
+    assert sanitize_url_for_reference(plain) == plain
+    secret = sanitize_url_for_reference(
+        "https://example.com/?api_key=a&apikey=b&authToken=c&auth=d&X-Amz-Signature=e&sid=f&PHPSESSID=g&pwd=h"
+    )
+    assert secret == (
+        "https://example.com/?api_key=***REDACTED***&apikey=***REDACTED***&authToken=***REDACTED***"
+        "&auth=***REDACTED***&X-Amz-Signature=***REDACTED***&sid=***REDACTED***&PHPSESSID=***REDACTED***"
+        "&pwd=***REDACTED***"
+    )

@@ -6,7 +6,7 @@ from core.agent.intents import session_route
 from core.agent.privacy_guard import is_private_person_lookup, privacy_refusal
 from core.agent.result_formatting import format_search_results_with_links
 from core.agent.result_selection import result_url
-from core.agent.search_query import normalize_extracted_query, previous_turn_hint
+from core.agent.search_query import normalize_extracted_query, previous_turn_hint, turn_excerpt
 from core.robustness import normalize_query_text
 from tools.search_ranking import NO_SEARCH_RESULTS
 from utils.sanitize import redact_urls_in_text
@@ -46,19 +46,12 @@ def is_same_question(first: str, second: object) -> bool:
     return normalize_extracted_query(first).casefold() == normalize_extracted_query(str(second or "")).casefold()
 
 
-def _turn_start(previous_turn: dict) -> tuple[str, str]:
-    question, answer = (
-        " ".join(str(previous_turn.get(key) or "").split())[:_TOPIC_CHARS] for key in ("query", "response")
-    )
-    return question, answer
-
-
 def question_with_topic(query: str, previous_turn: dict) -> str:
     """Without a rewrite, at least add the question and answer that *query* refers to.
 
     The answer matters: given the question alone, an outdated page decided who "he" is.
     """
-    topic = " ".join(_turn_start(previous_turn)).strip()
+    topic = " ".join(turn_excerpt(previous_turn, _TOPIC_CHARS)).strip()
     return f"{query} ({topic})" if topic else query
 
 
@@ -67,7 +60,7 @@ def question_with_context(query: str, previous_turn: dict) -> str:
 
     With the turn in parentheses, llama3.1 refused to talk about a chancellor.
     """
-    question, answer = _turn_start(previous_turn)
+    question, answer = turn_excerpt(previous_turn, _TOPIC_CHARS)
     return f"{query}\n\nPrevious question: {question}\nPrevious answer: {answer}"
 
 

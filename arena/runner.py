@@ -188,7 +188,7 @@ class ArenaRunner:
         if trace or scenario.expect.tools is not None or scenario.driver.startswith("live_"):
             result.structured_output.setdefault("tool_trace", trace)
         score = score_scenario(scenario, metrics, result.raw_output, result.structured_output)
-        failed = _run_failures(scenario, result, metrics.error, latency_ms, blocked)
+        failed = _run_failures(scenario, result, latency_ms, blocked)
         if failed:
             score.passed = False
             score.gates.extend(failed)
@@ -206,7 +206,7 @@ class ArenaRunner:
 
 
 def _run_failures(
-    scenario: Scenario, result: DriverResult, error: str | None, latency_ms: float, blocked: list[str]
+    scenario: Scenario, result: DriverResult, latency_ms: float, blocked: list[str]
 ) -> list[GateResult]:
     """Failed gates for what no scenario expectation covers: timeout, driver error, network use."""
     failed = []
@@ -216,7 +216,7 @@ def _run_failures(
             name="timeout", passed=False, detail=f"{latency_ms / 1000.0:.1f} s, limit {scenario.timeout_s} s"))
     if result.error and not result.success and scenario.expect.hard.success is None:
         # without a success expectation no other gate would notice the error
-        failed.append(GateResult(name="driver_error", passed=False, detail=error or ""))
+        failed.append(GateResult(name="driver_error", passed=False, detail=result.error))
     if blocked:
         # also when the code under test swallowed the exception
         failed.append(GateResult(

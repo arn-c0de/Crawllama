@@ -44,8 +44,6 @@ api_key_manager = get_api_key_manager()
 
 # Rate limiting (simple in-memory, use Redis for production)
 request_counts: dict[str, list[float]] = {}
-# Async lock prevents anyio/threadpool deadlocks in ASGI test environments.
-rate_limit_lock = asyncio.Lock()
 auth_failure_counts: dict[str, list[float]] = {}
 _auth_lock = threading.Lock()
 _auth_pending: Counter[str] = Counter()
@@ -83,7 +81,7 @@ def _unauthorized() -> HTTPException:
     )
 
 
-async def _auth_failure_budget_ok(ip_address: str) -> bool:
+def _auth_failure_budget_ok(ip_address: str) -> bool:
     """Return False when this IP has exhausted its failed-auth budget for the window.
 
     Sliding 1-minute window. 429 responses are NOT counted as new failures, so a
@@ -199,7 +197,7 @@ async def verify_api_key(request: Request, x_api_key: str | None = Header(None))
     #    side-channel recovery of the shared secret).
     #    Compare bytes: compare_digest raises TypeError on non-ASCII str input.
     if x_api_key and _is_bootstrap_key(x_api_key):
-        if not await _auth_failure_budget_ok(ip_address):
+        if not _auth_failure_budget_ok(ip_address):
             raise _auth_throttled()
         request.state.principal_id = derive_key_identity(x_api_key)
         return x_api_key
@@ -286,9 +284,8 @@ class _RoleChecker:
         # Get the role of the principal this key acts for
         user_id = get_principal_id(request, api_key)
         user_role = rbac_manager.get_role(user_id)
-        
-        # Check permission
-        if not rbac_manager.check_permission(user_id, required_role):
+
+        if not user_role >= required_role:
             _audit("log_authorization", user_id=_short_id(user_id), role=user_role.value,
                    endpoint=getattr(request.scope.get("route"), "path", "<unmatched>"),
                    status="failure", required_role=required_role.value)
@@ -343,28 +340,26 @@ async def check_rate_limit(request: Request, response: Response, api_key: str = 
     key = hmac_sha256_hex(identity, key=RATE_LIMIT_SECRET)
     current_time = time.monotonic()
 
-    # Thread-safe rate limiting
-    async with rate_limit_lock:
-        if key not in request_counts:
-            _prune_idle_keys(request_counts, current_time)
-            if len(request_counts) >= _MAX_TRACKED_KEYS:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Rate limit tracking capacity reached. Try again later.",
-                )
-        recent = _recent_stamps(request_counts, key, current_time)
-        if len(recent) >= RATE_LIMIT:
-            # SECURITY: Hash API key before logging to prevent exposure
-            # lgtm[py/clear-text-logging-sensitive-data] - API key is hashed before logging
-            logger.warning("Rate limit exceeded for API principal")
+    # No await below: the event loop runs this check-and-record in one piece.
+    if key not in request_counts:
+        _prune_idle_keys(request_counts, current_time)
+        if len(request_counts) >= _MAX_TRACKED_KEYS:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded. Maximum {RATE_LIMIT} requests per minute."
+                detail="Rate limit tracking capacity reached. Try again later.",
             )
+    recent = _recent_stamps(request_counts, key, current_time)
+    if len(recent) >= RATE_LIMIT:
+        # SECURITY: Hash API key before logging to prevent exposure
+        # lgtm[py/clear-text-logging-sensitive-data] - API key is hashed before logging
+        logger.warning("Rate limit exceeded for API principal")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded. Maximum {RATE_LIMIT} requests per minute."
+        )
 
-        recent.append(current_time)
-        request_counts[key] = recent
-
+    recent.append(current_time)
+    request_counts[key] = recent
     limiter = runtime.redis_rate_limiter
     if limiter is not None:
         # FastAPI resolves the route before running dependencies. Path

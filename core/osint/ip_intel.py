@@ -436,7 +436,6 @@ class IPIntelligence:
         try:
             # Aggregate geolocation data
             geo_data: dict[str, Any] = {}
-            network_data: dict[str, Any] = {}
 
             for service, data in result.get('service_results', {}).items():
                 if not _service_succeeded(service, data):
@@ -454,7 +453,7 @@ class IPIntelligence:
             # Clean up and deduplicate geo data
             result['geolocation'] = {k: v for k, v in geo_data.items() if v is not None}
 
-            result['network_info'] = network_data
+            result['network_info'] = {}
 
             # Calculate confidence score
             result['confidence_score'] = self._calculate_confidence(result)
@@ -519,10 +518,8 @@ class IPIntelligence:
 
     @staticmethod
     def _format_geolocation_lines(geo: dict) -> list[str]:
-        """Report lines of the geolocation section (empty without geo data)."""
-        if not geo:
-            return []
-        lines = ["\n📍 Geolocation:"]
+        """Report lines of the geolocation section (empty without a location)."""
+        lines = []
         if geo.get('country'):
             lines.append(f"  Country: {geo['country']} ({geo.get('country_code', 'N/A')})")
         if geo.get('region'):
@@ -536,23 +533,17 @@ class IPIntelligence:
             lines.append(f"  Approximate Coordinates: {redacted_lat}, {redacted_lon}")
         if geo.get('timezone'):
             lines.append(f"  Timezone: {geo['timezone']}")
-        return lines
+        return ["\n📍 Geolocation:", *lines] if lines else []
 
     @staticmethod
     def _format_network_lines(geo: dict, network: dict) -> list[str]:
-        """Report lines of the network section (ISP, organization, AS, range)."""
-        if not (network or geo.get('isp')):
-            return []
-        lines = ["\n🌐 Network Information:"]
-        if geo.get('isp'):
-            lines.append(f"  ISP: {geo['isp']}")
-        if geo.get('organization'):
-            lines.append(f"  Organization: {geo['organization']}")
-        if geo.get('as_number'):
-            lines.append(f"  AS Number: {geo['as_number']}")
-        if network.get('network_range'):
-            lines.append(f"  Network Range: {network['network_range']}")
-        return lines
+        """Report lines of the network section (ISP, organization, AS, range), empty without any of them."""
+        rows = [
+            ("ISP", geo.get('isp')), ("Organization", geo.get('organization')),
+            ("AS Number", geo.get('as_number')), ("Network Range", network.get('network_range')),
+        ]
+        lines = [f"  {label}: {value}" for label, value in rows if value]
+        return ["\n🌐 Network Information:", *lines] if lines else []
 
     @staticmethod
     def _format_security_lines(security: dict) -> list[str]:
