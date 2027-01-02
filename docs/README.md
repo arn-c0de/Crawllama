@@ -16,7 +16,7 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 ```
 
 <details>
-<summary><strong>Documentation Status Overview (38 documents)</strong></summary>
+<summary><strong>Documentation Status Overview (42 documents)</strong></summary>
 
 | Document | Status | Version | Last Reviewed |
 |----------|--------|---------|---------------|
@@ -28,6 +28,7 @@ uv run python scripts/check_docs.py --print-table # regenerate the status table 
 | [development/MODEL_ARENA_PLAN.md](development/MODEL_ARENA_PLAN.md) | Implemented in part (open items in §24) | v1.4.12 | 2027-01-01 |
 | [development/PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md) | Current | v1.5.0 | 2027-01-01 |
 | [development/REFACTORING_IDEAS.md](development/REFACTORING_IDEAS.md) | Teilweise umgesetzt | v1.4.12 | 2027-01-02 |
+| [development/TRANSLATIONS.md](development/TRANSLATIONS.md) | Current | v1.5.0 | 2027-01-02 |
 | [development/bugs/delete_null_file.md](development/bugs/delete_null_file.md) | Current | v1.5.0 | 2027-01-01 |
 | [getting-started/ADAPTIVE_HOPS_QUICKSTART.md](getting-started/ADAPTIVE_HOPS_QUICKSTART.md) | Current | v1.5.0 | 2027-01-01 |
 | [getting-started/CONFIG_SETUP.md](getting-started/CONFIG_SETUP.md) | Current | v1.5.0 | 2027-01-01 |
@@ -112,6 +113,7 @@ System monitoring and test dashboard:
 ### [Development](development/)
 Architecture, maintenance & audit notes:
 - **[PROJECT_STRUCTURE.md](development/PROJECT_STRUCTURE.md)** – Complete repository & module overview
+- **[TRANSLATIONS.md](development/TRANSLATIONS.md)** – How the web UI is translated and how to add a language
 - **[bugs/delete_null_file.md](development/bugs/delete_null_file.md)** – Deleting reserved `NUL` files on Windows
 - **[1.4.7-Breachdata-update-plan.md](development/1.4.7-Breachdata-update-plan.md)** – *(Historical / Implemented)* Modular breach detection architecture plan
 - **[1.4.11-doc-audit-code-findings.md](development/1.4.11-doc-audit-code-findings.md)** – *(Historical / All Resolved)* Code-side findings from the v1.4.11 doc audit
